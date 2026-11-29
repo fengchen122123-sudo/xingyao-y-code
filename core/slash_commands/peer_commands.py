@@ -20,6 +20,7 @@ _SPEC_TEMPLATES: tuple[tuple[str, str, str], ...] = (
     ("选对话", "/{peer}选对话 <序号或会话名>", "绑定对端复用对话（默认完全访问+解除沙盒）"),
     ("新建", "/{peer}新建 [目录/序号] [会话名]", "在指定工作目录为对端新建并绑定对话"),
     ("选模型", "/{peer}选模型 <序号或模型名>", "切换对端当前绑定对话的模型"),
+    ("窗口", "/{peer}窗口", "打开独立窗口直接操作对端完整星瑶界面与文件"),
     ("状态", "/{peer}状态", "查看对端在线状态、当前绑定对话与模型"),
     ("帮助", "/{peer}帮助", "显示节点全部快捷指令与用法"),
 )
@@ -90,6 +91,14 @@ _ACTION_ALIASES: dict[str, str] = {
     "切换模型": "select_model",
     "换模型": "select_model",
     "setmodel": "select_model",
+    # 打开远程窗口
+    "窗口": "open_window",
+    "打开": "open_window",
+    "打开窗口": "open_window",
+    "页面": "open_window",
+    "打开页面": "open_window",
+    "window": "open_window",
+    "open": "open_window",
     # 状态与帮助
     "状态": "status",
     "详情": "status",
@@ -252,6 +261,7 @@ def _format_help(peer: dict[str, Any]) -> str:
         f"• /{pname}选对话 <序号或会话名> — 绑定后续发消息复用的对话",
         f"• /{pname}新建 [目录/序号] [会话名] — 在指定目录新建并绑定对话",
         f"• /{pname}选模型 <序号或模型名> — 切换当前绑定对话的模型",
+        f"• /{pname}窗口 — 打开独立远程窗口直接操作对端页面与文件",
         f"• /{pname}状态 — 查看节点在线与绑定状态",
         "",
         f"当前绑定：对话={bound_sess} | 目录={bound_dir} | 默认策略=完全访问 + 沙盒已解除",
@@ -547,6 +557,17 @@ def try_dispatch_peer_command(text: str):
     action, args = _match_action_and_args(after_prefix)
     if action is None:
         return None
+
+    if action == "open_window":
+        return DispatchResult(
+            handled=True,
+            kind="action",
+            action={
+                "action": "open_lan_peer_window",
+                "peer_id": str(peer.get("id") or ""),
+                "peer_name": str(peer.get("name") or peer.get("id") or ""),
+            },
+        )
 
     try:
         ok, message = _execute_peer_action(peer, action, args)

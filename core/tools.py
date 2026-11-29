@@ -148,25 +148,6 @@ def resolve_plan_subagent_type(
     return _PLAN_STAGE_SUBAGENT_TYPES.get(str(stage or "").strip().lower(), "general")
 
 
-def _plan_stage_permission_mode(stage: str) -> str | None:
-    """plan 阶段子代理的权限档封顶：宽档降为 confirm，None 表示沿用父档位。
-
-    plan 阶段语义是「只读取证分析」。accept_edits/full 档下 execute_command 的
-    普通写命令（Set-Content / Copy-Item / Out-File）只判 NORMAL_MUTATION 直接放行，
-    会让子代理绕过「build 阶段才能改文件」的计划门禁，且命令改动的副作用不在
-    撤销范围内（execute_command 会登记 uncovered effects）。confirm 档下只读查询
-    仍自动放行，写操作必须由用户当场批准。
-    """
-    if str(stage or "").strip().lower() != "plan":
-        return None
-    from core import app_context as _app_context
-
-    parent_mode = str(_app_context.get_permission_mode() or "").strip()
-    if parent_mode in {"accept_edits", "full"}:
-        return "confirm"
-    return None
-
-
 def _subagent_skill_catalog() -> str:
     try:
         from core.skills import get_active_skills_catalog
@@ -3688,8 +3669,7 @@ class SubagentManager:
         # 权限档位随任务快照：子代理线程不继承调用线程的线程本地档位，
         # 必须在创建时（仍处于父回合线程）取值，_run_task 内再用 scope 恢复。
         from core import app_context as _app_context
-        # 调用方可显式指定更严的档位（见 run_subagent 的 plan 阶段封顶）；
-        # 未指定时沿用父回合快照。
+        # 调用方可显式指定权限档位；默认未指定时沿用父回合当前生效的权限档位。
         _parent_permission_mode = (
             str(permission_mode or "").strip() or _app_context.get_permission_mode()
         )
@@ -5446,8 +5426,6 @@ def run_subagent(
     scheduler = None
     plan_item = None
     plan_stage = ""
-    # plan 阶段权限封顶值（None = 沿用父档位），见 _plan_stage_permission_mode
-    subagent_permission_mode = None
     if plan_item_id:
         from core.task_scheduler import get_default_scheduler
 
@@ -5498,7 +5476,6 @@ def run_subagent(
             subagent_type = resolve_plan_subagent_type(
                 subagent_type, plan_stage, force_general=bool(force_general)
             )
-            subagent_permission_mode = _plan_stage_permission_mode(plan_stage)
         if plan_item is not None and bool(plan_item.get("takeover_required", False)):
             # 首次超时后主 Agent 已接管（或排队等待接管）：同一计划项禁止再次
             # 派发子代理（timed_out → takeover ≠ retry → 新子代理）。
@@ -5676,7 +5653,6 @@ def run_subagent(
             event_callback=event_callback,
             task_id=delegated_task_id if scheduler is not None else None,
             tool_call_id=_current_tool_call_id(),
-            permission_mode=subagent_permission_mode,
         )
     except Exception as error:
         if scheduler is not None and plan_item_id:
