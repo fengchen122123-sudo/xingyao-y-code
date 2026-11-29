@@ -38,6 +38,7 @@ REPLAYABLE_EVENT_TYPES = frozenset({
     "plan_updated", "plan_item_handoff", "turn_undo_updated",
     "background_task_finished", "background_subagent_terminal",
     "automation_tasks_changed", "automation_run_updated",
+    "tr_auth_changed",
 })
 
 _REPLAY_BUFFER_MAX = 128
@@ -51,8 +52,11 @@ _MOBILE_SHIM_FALLBACK_JS = """(function () {
     return;
   }
 
-  var hostApi =
-    window.pywebview && window.pywebview.api ? window.pywebview.api : null;
+  var hostPywebview =
+    window.pywebview && window.pywebview.api && !window.pywebview.__ycShim
+      ? window.pywebview
+      : null;
+  var hostApi = hostPywebview ? hostPywebview.api : null;
   if (hostApi) {
     try {
       delete window.pywebview;
@@ -155,7 +159,13 @@ _MOBILE_SHIM_FALLBACK_JS = """(function () {
         },
       }
     );
-    window.pywebview = { api: apiProxy, __ycShim: true };
+    if (hostPywebview) {
+      hostPywebview.api = apiProxy;
+      hostPywebview.__ycShim = true;
+      window.pywebview = hostPywebview;
+    } else {
+      window.pywebview = { api: apiProxy, __ycShim: true };
+    }
   }
 
   window.addEventListener(
@@ -167,6 +177,7 @@ _MOBILE_SHIM_FALLBACK_JS = """(function () {
         return;
       }
       if (pw && pw.api && !pw.__ycShim) {
+        hostPywebview = pw;
         hostApi = pw.api;
         window.__ycRemoteBridge = true;
       }
@@ -531,7 +542,7 @@ class LanServer:
         "window_begin_resize", "window_confirm_close", "set_titlebar_theme",
         "select_workspace_folder", "open_folder_in_explorer", "open_path",
         "preview_office_doc",
-        "pick_files", "report_dropped_files", "save_clipboard_image",
+        "pick_files", "report_dropped_files",
         "download_update", "cancel_download_update", "launch_installer", "check_update",
         # 电脑操控权限扩张（Task 15，设计 18：LAN 只放行 status/stop）
         "set_browser_control_enabled", "set_computer_control_enabled",

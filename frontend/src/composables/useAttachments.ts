@@ -128,8 +128,7 @@ export function useAttachments() {
     });
   }
 
-  async function uploadFiles(files: File[]) {
-    const target = currentAttachments();
+  async function uploadFiles(files: File[], target = currentAttachments()) {
     const paths: string[] = [];
     for (const file of files) {
       if (file.size > UPLOAD_MAX_BYTES) {
@@ -181,15 +180,27 @@ export function useAttachments() {
   }
   function handlePaste(e: ClipboardEvent) {
     const items = e.clipboardData?.items;
-    if (!items) return;
     const images: File[] = [];
-    for (const item of Array.from(items)) {
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
+    const otherFiles: File[] = [];
+    if (items) {
+      for (const item of Array.from(items)) {
+        if (item.kind !== 'file') continue;
         const f = item.getAsFile();
-        if (f) images.push(f);
+        if (!f) continue;
+        if (item.type.startsWith('image/') || f.type.startsWith('image/')) {
+          images.push(f);
+        } else {
+          otherFiles.push(f);
+        }
       }
     }
-    if (!images.length) return;
+    if (!images.length && !otherFiles.length && e.clipboardData?.files) {
+      for (const f of Array.from(e.clipboardData.files)) {
+        if (f.type.startsWith('image/')) images.push(f);
+        else otherFiles.push(f);
+      }
+    }
+    if (!images.length && !otherFiles.length) return;
     e.preventDefault();
     const target = currentAttachments();
     for (const file of images) {
@@ -201,6 +212,9 @@ export function useAttachments() {
         if (path) await addPaths([path], target);
       };
       reader.readAsDataURL(file);
+    }
+    if (otherFiles.length) {
+      void uploadFiles(otherFiles, target);
     }
   }
 
@@ -274,6 +288,15 @@ export function useAttachments() {
         if (pendingKeys.includes(target[i].path)) target.splice(i, 1);
       }
     };
+
+    if (store.isRemoteBridgeClient()) {
+      try {
+        await uploadFiles(dropped, target);
+      } finally {
+        removePending();
+      }
+      return;
+    }
 
     // 2) 等待 Python 侧 dom.on('drop') 推送完整路径（事件驱动，替代原先的
     //    "Python 存储 + 前端轮询"——那个方案有竞态：首次拖拽读不到、

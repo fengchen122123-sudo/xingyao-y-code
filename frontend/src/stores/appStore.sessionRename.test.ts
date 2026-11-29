@@ -62,4 +62,40 @@ describe('appStore session_renamed handling', () => {
     expect(store.sessionStatusDots['旧标题']).toBeUndefined();
     expect(store.sessionStatusDots['新标题']).toBe('green');
   });
+
+  it('收到携带 sessions 快照的 session_renamed 时立即刷新侧栏分组与当前展示名', () => {
+    const store = useAppStore();
+    store.currentSessionName = 'session_abc123';
+    store.currentSessionDisplayName = '新会话';
+    store.sessionGroups = [];
+
+    const nextGroups = [
+      {
+        workdir: 'e:/proj',
+        label: 'proj',
+        sessions: [
+          {
+            name: '现在是最新代码吗',
+            display_name: '现在是最新代码吗',
+            msg_count: 1,
+            updated_at: '2026-11-29 21:00:00',
+          },
+        ],
+      },
+    ];
+
+    store.handleBridgeEvent({
+      type: 'session_renamed',
+      data: {
+        old: 'session_abc123',
+        new: '现在是最新代码吗',
+        sessions: nextGroups as any,
+      },
+    });
+
+    expect(store.currentSessionName).toBe('现在是最新代码吗');
+    expect(store.currentSessionDisplayName).toBe('现在是最新代码吗');
+    expect(store.sessionGroups).toHaveLength(1);
+    expect(store.sessionGroups[0].sessions[0].display_name).toBe('现在是最新代码吗');
+  });
 });

@@ -126,6 +126,7 @@ else:
 
 
 _SUBCLASSED: dict[int, object] = {}
+_PERIODIC_TIMERS: dict[int, object] = {}
 _periodic_started = False
 _border_suppression_unsupported_logged = False
 
@@ -343,14 +344,18 @@ def enable_native_window_behaviors(form, border: int = RESIZE_BORDER) -> bool:
             state["error"] = str(error)
 
     def _start_periodic_install():
-        global _periodic_started
-        if _periodic_started:
-            return  # 已有周期补装在跑（loaded/restored 重装触发时防重入）
-        _periodic_started = True
+        if _periodic_started or hwnd in _PERIODIC_TIMERS:
+            return  # 测试禁用或当前窗口已有周期补装在跑（loaded/restored 重装触发时防重入）
         try:
             timer = WinForms.Timer()
 
             def _tick(_sender, _args):
+                is_window = getattr(_u32, "IsWindow", None)
+                if callable(is_window) and not is_window(hwnd):
+                    timer.Stop()
+                    timer.Dispose()
+                    _PERIODIC_TIMERS.pop(hwnd, None)
+                    return
                 _do_install()
                 # 总 tick 上限：即使始终不 ok（深层窗口始终枚举不到的异常
                 # 环境——恰是本定时器存在的场景）也要停表，不能无限空转。
@@ -358,6 +363,7 @@ def enable_native_window_behaviors(form, border: int = RESIZE_BORDER) -> bool:
                     if getattr(_tick, "count", 0) + 1 >= 60:
                         timer.Stop()
                         timer.Dispose()
+                        _PERIODIC_TIMERS.pop(hwnd, None)
                         logger.info(
                             "frameless 周期补装放弃: 90 秒内未成功（已子类化 %s 个窗口）",
                             len(_SUBCLASSED),
@@ -367,6 +373,7 @@ def enable_native_window_behaviors(form, border: int = RESIZE_BORDER) -> bool:
                 if getattr(_tick, "count", 0) + 1 >= 60:
                     timer.Stop()
                     timer.Dispose()
+                    _PERIODIC_TIMERS.pop(hwnd, None)
                     logger.info(
                         "frameless 周期补装完成: 共子类化 %s 个窗口", len(_SUBCLASSED),
                     )
@@ -375,7 +382,7 @@ def enable_native_window_behaviors(form, border: int = RESIZE_BORDER) -> bool:
             timer.Interval = 1500
             timer.Tick += _tick
             timer.Start()
-            _SUBCLASSED[-1] = timer
+            _PERIODIC_TIMERS[hwnd] = timer
         except Exception:
             logger.warning("frameless 周期补装定时器创建失败", exc_info=True)
 
