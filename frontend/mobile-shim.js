@@ -1,9 +1,42 @@
 (function () {
-  if (window.pywebview) return;
+  if (
+    window.pywebview &&
+    window.pywebview.api &&
+    typeof window.pywebview.api.get_initial_state === 'function'
+  ) {
+    return;
+  }
+
+  var hostApi =
+    window.pywebview && window.pywebview.api ? window.pywebview.api : null;
+  if (hostApi) {
+    try {
+      delete window.pywebview;
+    } catch (_) {
+      window.pywebview = undefined;
+    }
+  }
+
+  var HOST_WINDOW_METHODS = {
+    window_minimize: true,
+    window_toggle_maximize: true,
+    window_native_maximize: true,
+    window_close: true,
+    window_confirm_close: true,
+    window_is_maximized: true,
+    window_begin_drag: true,
+    window_begin_resize: true,
+    set_titlebar_theme: true,
+  };
+  var wsReady = false;
 
   var STORAGE_KEY = 'yc-pair-token';
-  var urlToken = new URLSearchParams(window.location.search).get('token') || '';
+  var REMOTE_PEER_KEY = 'yc-remote-peer';
+  var searchParams = new URLSearchParams(window.location.search);
+  var urlToken = searchParams.get('token') || '';
+  var urlRemotePeer = searchParams.get('remote_peer') || '';
   var token = urlToken;
+  var remotePeerName = urlRemotePeer;
   try {
     if (urlToken) {
       window.localStorage.setItem(STORAGE_KEY, urlToken);
@@ -13,16 +46,104 @@
   } catch (_) {
     // localStorage 不可用（隐私模式等）：仅本次 URL token 生效
   }
-  // 地址栏清理：token 已写入 localStorage（或仅本次内存）后立即去掉 URL 上的
-  // ?token=，避免残留在浏览器历史、截图与分享链接中；保留 path 与 hash。
-  // 独立于上面的 try：隐私模式下 localStorage 抛错时 URL 同样要清理。
-  if (urlToken) {
+  try {
+    if (urlRemotePeer) {
+      window.sessionStorage.setItem(REMOTE_PEER_KEY, urlRemotePeer);
+    } else {
+      remotePeerName = window.sessionStorage.getItem(REMOTE_PEER_KEY) || '';
+    }
+  } catch (_) {}
+  if (remotePeerName) {
+    window.__ycRemotePeerName = remotePeerName;
+  }
+  if (remotePeerName || hostApi) {
+    window.__ycRemoteBridge = true;
+  }
+  // 地址栏清理：token / remote_peer 已写入存储后立即去掉 URL 参数，
+  // 避免残留在浏览器历史、截图与分享链接中；保留 path 与 hash。
+  if (urlToken || urlRemotePeer) {
     try {
       if (window.history && window.history.replaceState) {
-        window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+        searchParams.delete('token');
+        searchParams.delete('remote_peer');
+        var restQuery = searchParams.toString();
+        var cleanUrl =
+          window.location.pathname +
+          (restQuery ? '?' + restQuery : '') +
+          window.location.hash;
+        window.history.replaceState(null, '', cleanUrl);
       }
     } catch (_) {}
   }
+
+  var shimReadyDispatched = false;
+  function dispatchShimReady() {
+    shimReadyDispatched = true;
+    var ev;
+    try {
+      ev = new Event('pywebviewready');
+    } catch (_) {
+      ev = document.createEvent('Event');
+      ev.initEvent('pywebviewready', false, false);
+    }
+    ev.__ycShim = true;
+    window.dispatchEvent(ev);
+  }
+
+  function installHybridPywebview() {
+    var apiProxy = new Proxy(
+      {},
+      {
+        get: function (_target, prop) {
+          if (typeof prop !== 'string') return undefined;
+          if (
+            HOST_WINDOW_METHODS[prop] &&
+            hostApi &&
+            typeof hostApi[prop] === 'function'
+          ) {
+            return function () {
+              return hostApi[prop].apply(hostApi, arguments);
+            };
+          }
+          return function () {
+            return rpc(prop, Array.prototype.slice.call(arguments));
+          };
+        },
+      }
+    );
+    window.pywebview = { api: apiProxy, __ycShim: true };
+  }
+
+  window.addEventListener(
+    'pywebviewready',
+    function (ev) {
+      if (ev && ev.__ycShim) return;
+      var pw = window.pywebview;
+      if (pw && pw.api && typeof pw.api.get_initial_state === 'function') {
+        return;
+      }
+      if (pw && pw.api && !pw.__ycShim) {
+        hostApi = pw.api;
+        window.__ycRemoteBridge = true;
+      }
+      if (!wsReady) {
+        if (ev && typeof ev.stopImmediatePropagation === 'function') {
+          ev.stopImmediatePropagation();
+        }
+        try {
+          delete window.pywebview;
+        } catch (_) {
+          window.pywebview = undefined;
+        }
+        return;
+      }
+      installHybridPywebview();
+      if (shimReadyDispatched && ev && typeof ev.stopImmediatePropagation === 'function') {
+        ev.stopImmediatePropagation();
+      }
+    },
+    true
+  );
   var usedToken = token;
   // 云中转的完整桌面 UI / 独立移动端：服务器注入 __ycRelayDevice，直接连网关 relay。
   // 注入值有一个坑：SPA 子路由刷新时服务端会把路由名当设备号注入（/m/convo）。
@@ -224,19 +345,11 @@
         auth.last_seq = lastSeq;
       }
       hadConnection = true;
+      wsReady = true;
       ws.send(JSON.stringify(auth));
       // 就绪后才注入 api，并触发前端等待的 pywebviewready 事件
-      window.pywebview = {
-        api: new Proxy({}, {
-          get: function (_target, prop) {
-            if (typeof prop !== 'string') return undefined;
-            return function () {
-              return rpc(prop, Array.prototype.slice.call(arguments));
-            };
-          },
-        }),
-      };
-      window.dispatchEvent(new Event('pywebviewready'));
+      installHybridPywebview();
+      dispatchShimReady();
     };
     ws.onmessage = function (event) {
       var msg;

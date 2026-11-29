@@ -845,13 +845,17 @@ navItems: [] as Array<{ id: number; preview: string }>,
     closeConfirm: { show: false, trayAvailable: false } as { show: boolean; trayAvailable: boolean },
     remoteDirBrowser: {
       show: false,
+      mode: 'folder' as 'folder' | 'files',
       loading: false,
       error: '',
       current: '',
       isRoot: true,
       selected: '',
       dirs: [] as Array<{ name: string; path: string }>,
+      files: [] as Array<{ name: string; path: string; size?: number | null; ext?: string }>,
+      selectedFiles: [] as string[],
       plainPick: null as null | ((path: string) => void),
+      filePickResolve: null as null | ((paths: string[]) => void),
     },
     settingsSection: 'models' as 'models' | 'tokens' | 'tokens-legacy' | 'permissions' | 'hooks' | 'appearance' | 'pet' | 'bg-convert' | 'system' | 'persona' | 'growth' | 'decision' | 'feishu' | 'cloud-relay' | 'lan-peers' | 'session-archive' | 'plugins' | 'about' | 'contact' | 'disclaimer',
     decisionEnabled: false,
@@ -4822,10 +4826,18 @@ navItems: [] as Array<{ id: number; preview: string }>,
       }
     },
 
+    isRemoteBridgeClient(): boolean {
+      return typeof window !== 'undefined' && Boolean((window as any).__ycRemoteBridge);
+    },
+
     async openWorkspaceFolder() {
       const api = this._api();
       if (!api) return;
-      if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      if (
+        this.isRemoteBridgeClient() ||
+        (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+      ) {
+        this.remoteDirBrowser.plainPick = null;
         this.openRemoteDirBrowser();
         return;
       }
@@ -4845,13 +4857,45 @@ navItems: [] as Array<{ id: number; preview: string }>,
       }
     },
 
-    async openRemoteDirBrowser() {
+    remotePeerName(): string {
+      return typeof window !== 'undefined' ? String((window as any).__ycRemotePeerName || '') : '';
+    },
+
+    async openRemoteDirBrowser(initialPath = '') {
       this.remoteDirBrowser.show = true;
+      this.remoteDirBrowser.mode = 'folder';
       this.remoteDirBrowser.loading = true;
       this.remoteDirBrowser.error = '';
       this.remoteDirBrowser.dirs = [];
+      this.remoteDirBrowser.files = [];
       this.remoteDirBrowser.selected = '';
-      await this.browseRemoteDirs('');
+      this.remoteDirBrowser.selectedFiles = [];
+      this.remoteDirBrowser.filePickResolve = null;
+      await this.browseRemoteDirs(initialPath);
+    },
+
+    async openRemoteFileBrowser(initialPath?: string): Promise<string[]> {
+      if (this.remoteDirBrowser.filePickResolve) {
+        try {
+          this.remoteDirBrowser.filePickResolve([]);
+        } catch {
+          /* ignore */
+        }
+      }
+      return new Promise<string[]>((resolve) => {
+        this.remoteDirBrowser.show = true;
+        this.remoteDirBrowser.mode = 'files';
+        this.remoteDirBrowser.loading = true;
+        this.remoteDirBrowser.error = '';
+        this.remoteDirBrowser.dirs = [];
+        this.remoteDirBrowser.files = [];
+        this.remoteDirBrowser.selected = '';
+        this.remoteDirBrowser.selectedFiles = [];
+        this.remoteDirBrowser.plainPick = null;
+        this.remoteDirBrowser.filePickResolve = resolve;
+        const startPath = typeof initialPath === 'string' ? initialPath : (this.workdir || '');
+        void this.browseRemoteDirs(startPath);
+      });
     },
 
     async browseRemoteDirs(path: string) {
@@ -4860,11 +4904,13 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.remoteDirBrowser.loading = true;
       this.remoteDirBrowser.error = '';
       try {
-        const res = await (api as any).browse_remote_dirs(path);
+        const includeFiles = this.remoteDirBrowser.mode === 'files';
+        const res = await (api as any).browse_remote_dirs(path, includeFiles);
         if (res && res.ok) {
           this.remoteDirBrowser.current = res.current || '';
           this.remoteDirBrowser.isRoot = !!res.is_root;
           this.remoteDirBrowser.dirs = res.dirs || [];
+          this.remoteDirBrowser.files = includeFiles && Array.isArray(res.files) ? res.files : [];
         } else {
           this.remoteDirBrowser.error = (res && res.msg) || '目录读取失败';
         }
@@ -4876,14 +4922,82 @@ navItems: [] as Array<{ id: number; preview: string }>,
     },
 
     closeRemoteDirBrowser() {
+      const resolve = this.remoteDirBrowser.filePickResolve;
       this.remoteDirBrowser.show = false;
       this.remoteDirBrowser.plainPick = null;
+      this.remoteDirBrowser.filePickResolve = null;
+      this.remoteDirBrowser.selectedFiles = [];
+      if (resolve) resolve([]);
+    },
+
+    confirmRemoteFiles(paths?: string[]) {
+      const chosen = Array.isArray(paths)
+        ? paths
+        : [...this.remoteDirBrowser.selectedFiles];
+      const resolve = this.remoteDirBrowser.filePickResolve;
+      this.remoteDirBrowser.filePickResolve = null;
+      this.remoteDirBrowser.plainPick = null;
+      this.remoteDirBrowser.selectedFiles = [];
+      this.remoteDirBrowser.show = false;
+      if (resolve) resolve(chosen);
+    },
+
+    async createRemoteFolder(
+      parentPath: string,
+      name: string,
+    ): Promise<{ ok: boolean; path?: string; msg?: string }> {
+      const api = this._api();
+      if (!api || typeof (api as any).create_remote_folder !== 'function') {
+        return { ok: false, msg: '当前节点暂不支持远程新建文件夹，请升级节点端' };
+      }
+      try {
+        const res = await (api as any).create_remote_folder(parentPath, name);
+        if (res && res.ok) {
+          if (this.remoteDirBrowser.show) {
+            await this.browseRemoteDirs(this.remoteDirBrowser.current || parentPath);
+          }
+          if (this.workdir && typeof (this as any).refreshFileTree === 'function') {
+            await (this as any).refreshFileTree();
+          }
+        }
+        return res || { ok: false, msg: '新建文件夹失败' };
+      } catch (err) {
+        return { ok: false, msg: String(err) };
+      }
+    },
+
+    async createRemoteFile(
+      parentPath: string,
+      name: string,
+      content = '',
+    ): Promise<{ ok: boolean; path?: string; msg?: string }> {
+      const api = this._api();
+      if (!api || typeof (api as any).create_remote_file !== 'function') {
+        return { ok: false, msg: '当前节点暂不支持远程新建文件，请升级节点端' };
+      }
+      try {
+        const res = await (api as any).create_remote_file(parentPath, name, content);
+        if (res && res.ok) {
+          if (this.remoteDirBrowser.show) {
+            await this.browseRemoteDirs(this.remoteDirBrowser.current || parentPath);
+          }
+          if (this.workdir && typeof (this as any).refreshFileTree === 'function') {
+            await (this as any).refreshFileTree();
+          }
+        }
+        return res || { ok: false, msg: '新建文件失败' };
+      } catch (err) {
+        return { ok: false, msg: String(err) };
+      }
     },
 
     async pickFolderPlain(cb: (path: string) => void) {
       const api = this._api();
       if (!api) return;
-      if (!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) {
+      if (
+        !this.isRemoteBridgeClient() &&
+        !(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+      ) {
         try {
           const res = await (api as any).pick_folder_dialog();
           if (res && res.ok && res.path) {
@@ -4900,6 +5014,10 @@ navItems: [] as Array<{ id: number; preview: string }>,
     async confirmRemoteWorkspace(useCurrent = false) {
       const api = this._api();
       if (!api) return;
+      if (this.remoteDirBrowser.mode === 'files') {
+        this.confirmRemoteFiles();
+        return;
+      }
       const path = this.remoteDirBrowser.selected
         || (useCurrent ? this.remoteDirBrowser.current : '');
       if (this.remoteDirBrowser.plainPick) {
@@ -7495,6 +7613,12 @@ navItems: [] as Array<{ id: number; preview: string }>,
     async pickFiles(): Promise<string[]> {
       const api = this._api();
       if (!api) return [];
+      if (
+        this.isRemoteBridgeClient() ||
+        (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+      ) {
+        return this.openRemoteFileBrowser();
+      }
       try {
         const res = await api.pick_files();
         if (res && res.ok && res.paths) return res.paths;

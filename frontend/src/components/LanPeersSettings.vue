@@ -208,6 +208,14 @@
             <button
               class="secondary-button compact"
               type="button"
+              :data-test="`lan-peer-open-${peer.id}`"
+              :disabled="busy || !peer.enabled"
+              title="打开独立桌面窗口直接操作该节点（文件、会话与聊天均走该节点）"
+              @click="openPeerWindow(peer.id)"
+            >打开窗口</button>
+            <button
+              class="secondary-button compact"
+              type="button"
               :data-test="`lan-peer-test-${peer.id}`"
               :disabled="busy"
               @click="testPeer(peer.id)"
@@ -569,6 +577,20 @@ async function testPeer(peerId: string) {
       setNotice(`节点 ${peerId} 探测成功：${res.msg || '在线'}`);
     } else {
       setNotice(`节点 ${peerId} 探测失败：${res?.msg || '连接异常'}`, true);
+    }
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function openPeerWindow(peerId: string) {
+  busy.value = true;
+  try {
+    const res = await (api() as any)?.open_lan_peer_window?.(peerId);
+    if (res?.ok) {
+      setNotice(res.msg || `已打开节点 ${peerId} 的独立远程窗口`);
+    } else {
+      setNotice(res?.msg || `打开节点 ${peerId} 窗口失败`, true);
     }
   } finally {
     busy.value = false;

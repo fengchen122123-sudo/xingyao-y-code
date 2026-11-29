@@ -522,7 +522,7 @@ Y-code 默认注册 94 个工具（开启电脑操控后另附 `computer_action`
 | `review` | 只读评审，不执行命令 | 420s |
 | `general` | 综合任务，工具面最全（含 MCP） | 900s |
 
-需要本机命令、技能脚本或内网接口时用 `operate`。`explore` 做不了这些，也不要把本机缓存当成实时数据。计划项没指定类型时，`stage=plan` 派 `operate`，`stage=build` 派 `implement`，`stage=review` 派 `review`；计划内确实需要 `general` 的全部工具（含 MCP）时传 `force_general=true`。`plan` 阶段子代理的权限档封顶为 `confirm`：只读查询照常放行，写命令、删除、提交必须由用户当场批准（命令改动不在撤销范围内）。
+需要本机命令、技能脚本或内网接口时用 `operate`。`explore` 做不了这些，也不要把本机缓存当成实时数据。计划项没指定类型时，`stage=plan` 派 `operate`，`stage=build` 派 `implement`，`stage=review` 派 `review`；计划内确实需要 `general` 的全部工具（含 MCP）时传 `force_general=true`。子代理始终沿用主会话当前的权限档位（`plan` 阶段默认派 `operate`，不含写文件工具）。
 
 **自定义子代理**：在 `~/.ycode/agents/*.md`（用户级）或 `<cwd>/.ycode/agents/*.md`（项目级）创建 Markdown 文件，含 frontmatter 字段：`name` / `description` / `when_to_use` / `base_type` / `model` / `allowed_tools`。
 

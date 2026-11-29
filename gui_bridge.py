@@ -4488,7 +4488,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.exception("run_novel_audit_fix 失败")
             return {"ok": False, "error": str(e)}
 
-    def browse_remote_dirs(self, path: str = "") -> Dict[str, Any]:
+    def browse_remote_dirs(self, path: str = "", include_files: bool = False) -> Dict[str, Any]:
         try:
             target = str(path or "").strip()
             if not target:
@@ -4499,30 +4499,113 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                         drive = f"{letter}:\\"
                         if os.path.exists(drive):
                             drives.append({"name": drive, "path": drive})
-                    return {"ok": True, "is_root": True, "current": "", "dirs": drives}
+                    out: Dict[str, Any] = {"ok": True, "is_root": True, "current": "", "dirs": drives}
+                    if include_files:
+                        out["files"] = []
+                    return out
                 home = os.path.expanduser("~")
-                return self.browse_remote_dirs(home)
+                return self.browse_remote_dirs(home, include_files=include_files)
             real = _resolve_real_path(target)
             if not real or not os.path.isdir(real):
-                return {"ok": False, "dirs": [], "msg": "目录不存在"}
+                res_err: Dict[str, Any] = {"ok": False, "dirs": [], "msg": "目录不存在"}
+                if include_files:
+                    res_err["files"] = []
+                return res_err
             dirs = []
+            files = []
             try:
                 for entry in os.scandir(real):
                     try:
-                        if entry.is_dir(follow_symlinks=False) and not entry.name.startswith("."):
+                        if entry.name.startswith("."):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
                             dirs.append({
                                 "name": entry.name,
                                 "path": os.path.normpath(os.path.join(real, entry.name)),
+                            })
+                        elif include_files and entry.is_file(follow_symlinks=False):
+                            try:
+                                size = entry.stat(follow_symlinks=False).st_size
+                            except OSError:
+                                size = None
+                            ext = os.path.splitext(entry.name)[1].lstrip(".").lower()
+                            files.append({
+                                "name": entry.name,
+                                "path": os.path.normpath(os.path.join(real, entry.name)),
+                                "size": size,
+                                "ext": ext,
                             })
                     except OSError:
                         continue
             except PermissionError:
                 pass
             dirs.sort(key=lambda d: d["name"].lower())
-            return {"ok": True, "is_root": False, "current": real, "dirs": dirs}
+            out = {"ok": True, "is_root": False, "current": real, "dirs": dirs}
+            if include_files:
+                files.sort(key=lambda f: f["name"].lower())
+                out["files"] = files
+            return out
         except Exception as e:
             logger.exception("browse_remote_dirs 失败")
-            return {"ok": False, "dirs": [], "msg": str(e)}
+            res_ex: Dict[str, Any] = {"ok": False, "dirs": [], "msg": str(e)}
+            if include_files:
+                res_ex["files"] = []
+            return res_ex
+
+    @staticmethod
+    def _validate_remote_entry_name(name: str) -> str:
+        clean = str(name or "").strip()
+        if not clean or clean in (".", ".."):
+            raise ValueError("名称不能为空或使用 . / ..")
+        if any(ch in clean for ch in ('/', '\\', '\x00', '<', '>', ':', '"', '|', '?', '*')):
+            raise ValueError("名称包含非法字符")
+        if clean.endswith((".", " ")):
+            raise ValueError("名称不能以空格或点结尾")
+        return clean
+
+    def create_remote_folder(self, parent_path: str, name: str) -> Dict[str, Any]:
+        """在指定父目录下创建新文件夹（供远程操作窗口及文件面板使用）。"""
+        try:
+            parent_real = _resolve_real_path(str(parent_path or ""))
+            if not parent_real or not os.path.isdir(parent_real):
+                return {"ok": False, "msg": "父目录不存在"}
+            clean_name = self._validate_remote_entry_name(name)
+            target = os.path.normpath(os.path.join(parent_real, clean_name))
+            if os.path.exists(target):
+                return {"ok": False, "msg": f"目标已存在: {clean_name}"}
+            os.mkdir(target)
+            return {"ok": True, "path": target, "name": clean_name}
+        except ValueError as e:
+            return {"ok": False, "msg": str(e)}
+        except Exception as e:
+            logger.exception("create_remote_folder 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def create_remote_file(self, parent_path: str, name: str, content: str = "") -> Dict[str, Any]:
+        """在指定父目录下创建新文件（不覆盖已有文件）。"""
+        try:
+            parent_real = _resolve_real_path(str(parent_path or ""))
+            if not parent_real or not os.path.isdir(parent_real):
+                return {"ok": False, "msg": "父目录不存在"}
+            clean_name = self._validate_remote_entry_name(name)
+            target = os.path.normpath(os.path.join(parent_real, clean_name))
+            if os.path.exists(target):
+                return {"ok": False, "msg": f"文件已存在: {clean_name}"}
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            fd = os.open(target, flags, 0o666)
+            try:
+                if content:
+                    os.write(fd, str(content).encode("utf-8"))
+            finally:
+                os.close(fd)
+            return {"ok": True, "path": target, "name": clean_name}
+        except FileExistsError:
+            return {"ok": False, "msg": f"文件已存在: {name}"}
+        except ValueError as e:
+            return {"ok": False, "msg": str(e)}
+        except Exception as e:
+            logger.exception("create_remote_file 失败")
+            return {"ok": False, "msg": str(e)}
 
     def select_workspace_by_path(self, path: str) -> Dict[str, Any]:
         try:
@@ -7455,6 +7538,15 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.exception("test_lan_peer 失败")
             return {"ok": False, "online": False, "msg": str(e)}
 
+    def open_lan_peer_window(self, peer_id: str) -> Dict[str, Any]:
+        """在本机新开一个独立星瑶无边框窗口，直接连接并操作远程节点界面与文件。"""
+        try:
+            from core.remote_window import open_remote_peer_window
+            return open_remote_peer_window(peer_id)
+        except Exception as e:
+            logger.exception("open_lan_peer_window 失败")
+            return {"ok": False, "msg": str(e)}
+
     def get_lan_peer_local_info(self, ensure_started: bool = False) -> Dict[str, Any]:
         """返回本机可被局域网其他星瑶/A2A Agent 接入的连接信息。"""
         try:
@@ -7811,6 +7903,14 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             return self._goal_resume(session_name)
         if kind == "goal_confirm":
             return self._goal_confirm(session_name)
+        if kind == "open_lan_peer_window":
+            res = self.open_lan_peer_window(str(action.get("peer_id") or ""))
+            ok = bool(res.get("ok"))
+            msg = str(res.get("msg") or ("已打开远程窗口" if ok else "打开远程窗口失败"))
+            self.post_notice(msg, session_name, "notice" if ok else "error")
+            if ok:
+                return {"ok": True, "slash": True, "notice": msg}
+            return {"ok": False, "msg": msg, "slash": True}
         if kind == "goal_start":
             # workdir/turn_source/model_id 必须透传：草稿首条消息是 /goal 时靠前两者
             # 落库归组，靠 model_id 把用户当前选的模型继承到新会话（否则目标循环

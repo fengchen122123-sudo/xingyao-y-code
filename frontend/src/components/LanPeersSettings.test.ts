@@ -84,6 +84,11 @@ describe('LanPeersSettings', () => {
       msg: '连接正常（星瑶，12ms）',
       peers: [{ ...peersState[0], last_status: 'online' }],
     }));
+    const open_lan_peer_window = vi.fn(async (peerId: string) => ({
+      ok: true,
+      peer_id: peerId,
+      msg: '已打开节点 B电脑星瑶 的远程桌面窗口',
+    }));
     const delete_lan_peer = vi.fn(async () => {
       peersState.splice(0, peersState.length);
       return { ok: true, peers: [] };
@@ -95,6 +100,7 @@ describe('LanPeersSettings', () => {
         get_lan_peer_local_info,
         save_lan_peer,
         test_lan_peer,
+        open_lan_peer_window,
         delete_lan_peer,
       },
     };
@@ -130,6 +136,11 @@ describe('LanPeersSettings', () => {
     await flush();
     expect(test_lan_peer).toHaveBeenCalledWith('peer-b');
     expect(wrapper.find('[data-test="lan-peers-notice"]').text()).toContain('探测成功');
+
+    await wrapper.find('[data-test="lan-peer-open-peer-b"]').trigger('click');
+    await flush();
+    expect(open_lan_peer_window).toHaveBeenCalledWith('peer-b');
+    expect(wrapper.find('[data-test="lan-peers-notice"]').text()).toContain('远程桌面窗口');
 
     await wrapper.find('[data-test="lan-peer-delete-peer-b"]').trigger('click');
     await flush();
