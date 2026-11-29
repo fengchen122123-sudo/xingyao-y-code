@@ -8521,7 +8521,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     self._emit_message_queue_snapshot(target_session)
                     return {"ok": True, "queued": True}
 
-                if turn_source == "local" and workdir and re.match(r"^session_[a-f0-9]{6}$", target_session or ""):
+                is_draft_session = bool(
+                    re.match(r"^session_[a-f0-9]{6}$", target_session or "")
+                )
+                if turn_source in ("local", "lan", "server") and workdir and is_draft_session:
                     # 标题派生前先净化 @{会话名} 标记：直接把标记原文截进名字会
                     # 产生「@{xxx」这类残缺标题，令该会话永远无法被 @ 引用命中
                     from core.input_parser import sanitize_session_title
@@ -8529,15 +8532,21 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     if base_title:
                         try:
                             self._memory.ensure_session(target_session, workdir=str(workdir), source="GUI")
-                            # 本处已持有 _turn_start_lock（send 临界区内）：
-                            # 随迁队列不得重入取锁（裸构造测试桥装的是普通 Lock）
-                            new_session = self._rename_session_to_title(
-                                target_session, base_title, holds_turn_start_lock=True
-                            )
-                            if new_session != target_session:
-                                target_session = new_session
+                            if turn_source == "local" or self._memory.get_session_title_source(target_session) in (None, "", "default"):
+                                # 本处已持有 _turn_start_lock（send 临界区内）：
+                                # 随迁队列不得重入取锁（裸构造测试桥装的是普通 Lock）；
+                                # 保持 title_source='default' 以便回合结束后仍可由 AI 总结最终标题
+                                new_session = self._rename_session_to_title(
+                                    target_session,
+                                    base_title,
+                                    holds_turn_start_lock=True,
+                                )
+                                if new_session != target_session:
+                                    target_session = new_session
                         except Exception:
                             logger.debug("落库即命名失败", exc_info=True)
+                if turn_source in ("lan", "server") and is_draft_session:
+                    self._mark_lan_auto_title_eligible(target_session)
                 # pending 草稿会话预选的模型随首条消息落库：草稿期不能调 set_model
                 # （_current_session 还指向上一个真实会话，会污染旧会话绑定）。
                 # 必须在 worker 线程读取模型前完成绑定，否则回合回退全局默认模型
@@ -10207,8 +10216,12 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             _phase_mark("模型流结束、撤销检查点已封闭")
             if cancelled:
                 self.emit_event("turn_cancelled", {"session_name": session_name})
-            elif turn_source in ("mcp", "lan"):
-                # 远程协作/外部投递回合保持主控端约定或选定的会话名，绝不异步 AI 改名导致失联重建
+            elif turn_source == "mcp" or (
+                turn_source in ("lan", "server")
+                and not self._consume_lan_auto_title_eligible(session_name)
+            ):
+                # 远程协作/外部投递回合保持主控端约定或选定的会话名，绝不异步 AI 改名导致失联重建；
+                # 交互式远程窗口/网页端新建的 session_xxxxxx 草稿会话已标记放行，正常触发 AI 命名。
                 event_session_name = session_name
                 drain_session_name = session_name
             else:
@@ -11261,6 +11274,29 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             return
         with lock:
             pending.discard(session_name)
+
+    def _mark_lan_auto_title_eligible(self, session_name: str) -> None:
+        if not session_name:
+            return
+        lock = getattr(self, "_lan_auto_title_lock", None)
+        eligible = getattr(self, "_lan_auto_title_sessions", None)
+        if lock is None or eligible is None:
+            self._lan_auto_title_lock = lock = threading.Lock()
+            self._lan_auto_title_sessions = eligible = set()
+        with lock:
+            eligible.add(session_name)
+
+    def _consume_lan_auto_title_eligible(self, session_name: str) -> bool:
+        if not session_name:
+            return False
+        lock = getattr(self, "_lan_auto_title_lock", None)
+        eligible = getattr(self, "_lan_auto_title_sessions", None)
+        if lock is not None and eligible is not None:
+            with lock:
+                if session_name in eligible:
+                    eligible.discard(session_name)
+                    return True
+        return bool(re.match(r"^session_[a-f0-9]{6}$", session_name))
 
     def _maybe_auto_rename(self, session_name: str) -> str:
         """首轮问答完成后异步把会话改成 AI 总结标题；立即返回原名。
@@ -13521,6 +13557,35 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             # 异常里的提示本来就是给用户看的中文，不能吞成空字符串
             return {"ok": False, "msg": str(e) or "验证码发送失败，请稍后重试"}
 
+    def _tr_emit_auth_changed(
+        self,
+        *,
+        logged_in: bool,
+        user: Any = None,
+        configured: Optional[bool] = None,
+        settings: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        if not hasattr(self, "_shutting_down"):
+            return
+        try:
+            payload: Dict[str, Any] = {
+                "logged_in": bool(logged_in),
+                "configured": (
+                    bool(configured)
+                    if configured is not None
+                    else self._tr_has_configured_provider()
+                ),
+            }
+            if isinstance(user, dict):
+                payload["user"] = user
+            elif not logged_in:
+                payload["user"] = None
+            if settings is not None:
+                payload["settings"] = settings
+            self.emit_event("tr_auth_changed", payload)
+        except Exception:
+            logger.debug("广播 tr_auth_changed 事件失败", exc_info=True)
+
     def _tr_finish_login(self, login_result: Dict[str, Any]) -> Dict[str, Any]:
         user = (login_result or {}).get("user") or {}
         try:
@@ -13567,14 +13632,23 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             bind_error = str(bind.get("error") or "自动绑定 API Key 失败")
             msg = f"登录成功，但自动绑定 API Key 失败：{bind_error}"
 
+        settings_snapshot = self._tr_settings_snapshot()
+        user_payload = user if isinstance(user, dict) else {}
+        self._tr_emit_auth_changed(
+            logged_in=True,
+            user=user_payload,
+            configured=bool(bind.get("ok")) or self._tr_has_configured_provider(),
+            settings=settings_snapshot,
+        )
+
         return {
             "ok": True,
-            "user": user if isinstance(user, dict) else {},
+            "user": user_payload,
             "bind": bind,
             "bind_ok": bool(bind.get("ok")),
             "bind_error": bind_error,
             "models": models,
-            "settings": self._tr_settings_snapshot(),
+            "settings": settings_snapshot,
             "msg": msg,
         }
 
@@ -13590,6 +13664,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             except Exception:
                 logger.warning("同步模型后刷新激活模型上下文失败", exc_info=True)
             result["settings"] = self._tr_settings_snapshot()
+            self._tr_emit_auth_changed(logged_in=True, settings=result["settings"])
             return result
         except Exception as e:
             logger.exception("tr_auth_sync_models 失败")
@@ -13642,6 +13717,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 msg = "已退出基元律动账号，模型配置已移除"
             else:
                 msg = "已退出基元律动账号"
+            self._tr_emit_auth_changed(
+                logged_in=False,
+                user=None,
+                settings=self._tr_settings_snapshot(),
+            )
             return {
                 "ok": True,
                 "msg": msg,

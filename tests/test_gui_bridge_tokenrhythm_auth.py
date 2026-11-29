@@ -921,3 +921,50 @@ def test_tr_session_health_passthrough(monkeypatch):
         "reason": "会话查询失败",
         "msg": "会话查询失败",
     }
+
+
+def test_login_sync_and_logout_emit_tr_auth_changed(monkeypatch):
+    bridge, _ = _make_bridge()
+    bridge._shutting_down = False
+    events = []
+    state = {"configured": True}
+    bridge.emit_event = lambda event_type, data: events.append((event_type, data))
+    bridge._tr_has_configured_provider = lambda: state["configured"]
+
+    monkeypatch.setattr(tr_auth, "sms_login", lambda p, c, inv=None: _login_user())
+    monkeypatch.setattr(tr_auth, "password_login", lambda a, p: _login_user())
+    monkeypatch.setattr(
+        tr_auth, "ensure_bound", lambda: {"created": False, "provider_id": "prov_1"}
+    )
+
+    def _fake_logout():
+        state["configured"] = False
+        return {"ok": True, "had_key": True, "key_deleted": True}
+
+    monkeypatch.setattr(tr_auth, "logout", _fake_logout)
+
+    bridge.tr_auth_sms_login("13800138000", "123456")
+    bridge.tr_auth_password_login("me@example.com", "secret")
+    bridge.tr_auth_sync_models()
+    bridge.tr_auth_logout()
+
+    assert [name for name, _ in events] == ["tr_auth_changed"] * 4
+    sms_evt, pwd_evt, sync_evt, out_evt = [payload for _, payload in events]
+    assert sms_evt == {
+        "logged_in": True,
+        "configured": True,
+        "user": {"id": 42, "nickname": "星瑶"},
+        "settings": SETTINGS,
+    }
+    assert pwd_evt == sms_evt
+    assert sync_evt == {
+        "logged_in": True,
+        "configured": True,
+        "settings": SETTINGS,
+    }
+    assert out_evt == {
+        "logged_in": False,
+        "configured": False,
+        "user": None,
+        "settings": SETTINGS,
+    }

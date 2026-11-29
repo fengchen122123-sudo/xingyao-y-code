@@ -316,10 +316,11 @@ function onBlur() {
 }
 
 function onPaste(e: ClipboardEvent) {
-  // 剪贴板里带文件（截图、复制的图片文件）：交回父组件走附件流程，
-  // 否则粘贴图片会被这里当纯文本吞掉
+  // 剪贴板里带文件（截图、复制的图片或普通文件）：交回父组件走附件流程，
+  // 否则粘贴文件/图片会被这里当纯文本吞掉
   const items = Array.from(e.clipboardData?.items || []);
-  if (items.some(item => item.kind === 'file')) {
+  const files = Array.from(e.clipboardData?.files || []);
+  if (items.some(item => item.kind === 'file') || files.length > 0) {
     emit('paste', e);
     return;
   }

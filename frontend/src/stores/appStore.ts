@@ -6390,14 +6390,18 @@ navItems: [] as Array<{ id: number; preview: string }>,
             this.permRequest.sessionName = data.new;
           }
         }
-        this.sessionGroups.forEach(g => {
-          (g.sessions || []).forEach(s => {
-            if (s.name === data.old) {
-              s.name = data.new;
-              s.display_name = data.new;
-            }
+        if (Array.isArray(data.sessions)) {
+          this.sessionGroups = data.sessions;
+        } else {
+          this.sessionGroups.forEach(g => {
+            (g.sessions || []).forEach(s => {
+              if (s.name === data.old) {
+                s.name = data.new;
+                s.display_name = data.new;
+              }
+            });
           });
-        });
+        }
       } else if (type === 'session_moved') {
         if (Array.isArray(data.sessions)) this.sessionGroups = data.sessions;
         else void this.refreshSessions();
@@ -6535,6 +6539,27 @@ navItems: [] as Array<{ id: number; preview: string }>,
         }
       } else if (type === 'mcp_status') {
         if (data.mcps) this.mcps = data.mcps;
+      } else if (type === 'tr_auth_changed') {
+        const loggedIn = !!data.logged_in;
+        this.trAuth.status = loggedIn ? 'loggedIn' : 'anonymous';
+        if (loggedIn) {
+          if (data.user && typeof data.user === 'object') {
+            this.trAuth.user = data.user;
+          }
+          if (typeof data.configured === 'boolean') {
+            this.trAuth.configured = data.configured;
+          }
+          this.trLoginModal.show = false;
+        } else {
+          this.trAuth.user = null;
+          this.trAuth.configured = typeof data.configured === 'boolean' ? data.configured : false;
+          this.trOverview.data = null;
+          this.trOverview.error = '';
+          this.trAccountPanel.show = false;
+        }
+        if (data.settings && Array.isArray(data.settings.models)) {
+          this.applyModelSettings(data.settings);
+        }
       } else if (type === 'diff_ready') {
         const d = data as DiffReadyEventData;
         const msg = this.activeAssistantOrThrow();
@@ -7688,12 +7713,46 @@ navItems: [] as Array<{ id: number; preview: string }>,
     async saveClipboardImage(dataUrl: string): Promise<string> {
       const api = this._api();
       if (!api) return '';
+      const tryUploadFallback = async (): Promise<string | null> => {
+        if (typeof api.upload_file !== 'function') return null;
+        const comma = dataUrl.indexOf(',');
+        if (comma < 0 || !dataUrl.startsWith('data:')) return null;
+        const header = dataUrl.slice(5, comma);
+        const mime = header.split(';')[0].trim().toLowerCase();
+        const extMap: Record<string, string> = {
+          'image/png': '.png',
+          'image/jpeg': '.jpg',
+          'image/gif': '.gif',
+          'image/webp': '.webp',
+          'image/bmp': '.bmp',
+        };
+        const ext = extMap[mime] || '.png';
+        const b64 = dataUrl.slice(comma + 1);
+        const up = await api.upload_file(`paste${ext}`, b64);
+        if (up && up.ok && up.path) return up.path;
+        this.notifyChat('粘贴图片失败: ' + (up && up.msg ? up.msg : '未知错误'));
+        return '';
+      };
       try {
         const res = await api.save_clipboard_image(dataUrl);
         if (res && res.ok && res.path) return res.path;
-        this.notifyChat('粘贴图片失败: ' + (res && res.msg ? res.msg : '未知错误'));
+        const msg = res && res.msg ? String(res.msg) : '未知错误';
+        if (/method not allowed/i.test(msg)) {
+          const fallback = await tryUploadFallback();
+          if (fallback !== null) return fallback;
+        }
+        this.notifyChat('粘贴图片失败: ' + msg);
         return '';
       } catch (err) {
+        if (/method not allowed/i.test(String(err))) {
+          try {
+            const fallback = await tryUploadFallback();
+            if (fallback !== null) return fallback;
+          } catch (upErr) {
+            this.notifyChat('粘贴图片失败: ' + upErr);
+            return '';
+          }
+        }
         this.notifyChat('粘贴图片失败: ' + err);
         return '';
       }

@@ -7,8 +7,11 @@
     return;
   }
 
-  var hostApi =
-    window.pywebview && window.pywebview.api ? window.pywebview.api : null;
+  var hostPywebview =
+    window.pywebview && window.pywebview.api && !window.pywebview.__ycShim
+      ? window.pywebview
+      : null;
+  var hostApi = hostPywebview ? hostPywebview.api : null;
   if (hostApi) {
     try {
       delete window.pywebview;
@@ -111,7 +114,13 @@
         },
       }
     );
-    window.pywebview = { api: apiProxy, __ycShim: true };
+    if (hostPywebview) {
+      hostPywebview.api = apiProxy;
+      hostPywebview.__ycShim = true;
+      window.pywebview = hostPywebview;
+    } else {
+      window.pywebview = { api: apiProxy, __ycShim: true };
+    }
   }
 
   window.addEventListener(
@@ -123,6 +132,7 @@
         return;
       }
       if (pw && pw.api && !pw.__ycShim) {
+        hostPywebview = pw;
         hostApi = pw.api;
         window.__ycRemoteBridge = true;
       }

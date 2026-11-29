@@ -19,6 +19,97 @@ _WINDOWS_LOCK = threading.Lock()
 # {peer_id: {"window": win, "host_api": host_api, "title": str}}
 _OPEN_WINDOWS: dict[str, dict[str, Any]] = {}
 
+_HOST_WINDOW_BRIDGE_PATCH_JS = """(function () {
+  var HOST_METHODS = {
+    window_minimize: true,
+    window_toggle_maximize: true,
+    window_native_maximize: true,
+    window_close: true,
+    window_confirm_close: true,
+    window_is_maximized: true,
+    window_begin_drag: true,
+    window_begin_resize: true,
+    set_titlebar_theme: true
+  };
+
+  function callHost(funcName, args) {
+    return new Promise(function (resolve, reject) {
+      var webviewBridge = window.chrome && window.chrome.webview;
+      if (!webviewBridge || typeof webviewBridge.postMessage !== 'function') {
+        reject(new Error('Host WebView2 bridge unavailable'));
+        return;
+      }
+      var pw = window.pywebview;
+      if (!pw) {
+        reject(new Error('pywebview missing'));
+        return;
+      }
+      pw._returnValuesCallbacks = pw._returnValuesCallbacks || {};
+      pw._returnValuesCallbacks[funcName] = pw._returnValuesCallbacks[funcName] || {};
+      var id = (Math.random() + '').substring(2);
+      pw._returnValuesCallbacks[funcName][id] = function (returnObj) {
+        delete pw._returnValuesCallbacks[funcName][id];
+        if (returnObj && returnObj.isError) {
+          var pyError = {};
+          try {
+            pyError = JSON.parse(returnObj.value || '{}');
+          } catch (_) {}
+          var error = new Error(pyError.message || 'Host call failed');
+          if (pyError.name) error.name = pyError.name;
+          if (pyError.stack) error.stack = pyError.stack;
+          reject(error);
+          return;
+        }
+        try {
+          resolve(JSON.parse(returnObj ? returnObj.value : 'null'));
+        } catch (err) {
+          reject(err);
+        }
+      };
+      var serialized = '[]';
+      try {
+        serialized = JSON.stringify(Array.prototype.slice.call(args || []));
+      } catch (_) {
+        serialized = '[]';
+      }
+      webviewBridge.postMessage([funcName, serialized, id]);
+    });
+  }
+
+  function patchWindowBridge() {
+    var pw = window.pywebview;
+    if (!pw || !pw.api || pw.__ycRemoteHostPatched) return;
+    if (
+      typeof pw._checkValue === 'function' &&
+      typeof pw._jsApiCallback === 'function' &&
+      pw._returnValuesCallbacks
+    ) {
+      pw.__ycRemoteHostPatched = true;
+      return;
+    }
+    pw._returnValuesCallbacks = pw._returnValuesCallbacks || {};
+    var origApi = pw.api;
+    pw.api = new Proxy(origApi, {
+      get: function (target, prop, receiver) {
+        if (typeof prop === 'string' && HOST_METHODS[prop]) {
+          return function () {
+            return callHost(prop, arguments);
+          };
+        }
+        var val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      }
+    });
+    pw.__ycRemoteHostPatched = true;
+  }
+
+  patchWindowBridge();
+  if (!window.__ycRemoteHostPatchListener) {
+    window.__ycRemoteHostPatchListener = true;
+    window.addEventListener('pywebviewready', patchWindowBridge);
+  }
+})();"""
+
 
 def _cursor_snap_vk() -> int:
     if sys.platform != "win32":
@@ -93,10 +184,23 @@ class RemoteWindowHostApi:
         ).start()
         try:
             window.events.shown += self._on_window_frame_event
-            window.events.loaded += self._on_window_frame_event
+            window.events.loaded += self._on_window_loaded
             window.events.restored += self._on_window_frame_event
         except Exception:
             logger.debug("订阅远程窗口事件失败", exc_info=True)
+
+    def _ensure_host_window_bridge(self) -> None:
+        win = self._window
+        if win is None or not hasattr(win, "evaluate_js"):
+            return
+        try:
+            win.evaluate_js(_HOST_WINDOW_BRIDGE_PATCH_JS)
+        except Exception:
+            logger.debug("注入远程窗口宿主窗体桥补丁失败", exc_info=True)
+
+    def _on_window_loaded(self, *_args) -> None:
+        self._on_window_frame_event(*_args)
+        self._ensure_host_window_bridge()
 
     def _on_window_frame_event(self, *_args) -> None:
         if sys.platform != "win32" or not self._hwnd:

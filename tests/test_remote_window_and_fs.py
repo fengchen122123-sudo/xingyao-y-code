@@ -144,3 +144,69 @@ def test_browse_and_create_remote_entries(tmp_path):
     for bad in ("", "..", "../evil", "a/b", r"a\b"):
         assert bridge.create_remote_folder(str(tmp_path), bad)["ok"] is False
         assert bridge.create_remote_file(str(tmp_path), bad)["ok"] is False
+
+
+def test_remote_host_api_loaded_event_injects_host_window_bridge_patch():
+    from core.remote_window import _HOST_WINDOW_BRIDGE_PATCH_JS
+
+    class _EventHook:
+        def __init__(self):
+            self.handlers = []
+
+        def __iadd__(self, fn):
+            self.handlers.append(fn)
+            return self
+
+        def fire(self):
+            for fn in list(self.handlers):
+                fn()
+
+    evaluated = []
+
+    class _FakeWindow:
+        uid = "remote-win-1"
+
+        def __init__(self):
+            self.events = type(
+                "_Events",
+                (),
+                {
+                    "shown": _EventHook(),
+                    "loaded": _EventHook(),
+                    "restored": _EventHook(),
+                },
+            )()
+
+        def evaluate_js(self, script: str):
+            evaluated.append(script)
+
+    host = RemoteWindowHostApi("peer-b", "星瑶Code · 笔记本（远程）")
+    fake_win = _FakeWindow()
+    with patch.object(host, "_attach_native_window_worker"):
+        host.set_window(fake_win)
+
+    assert len(fake_win.events.loaded.handlers) == 1
+    fake_win.events.loaded.fire()
+
+    assert evaluated == [_HOST_WINDOW_BRIDGE_PATCH_JS]
+    for method in (
+        "window_minimize",
+        "window_toggle_maximize",
+        "window_native_maximize",
+        "window_close",
+        "window_confirm_close",
+        "window_is_maximized",
+        "window_begin_drag",
+        "window_begin_resize",
+        "set_titlebar_theme",
+        "chrome.webview",
+        "postMessage",
+    ):
+        assert method in _HOST_WINDOW_BRIDGE_PATCH_JS
+
+
+def test_lan_server_allows_clipboard_image_and_replays_tr_auth_changed():
+    from core.lan_server import REPLAYABLE_EVENT_TYPES
+
+    assert "save_clipboard_image" not in LanServer.FORBIDDEN_METHODS
+    assert "tr_auth_changed" in REPLAYABLE_EVENT_TYPES
