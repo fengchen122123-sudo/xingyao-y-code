@@ -1487,14 +1487,22 @@ class BrowserComputerBackend:
             profile_key = os.path.normcase(str(self._profile_dir.resolve()))
         allowed_names = exe_names[self._browser]
         matches = []
-        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+        # 只在当前进程的子孙进程里找：Playwright 启动的浏览器必在进程树内。
+        # Windows 上全量 process_iter 会为每个进程取 exe/name，遇到受保护或挂起
+        # 进程可能卡几十秒；子孙枚举是毫秒级，也不会误匹配到系统里其他浏览器。
+        try:
+            candidates = psutil.Process().children(recursive=True)
+        except Exception:
+            _LOGGER.warning("枚举浏览器子进程失败，退化为 DOM 可见性裁决", exc_info=True)
+            return None
+        for proc in candidates:
             try:
-                name = os.path.normcase(str(proc.info.get("name") or ""))
+                name = os.path.normcase(str(proc.name() or ""))
                 if sys.platform == "win32":
                     name = name.lower()
                 if name not in allowed_names:
                     continue
-                cmdline = [str(arg) for arg in (proc.info.get("cmdline") or [])]
+                cmdline = [str(arg) for arg in (proc.cmdline() or [])]
                 if any(arg.startswith("--type=") for arg in cmdline):
                     continue
                 if any(
@@ -1504,7 +1512,7 @@ class BrowserComputerBackend:
                     )
                     for arg in cmdline
                 ):
-                    matches.append(int(proc.info["pid"]))
+                    matches.append(int(proc.pid))
             except Exception:
                 continue
         if len(matches) == 1:

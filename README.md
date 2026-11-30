@@ -1,7 +1,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![Version 1.4.3](https://img.shields.io/badge/Version-1.4.3-green.svg)](core/version.py)
+[![Version 1.4.4](https://img.shields.io/badge/Version-1.4.4-green.svg)](core/version.py)
 
 # 星瑶 (Y-code)
 
@@ -231,13 +231,13 @@ venv\Scripts\python build_release.py --rebuild-frontend
 venv\Scripts\python build_release.py --setup-only
 ```
 
-产出物位于 `dist/` 下：`Y-code.exe`（GUI）、`ycode.exe`（CLI）、`ycode_setup_v{版本}.exe`（主安装包，文件名自动带版本号）、`ycode_uninstall.exe`（卸载向导）。详见 [docs/BUILD.md](docs/BUILD.md)。
+产出物位于 `dist/` 下：`Y-code.exe`（GUI）、`ycode.exe`（CLI）、`XingYaoCode-{版本}.exe`（主安装包，文件名自动带版本号）、`ycode_uninstall.exe`（卸载向导）。详见 [docs/BUILD.md](docs/BUILD.md)。
 
 ## 📦 安装与卸载（Windows）
 
 发布产物是经典 Windows 安装程序样式（NSIS MUI2 风格）的图形化向导，白色顶部横幅 + 底部 上一步/下一步/取消 按钮组。
 
-### 安装向导（`ycode_setup_v{版本}.exe`）
+### 安装向导（`XingYaoCode-{版本}.exe`）
 
 页面流程：**欢迎 → 安装用户 → 路径与选项 → 安装中 → 完成**
 
