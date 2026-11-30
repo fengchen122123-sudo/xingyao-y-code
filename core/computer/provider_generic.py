@@ -40,36 +40,43 @@ def is_observation_protocol_message(obj) -> bool:
 # capability 决策为 enabled 时加入，绝不进 build_stable_system_message）。
 _GENERIC_DYNAMIC_CORE_RULES = (
     "电脑操控使用说明（generic 协议）：\n"
-    "1. 第一次必须先调用 computer_action 的 observe 建立观察基线。\n"
-    "2. 优先用元素引用操作，其次才是坐标：\n"
-    "   - 观察结果返回「控件列表」时，用 click_element 点击、set_value_element 写值\n"
-    "     （输入框优先 set_value_element，中文不过输入法）；\n"
-    "   - 浏览器观察会自动附带页面可交互元素列表（el-N 编号），直接按列表操作，\n"
-    "     禁止凭截图目测坐标；\n"
-    "   - 只有元素列表为空（canvas 界面、图片型界面、自绘 UI）时，才退回截图坐标点击，\n"
-    "     并在回复中说明为什么元素不可用。\n"
+    "1. desktop 首次必须先调用 computer_action 的 observe 建立观察基线；"
+    "browser 可直接调用 navigate / read_page / dom_click / dom_fill / select_option / "
+    "list_tabs / eval_js，无需先空 observe。\n"
+    "2. 优先用语义/元素引用操作，其次才是坐标：\n"
+    "   - browser 优先用 DOM 直驱（read_page 读取正文/链接/表单，dom_click 按 selector/"
+    "text/role 点击，dom_fill 按 selector/label/name 或 fields 批量填表，select_option "
+    "选下拉，eval_js 读 DOM），默认免截图极速返回；需要视觉确认时再传 "
+    "include_screenshot=true 或显式 observe；\n"
+    "   - 观察结果返回「控件列表」时，也可用 click_element 点击、set_value_element 写值"
+    "（输入框优先 set_value_element，中文不过输入法）；\n"
+    "   - 浏览器观察会自动附带页面可交互元素列表（el-N 编号），直接按列表操作，"
+    "禁止凭截图目测坐标；\n"
+    "   - 只有元素列表为空（canvas 界面、图片型界面、自绘 UI）时，才退回截图坐标点击，"
+    "并在回复中说明为什么元素不可用。\n"
     "3. 每次只调用一个 computer_action，不得与其他工具混用；有把握的连续微动作"
-    "（点击→输入→按键）用 kind=sequence 打包一次执行（中途不截图，完成后返回"
-    "标注截图）；没把握时单独执行并逐次验证。\n"
-    "   - 【强制】确定性的连续操作（点击输入框 → 输入文本 → 回车）必须打包成一次\n"
-    "     sequence 调用，禁止把每一步拆成独立调用逐步请示。\n"
-    "   - sequence 内允许条件等待：页面需要加载时插入 wait（duration_ms 100-10000）\n"
-    "     等页面就绪，再由后续步骤接着做，不要靠反复 observe 轮询等元素出现；\n"
-    "     click_element / set_value_element 自带元素自动等待，不必在外层反复观察。\n"
-    "   - 等待界面变化（文本出现、元素出现/可用、窗口激活）优先用 wait_for 条件等待\n"
-    "     （text_exists / element_exists / element_enabled 支持 browser 同文档和\n"
-    "     desktop；window_active 只支持 desktop），不要用 wait 加反复 observe 轮询；\n"
-    "     wait_for 命中后直接返回新观察，超时返回 computer_wait_timeout，此时改用\n"
-    "     observe 检查画面再决定下一步。\n"
-    "   - sequence 里打包 click_element / set_value_element 时，元素引用必须来自\n"
-    "     sequence 之前最近一次 list_elements 返回的 ref，否则会报\n"
-    "     computer_element_stale，需要重新 list_elements 取新 ref 后再发。\n"
-    "   - 只有下一步依赖观察结果（需要看画面才知道点哪里）时才单独调用；能一次性\n"
-    "     规划完的，一律打包。\n"
+    "（打开网址/点击/输入/等待/按键）用 kind=sequence 打包一次执行（中途不截图，完成后返回"
+    "最新观察或标注截图）；没把握时单独执行并逐次验证。\n"
+    "   - 【强制】确定性的连续操作（如 navigate → wait_for，或点击输入框 → 输入文本 → 回车）"
+    "必须打包成一次 sequence 调用，禁止把每一步拆成独立调用逐步请示。\n"
+    "   - sequence 内允许条件等待：页面需要加载时插入 wait（duration_ms 100-10000）"
+    "或 wait_for 等页面就绪，再由后续步骤接着做，不要靠反复 observe 轮询等元素出现；"
+    "click_element / set_value_element / dom_click / dom_fill 自带等待，不必在外层反复观察。\n"
+    "   - 等待界面变化（文本出现、元素出现/可用、窗口激活）优先用 wait_for 条件等待"
+    "（text_exists / element_exists / element_enabled 支持 browser 同文档和"
+    "desktop；window_active 只支持 desktop），不要用 wait 加反复 observe 轮询；"
+    "wait_for 命中后直接返回新观察，超时返回 computer_wait_timeout，此时改用"
+    "observe 检查画面再决定下一步。\n"
+    "   - list_elements 仅用于 desktop；browser 观察已自带 el-N 列表。"
+    "sequence 里打包 click_element / set_value_element 时，元素引用必须来自"
+    "sequence 之前最近一次观察（desktop 需先 list_elements）返回的 ref，否则会报 "
+    "computer_element_stale。\n"
+    "   - 只有下一步依赖观察结果（需要看画面才知道点哪里）时才单独调用；能一次性"
+    "规划完的，一律打包。\n"
     "4. 每个动作后依据最新观察决定下一步，不得猜测成功；观察里的"
     "surface_generation 变化表示画面已切换，旧坐标与旧元素引用立即作废。\n"
-    "5. 出现焦点被抢、会话失活、窗口挪位时：先 list_elements 或 activate_surface"
-    "重建基线，严禁按记忆里的旧坐标连续重试。\n"
+    "5. 出现焦点被抢、会话失活、窗口挪位时：先重新观察（desktop 用 list_elements 或 "
+    "activate_surface，browser 用 observe / switch_tab）重建基线，严禁按记忆里的旧坐标连续重试。\n"
     "6. 遇到登录、验证码或需要凭据时，改用 request_user_takeover 请求用户接管。\n"
     "7. 完成任务后输出正常最终结论，停止调用电脑工具，不继续无意义观察。"
 )
@@ -77,7 +84,10 @@ _GENERIC_DYNAMIC_CORE_RULES = (
 _BROWSER_REGION_OBSERVE_HINT = (
     "   - 图片型/密集小目标（网格游戏、图表、地图）看不清时，用 observe_region"
     " 指定 target=browser 与 x/y/width/height（CSS 视口坐标）放大该区域；"
-    "之后的点击坐标以这块区域左上角为 (0,0)，回到整屏用 observe。"
+    "之后的点击坐标以这块区域左上角为 (0,0)，回到整屏用 observe。\n"
+    "   - 需要执行多步网页调研、连续表单/翻页操作时，可委派给 "
+    "run_subagent(subagent_type=\"browser\", task_description=...) 在独立短上下文中快速完成，"
+    "避免主对话上下文膨胀；单次简单打开/查看可直接调用 computer_action(target=\"browser\")。"
 )
 
 
@@ -373,9 +383,11 @@ def _downscale_png(png_bytes: bytes) -> bytes | None:
         import io
 
         from PIL import Image
+        from core.computer.frames import detect_image_mime
     except Exception:
         return None
     try:
+        is_jpeg = detect_image_mime(png_bytes) == "image/jpeg"
         with Image.open(io.BytesIO(png_bytes)) as image:
             image.load()
             longest = max(image.width, image.height)
@@ -388,8 +400,13 @@ def _downscale_png(png_bytes: bytes) -> bytes | None:
             )
             resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
             resized = image.resize(target, resample)
+            if is_jpeg:
+                resized = resized.convert("RGB")
             buffer = io.BytesIO()
-            resized.save(buffer, format="PNG", optimize=True)
+            if is_jpeg:
+                resized.save(buffer, format="JPEG", quality=80, optimize=False)
+            else:
+                resized.save(buffer, format="PNG", optimize=False)
             return buffer.getvalue()
     except Exception:
         _LOGGER.exception("观察截图缩放失败，按原图判断体积上限")
@@ -583,10 +600,41 @@ def _observation_followup_message(
             ]
         else:
             list_blocks = _elements_content_blocks(element_lines)
+        screenshot_err = str(getattr(observation, "screenshot_error", "") or "")
+        action_name = str(getattr(observation, "action", "") or "")
+        page_text = str(getattr(observation, "page_text", "") or "")
+        ui_note = str(getattr(observation, "ui_note", "") or "").strip()
+        if (
+            observation.target == "browser"
+            and not screenshot_err
+            and action_name != "observe"
+            and (page_text or ui_note or element_lines)
+        ):
+            blocks: list[dict] = []
+            title = str(getattr(observation, "page_title", "") or "").strip()
+            origin = str(getattr(observation, "page_origin", "") or "").strip()
+            if title or origin:
+                blocks.append({
+                    "type": "text",
+                    "text": f"【浏览器观察】{title or '(无标题)'} ({origin or ''})".strip(),
+                })
+            if page_text:
+                blocks.append({
+                    "type": "text",
+                    "text": f"{_OBSERVATION_PAGE_TEXT_HEADING}\n{page_text}",
+                })
+            blocks.extend(_ui_note_block(observation))
+            if element_lines:
+                blocks.extend(list_blocks)
+            return {
+                "role": "user",
+                "content": blocks,
+                "_computer_v1": meta,
+            }
         if (
             element_lines
-            and not str(getattr(observation, "screenshot_error", "") or "")
-            and getattr(observation, "action", "") != "observe"
+            and not screenshot_err
+            and action_name != "observe"
             and not dense_unnamed
         ):
             return {
@@ -640,7 +688,37 @@ def _observation_followup_message(
             ],
             "_computer_v1": {**meta, "image_omitted": omitted_reason or "too_large"},
         }
-    data_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+    # 仅在发给模型的浏览器图上按需叠加轻量 SoM 编号框；右侧预览面板保持干净原画面。
+    model_img_bytes = png_bytes
+    if (
+        observation.target == "browser"
+        and elements
+        and not dense_unnamed
+        and len(elements) <= 120
+    ):
+        try:
+            from core.computer.som_annotator import annotate_screenshot
+
+            sx = float(getattr(frame, "model_to_css_x", 1.0) or 1.0)
+            sy = float(getattr(frame, "model_to_css_y", 1.0) or 1.0)
+            ox = float(getattr(observation, "origin_x", 0) or 0)
+            oy = float(getattr(observation, "origin_y", 0) or 0)
+            if sx > 0 and sy > 0:
+                model_img_bytes = annotate_screenshot(
+                    png_bytes,
+                    tuple(elements),
+                    sx,
+                    sy,
+                    origin_x=ox,
+                    origin_y=oy,
+                    output_format="auto",
+                )
+        except Exception:
+            model_img_bytes = png_bytes
+    from core.computer.frames import detect_image_mime
+
+    mime = detect_image_mime(model_img_bytes)
+    data_url = f"data:{mime};base64," + base64.b64encode(model_img_bytes).decode("ascii")
     content = list_blocks + _ui_note_block(observation)
     content.append({"type": "text", "text": OBSERVATION_FOLLOWUP_TEXT})
     if not element_lines:

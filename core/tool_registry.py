@@ -1134,6 +1134,7 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
                     "description": (
                         "子 Agent 类型。内置：explore（只读探索代码，无命令）/ "
                         "operate（本机命令、技能脚本、内网取证，不改代码）/ "
+                        "browser（独立浏览器操控与网页交互/信息提取，复用当前会话模型）/ "
                         "implement（修改代码）/ test（运行测试）/ review（只读审查）/ "
                         "general（综合，工具面最全，含 MCP）。"
                         "需要本机命令、技能脚本或内网数据时用 operate，不要用 explore。"

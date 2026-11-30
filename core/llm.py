@@ -649,18 +649,37 @@ def _fold_old_media_for_estimate(messages, *, active_computer_run_id=None):
     last_media_idx = find_retained_media_index(
         messages, active_computer_run_id=active_computer_run_id
     )
+    last_computer_idx = -1
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if isinstance(m, dict) and isinstance(m.get("_computer_v1"), dict):
+            last_computer_idx = i
+            break
     folded = []
     for idx, msg in enumerate(messages):
         content = msg.get("content")
+        is_stale_computer = (
+            isinstance(msg.get("_computer_v1"), dict)
+            and last_computer_idx >= 0
+            and idx < last_computer_idx
+        )
         if (
             idx != last_media_idx
             and isinstance(content, list)
-            and any(
-                isinstance(item, dict) and item.get("type") in ("image", "image_url")
-                for item in content
+            and (
+                is_stale_computer
+                or any(
+                    isinstance(item, dict) and item.get("type") in ("image", "image_url")
+                    for item in content
+                )
             )
         ):
-            folded.append({"role": msg.get("role"), "content": _flatten_media_content(content)})
+            folded.append({
+                "role": msg.get("role"),
+                "content": _flatten_media_content(
+                    content, fold_computer_details=is_stale_computer
+                ),
+            })
         else:
             folded.append(msg)
     return folded
@@ -933,7 +952,7 @@ def chat_with_model_events(
             computer_capability = resolve_turn_computer_capability(
                 model_name, api_base, model_id, computer_turn_source
             )
-    else:
+    elif computer_capability is None:
         computer_capability = None
     computer_turn_capability = computer_capability
     # Turn 起点快照：编排三件套（run_subagent / plan_write / plan_update）是否可用。
@@ -1879,7 +1898,7 @@ def _chat_with_model_generator(
     # 回合时参与请求（Task 10 Step 5，设计 19.1）：复制列表追加，
     # 绝不缓存进全局 get_tools_schema()；capability 关闭时 tools 字节与
     # pre-feature 基线完全一致（deepcopy 副本，不污染模块级 schema 常量）。
-    if computer_capability is not None and allow_subagents:
+    if computer_capability is not None:
         computer_tool = build_generic_computer_tool(computer_capability)
         if computer_tool is not None:
             request_tools = [*request_tools, computer_tool]
@@ -1897,7 +1916,6 @@ def _chat_with_model_generator(
         computer_capability
         if (
             computer_capability is not None
-            and allow_subagents
             and computer_capability.enabled
             and computer_capability.protocol == ComputerProtocol.NATIVE_OPENAI.value
         )
@@ -1910,9 +1928,9 @@ def _chat_with_model_generator(
         native_selection = NativeTargetSelection(
             native_computer_capability,
             ComputerOwner(
-                session_id=str(parent_session or ""),
+                session_id=str(parent_session or cache_session_id or ""),
                 turn_id=str(parent_turn_id or ""),
-                session_label=str(parent_session or parent_turn_id or ""),
+                session_label=str(parent_session or cache_session_id or parent_turn_id or ""),
                 cancel_event=(
                     cancel_event
                     if cancel_event is not None
@@ -2710,9 +2728,9 @@ def _chat_with_model_generator(
                     if not computer_run_id:
                         computer_controller = get_computer_control_service()
                         computer_owner = ComputerOwner(
-                            session_id=str(parent_session or ""),
+                            session_id=str(parent_session or cache_session_id or ""),
                             turn_id=str(parent_turn_id or ""),
-                            session_label=str(parent_session or parent_turn_id or ""),
+                            session_label=str(parent_session or cache_session_id or parent_turn_id or ""),
                             cancel_event=(
                                 cancel_event
                                 if cancel_event is not None
@@ -3245,7 +3263,6 @@ def _chat_with_model_generator(
                 }
             if (
                 computer_lease is None
-                and allow_subagents
                 and computer_capability is not None
                 and computer_capability.enabled
                 and computer_capability.protocol == ComputerProtocol.GENERIC.value
@@ -3257,10 +3274,11 @@ def _chat_with_model_generator(
                 )
             ):
                 computer_controller = get_computer_control_service()
+                effective_session = str(parent_session or cache_session_id or "")
                 computer_owner = ComputerOwner(
-                    session_id=str(parent_session or ""),
+                    session_id=effective_session,
                     turn_id=str(parent_turn_id or ""),
-                    session_label=str(parent_session or parent_turn_id or ""),
+                    session_label=str(effective_session or parent_turn_id or ""),
                     cancel_event=(
                         cancel_event
                         if cancel_event is not None

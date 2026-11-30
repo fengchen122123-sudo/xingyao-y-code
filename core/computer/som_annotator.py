@@ -36,9 +36,15 @@ def annotate_screenshot(
     *,
     origin_x: float = 0.0,
     origin_y: float = 0.0,
+    output_format: str = "PNG",
 ) -> bytes:
     if scale_x <= 0 or scale_y <= 0:
         raise ValueError("scale_x/scale_y 必须为正（original/model 比例）")
+    from core.computer.frames import detect_image_mime
+
+    fmt = output_format
+    if fmt == "auto":
+        fmt = "JPEG" if detect_image_mime(png_bytes) == "image/jpeg" else "PNG"
     image = Image.open(io.BytesIO(png_bytes)).convert("RGB")
     width, height = image.size
     font_size, rect_width = _label_metrics(width, height)
@@ -69,7 +75,10 @@ def annotate_screenshot(
         )
         _draw_ref_label(draw, font, ref, round(x0), round(y0), width, height)
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG", optimize=False)
+    if fmt.upper() == "JPEG":
+        image.save(buffer, format="JPEG", quality=80, optimize=False)
+    else:
+        image.save(buffer, format="PNG", optimize=False)
     return buffer.getvalue()
 
 

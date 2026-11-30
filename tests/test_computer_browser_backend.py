@@ -353,7 +353,7 @@ def test_observe_returns_png_sha256_and_fixed_viewport(backend):
     assert observation.ok is True
     assert Path(observation.png_path).read_bytes() == png
     assert backend.active_page.screenshot_calls == [
-        {"type": "png", "timeout": _SCREENSHOT_TIMEOUT_MS}
+        {"type": "jpeg", "quality": 78, "timeout": _SCREENSHOT_TIMEOUT_MS}
     ]
 
 

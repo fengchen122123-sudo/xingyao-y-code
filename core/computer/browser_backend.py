@@ -81,6 +81,7 @@ _ELEMENT_MAX_NAME_CHARS = 80
 _ELEMENT_ACTION_TIMEOUT_MS = 10_000
 
 _SCREENSHOT_TIMEOUT_MS = 3000
+_SCREENSHOT_JPEG_QUALITY = 78
 
 _PAGE_TEXT_MAX_CHARS = 6000
 
@@ -88,6 +89,122 @@ PAGE_TEXT_SCRIPT = """() => {
   const root = document.body || document.documentElement;
   if (!root) return "";
   return (root.innerText || "").trim();
+}"""
+
+_OBSERVE_META_SCRIPT = """() => {
+  const DOC_SYM = Symbol.for('__ycode_doc_state__');
+  const docHost = document.documentElement || document;
+  let state = docHost[DOC_SYM];
+  if (!state || !state.docToken) {
+    const token = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID()
+      : (Math.random().toString(36).slice(2) + '-' + Date.now().toString(36));
+    state = {
+      docToken: token,
+      nodeIds: new WeakMap(),
+      idToNode: new Map(),
+      nextId: 0
+    };
+    Object.defineProperty(docHost, DOC_SYM, { value: state, configurable: true });
+  }
+  return {
+    docToken: state.docToken,
+    title: String(document.title || ''),
+    w: Number(window.innerWidth || 0),
+    h: Number(window.innerHeight || 0),
+    dpr: Number(window.devicePixelRatio || 1)
+  };
+}"""
+
+_SETTLE_RAF_SCRIPT = """() => new Promise(resolve => {
+  let done = false;
+  const finish = (ok) => { if (!done) { done = true; resolve(ok); } };
+  setTimeout(() => finish(false), 200);
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => requestAnimationFrame(() => finish(true)));
+  } else {
+    finish(true);
+  }
+})"""
+
+_SETTLE_NAV_SCRIPT = """() => new Promise(resolve => {
+  let done = false;
+  const finish = (ok) => { if (!done) { done = true; resolve(ok); } };
+  const afterLoad = () => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => requestAnimationFrame(() => finish(true)));
+    } else {
+      finish(true);
+    }
+  };
+  setTimeout(() => finish(false), 350);
+  if (document.readyState !== 'loading') {
+    afterLoad();
+  } else {
+    window.addEventListener('DOMContentLoaded', afterLoad, { once: true });
+  }
+})"""
+
+READ_PAGE_SCRIPT = """(opts) => {
+  const selector = opts && opts.selector ? String(opts.selector) : '';
+  const maxChars = Math.max(200, Math.min(16000, Number((opts && opts.maxChars) || 6000)));
+  let root = null;
+  if (selector) {
+    root = document.querySelector(selector);
+    if (!root) return { error: 'selector_not_found', selector };
+  } else {
+    root = document.body || document.documentElement;
+  }
+  const text = root ? String(root.innerText || '').trim() : '';
+  const links = [];
+  const scope = root || document;
+  for (const a of scope.querySelectorAll('a[href]')) {
+    if (links.length >= 40) break;
+    const label = String(a.innerText || a.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+    const href = a.getAttribute('href') || '';
+    if (!label && !href) continue;
+    links.push({ text: label.slice(0, 80), href: href.slice(0, 200) });
+  }
+  const fields = [];
+  for (const el of scope.querySelectorAll('input, textarea, select')) {
+    if (fields.length >= 30) break;
+    const tag = el.tagName.toLowerCase();
+    const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : tag;
+    if (type === 'hidden') continue;
+    const name = el.getAttribute('name') || '';
+    const id = el.id || '';
+    const placeholder = el.getAttribute('placeholder') || '';
+    const aria = el.getAttribute('aria-label') || '';
+    let val = '';
+    if (type !== 'password') {
+      val = String(el.value || '').slice(0, 120);
+    }
+    fields.push({ tag, type, id, name, placeholder, aria, value: val });
+  }
+  return {
+    url: String(location.href || ''),
+    title: String(document.title || ''),
+    text: text.slice(0, maxChars),
+    truncated: text.length > maxChars,
+    links,
+    fields
+  };
+}"""
+
+EVAL_JS_WRAPPER_SCRIPT = """(code) => {
+  const fn = new Function('return (' + code + ')');
+  let val = fn();
+  if (typeof val === 'function') {
+    val = val();
+  }
+  if (val && typeof val.then === 'function') {
+    return Promise.resolve(val).then(v => {
+      if (v === undefined) return 'undefined';
+      return typeof v === 'string' ? v : JSON.stringify(v, null, 2);
+    });
+  }
+  if (val === undefined) return 'undefined';
+  return typeof val === 'string' ? val : JSON.stringify(val, null, 2);
 }"""
 
 ELEMENT_COLLECT_SCRIPT = """() => {
@@ -259,12 +376,21 @@ ELEMENT_COLLECT_SCRIPT = """() => {
   const allElements = [];
   walkDOM(document.documentElement || document, primary, primarySet, allElements);
 
-  // cursor:pointer 仅作候选扫描补充：语义控件优先，避免继承 cursor:pointer
-  // 的子 span 泛滥或挤占真实控件槽位。
+  // cursor:pointer 仅作候选扫描补充：语义控件优先，先做标签与视口裁剪再调
+  // getComputedStyle，避免在复杂页面整树触发全量样式计算卡顿。
+  const SKIP_CURSOR_TAGS = new Set([
+    'HTML', 'HEAD', 'META', 'LINK', 'STYLE', 'SCRIPT', 'NOSCRIPT',
+    'BR', 'HR', 'PATH', 'G', 'DEFS', 'CLIPPATH', 'STOP'
+  ]);
+  const MAX_FALLBACK_SCAN = MAX_ELEMENTS * 2;
   const cursorExtras = [];
   const cursorSet = new Set();
   for (const el of allElements) {
+    if (primary.length + cursorExtras.length >= MAX_FALLBACK_SCAN) break;
+    if (SKIP_CURSOR_TAGS.has(el.tagName)) continue;
     if (primarySet.has(el) || hasAncestorIn(el, primarySet)) continue;
+    const rawRect = el.getBoundingClientRect();
+    if (rawRect.width <= 0 || rawRect.height <= 0 || !inViewport(rawRect)) continue;
     let style;
     try {
       style = getComputedStyle(el);
@@ -977,6 +1103,7 @@ class BrowserComputerBackend:
         self._playwright = None
         self._context = None
         self._active_page = None
+        self._explicit_active_page = None
         self._context_closed = False
         self._page_tokens: dict[int, int] = {}
         self._page_serial = 0
@@ -1002,6 +1129,8 @@ class BrowserComputerBackend:
         self._screenshot_dir: Path | None = None
         self._screenshot_counter = 0
         self._pending_region: tuple[int, int, int, int] | None = None
+        self._pending_read_text: str | None = None
+        self._pending_ui_note: str | None = None
         self._coord_frame: tuple[int, int, int, int, int, int] | None = None
         # 当前观察是否为局部视图（区域图不放大，尺寸与区域 CSS 相同，不能用
         # 尺寸差异判断，必须单独记标志）。
@@ -1148,9 +1277,15 @@ class BrowserComputerBackend:
         with self._state_lock:
             self._started = True
 
-    def observe(self, run_id: str) -> ComputerObservation:
+    def observe(
+        self, run_id: str, *, skip_screenshot: bool = False
+    ) -> ComputerObservation:
         if self._transport is not None:
-            response = self._remote_call("observe", {"run_id": run_id}, "observe")
+            response = self._remote_call(
+                "observe",
+                {"run_id": run_id, "skip_screenshot": bool(skip_screenshot)},
+                "observe",
+            )
             from core.computer.browser_worker_protocol import (
                 normalize_observation_payload,
             )
@@ -1158,7 +1293,10 @@ class BrowserComputerBackend:
             return ComputerObservation(
                 **normalize_observation_payload(response["observation"])
             )
-        return self._call("observe", lambda: self._cmd_observe(run_id))
+        return self._call(
+            "observe",
+            lambda: self._cmd_observe(run_id, skip_screenshot=bool(skip_screenshot)),
+        )
 
     def execute(self, run_id: str, action: ComputerAction) -> None:
         if self._transport is not None:
@@ -1647,6 +1785,9 @@ class BrowserComputerBackend:
         self._observed_element_refs = frozenset()
         self._frames = {}
         self._active_frame = None
+        self._explicit_active_page = None
+        self._pending_read_text = None
+        self._pending_ui_note = None
 
     def _cmd_sync_frame(self, frame: ObservationFrame) -> None:
         if not frame.frame_id:
@@ -1729,6 +1870,12 @@ class BrowserComputerBackend:
         if len(open_pages) == 1:
             self._active_page = open_pages[0]
             return open_pages[0]
+        if (
+            self._explicit_active_page is not None
+            and any(self._explicit_active_page is p for p in open_pages)
+        ):
+            self._active_page = self._explicit_active_page
+            return self._explicit_active_page
         probed = [(page, *self._probe_page_visibility(page)) for page in open_pages]
         any_hidden = any(not visible for _page, visible, _f in probed)
         focused = [page for page, visible, is_focused in probed if visible and is_focused]
@@ -1942,6 +2089,7 @@ class BrowserComputerBackend:
         viewport_gen: int = 0,
         view_w: int = _VIEWPORT_WIDTH,
         view_h: int = _VIEWPORT_HEIGHT,
+        main_doc_token: str = "",
     ) -> tuple[tuple, dict[str, _BrowserElementRecord]]:
         frames_attr = getattr(page, "frames", None)
         frames = (
@@ -1969,7 +2117,10 @@ class BrowserComputerBackend:
                 )
                 continue
             frame_id = self._frame_token(page, frame)
-            doc_token = self._read_doc_token(frame)
+            if frame_id == "frame-main" and main_doc_token:
+                doc_token = main_doc_token
+            else:
+                doc_token = self._read_doc_token(frame)
             for item in raw:
                 if not isinstance(item, dict):
                     continue
@@ -2107,7 +2258,56 @@ class BrowserComputerBackend:
             "scale_y": 1.0,
         }
 
-    def _cmd_observe(self, run_id: str) -> ComputerObservation:
+    def _observe_meta(self, page) -> tuple[str | None, str, dict]:
+        """单次 evaluate 取回 docToken/title/viewport；不支持或异常时回落独立读取。"""
+        raw = None
+        try:
+            raw = page.evaluate(_OBSERVE_META_SCRIPT)
+        except Exception:
+            raw = None
+        if isinstance(raw, dict):
+            doc_token = str(raw.get("docToken") or "")
+            raw_title = raw.get("title")
+            title = raw_title if isinstance(raw_title, str) else None
+            try:
+                w = int(raw.get("w") or 0)
+                h = int(raw.get("h") or 0)
+            except (TypeError, ValueError):
+                w, h = 0, 0
+            if w > 0 and h > 0:
+                viewport = {
+                    "width": w,
+                    "height": h,
+                    "original_width": w,
+                    "original_height": h,
+                    "origin_x": 0,
+                    "origin_y": 0,
+                    "scale_x": 1.0,
+                    "scale_y": 1.0,
+                }
+            else:
+                viewport = self._observation_viewport(page)
+            return title, doc_token, viewport
+        return None, "", self._observation_viewport(page)
+
+    @staticmethod
+    def _capture_screenshot(page):
+        try:
+            return page.screenshot(
+                type="jpeg",
+                quality=_SCREENSHOT_JPEG_QUALITY,
+                timeout=_SCREENSHOT_TIMEOUT_MS,
+            )
+        except TypeError:
+            return page.screenshot(type="png", timeout=_SCREENSHOT_TIMEOUT_MS)
+
+    def _cmd_observe(
+        self, run_id: str, *, skip_screenshot: bool = False
+    ) -> ComputerObservation:
+        pending_read = self._pending_read_text
+        self._pending_read_text = None
+        pending_note = self._pending_ui_note
+        self._pending_ui_note = None
         self._reset_run_scope(run_id)
         page = self._resolve_active_page()
         page_token = self._page_token(page)
@@ -2117,13 +2317,14 @@ class BrowserComputerBackend:
         origin = f"{parts.scheme}://{parts.netloc}"
         self._obs_seq += 1
         obs_gen = self._obs_seq
-        viewport = self._observation_viewport(page)
+        meta_title, main_doc_token, viewport = self._observe_meta(page)
         view_w = int(viewport["width"])
         view_h = int(viewport["height"])
-        viewport_gen = self._current_viewport_generation(page)
-        # B 方案（降级观察）：先做不依赖渲染的 DOM 收集。窗口被遮挡/最小化时
-        # 渲染被节流而 DOM 求值照常，先把元素与正文拿到手，保证"这次观察至少
-        # 有文本信息"；截图放到最后，失败也只降级、不让整条观察链报错。
+        cur_vp = (view_w, view_h)
+        if self._last_viewport_size != cur_vp:
+            self._viewport_generation += 1
+            self._last_viewport_size = cur_vp
+        viewport_gen = self._viewport_generation
         pending_region = self._pending_region
         self._pending_region = None
         if pending_region is None:
@@ -2135,38 +2336,42 @@ class BrowserComputerBackend:
                 viewport_gen=viewport_gen,
                 view_w=view_w,
                 view_h=view_h,
+                main_doc_token=main_doc_token,
             )
-            page_text = self._collect_page_text(page)
         else:
             # 局部观察：模型要的是区域画面，不收集 DOM 清单（清空同时避免旧
             # el-N 与新坐标系混用）。
             elements = ()
             ref_records = {}
-            page_text = ""
+        need_screenshot = (not skip_screenshot) or (pending_region is not None)
         png_bytes = b""
         screenshot_error = ""
-        try:
-            # 显式短超时：默认 30s 在窗口被遮挡时会一直等新帧，把命令预算耗尽
-            # 变成笼统超时；短超时能快速判定"这次取不到图"并落到文本降级。
-            png = page.screenshot(type="png", timeout=_SCREENSHOT_TIMEOUT_MS)
-        except ComputerControlError:
-            raise
-        except Exception as error:
-            # 不抛错：窗口被遮挡/最小化时截图等不到新帧属于预期内的环境状态，
-            # 抛错会让模型完全失去观察能力；降级为纯 DOM 观察更有用。
-            screenshot_error = (
-                f"浏览器窗口不可见或被遮挡，本次未取到截图：{type(error).__name__}"
-            )
-            _LOGGER.warning(
-                "浏览器截图失败，本次降级为纯文本观察：%s", type(error).__name__
-            )
-            png = None
-        if png is not None:
-            if not isinstance(png, (bytes, bytearray)) or not bytes(png):
-                raise ComputerControlError(
-                    "computer_action_failed", "浏览器截图未返回 PNG bytes"
+        page_text = pending_read if pending_read is not None else ""
+        if need_screenshot:
+            try:
+                # 显式短超时：默认 30s 在窗口被遮挡时会一直等新帧，把命令预算耗尽
+                # 变成笼统超时；短超时能快速判定"这次取不到图"并落到文本降级。
+                png = self._capture_screenshot(page)
+            except ComputerControlError:
+                raise
+            except Exception as error:
+                # 不抛错：窗口被遮挡/最小化时截图等不到新帧属于预期内的环境状态，
+                # 抛错会让模型完全失去观察能力；降级为纯 DOM 观察更有用。
+                screenshot_error = (
+                    f"浏览器窗口不可见或被遮挡，本次未取到截图：{type(error).__name__}"
                 )
-            png_bytes = bytes(png)
+                _LOGGER.warning(
+                    "浏览器截图失败，本次降级为纯文本观察：%s", type(error).__name__
+                )
+                png = None
+                if pending_region is None and not page_text:
+                    page_text = self._collect_page_text(page)
+            if png is not None:
+                if not isinstance(png, (bytes, bytearray)) or not bytes(png):
+                    raise ComputerControlError(
+                        "computer_action_failed", "浏览器截图未返回图像 bytes"
+                    )
+                png_bytes = bytes(png)
         # 截图后再验证仍是同一受控页：期间切换则本次观察作废（R5）。降级路径
         # 同样必须复核——页面切换时旧页的文本/元素不得冒充新页观察。
         if self._page_token(self._resolve_active_page()) != page_token:
@@ -2174,26 +2379,27 @@ class BrowserComputerBackend:
                 "computer_surface_changed",
                 "观察期间受控页面已切换，本次观察作废，请重新观察",
             )
-        try:
-            title = page.title()
-        except Exception as error:
-            raise ComputerControlError(
-                "computer_action_failed",
-                f"读取页面标题失败：{type(error).__name__}",
-            ) from error
-        if not isinstance(title, str):
-            title = ""
+        if meta_title is not None:
+            title = meta_title
+        else:
+            try:
+                title = page.title()
+            except Exception as error:
+                raise ComputerControlError(
+                    "computer_action_failed",
+                    f"读取页面标题失败：{type(error).__name__}",
+                ) from error
+            if not isinstance(title, str):
+                title = ""
         if elements and (
             self._page_token(self._resolve_active_page()) != page_token
             or (page.url if isinstance(page.url, str) else "") != url
         ):
             elements = ()
             ref_records = {}
-        # 只有真正拿到 PNG 才落盘：降级路径不写文件、也绝不复用任何旧截图。
+        # 只有真正拿到截图 bytes 才落盘：降级/跳过截图路径不写文件、不复用旧图。
         if png_bytes:
-            png_bytes = self._normalize_frame(png_bytes, page)
-        viewport = self._observation_viewport(page)
-        viewport_gen = self._current_viewport_generation(page)
+            png_bytes = self._normalize_frame(png_bytes, page, viewport=viewport)
         region_fields: dict | None = None
         action_name = "observe"
         if pending_region is not None and png_bytes:
@@ -2226,6 +2432,10 @@ class BrowserComputerBackend:
         img_h = int(observation_view["height"])
         crop_w = int(observation_view["original_width"])
         crop_h = int(observation_view["original_height"])
+        # 有图时用图尺寸校验；刻意跳过截图（DOM-first）时保留视口尺寸与坐标映射，
+        # 不把 coordinate_input_enabled 锁死，仅当真正发生截图失败才禁用坐标。
+        coord_enabled = bool(png_bytes) if need_screenshot else True
+        disabled_reason = "" if coord_enabled else "no_screenshot"
         frame = ObservationFrame(
             frame_id=frame_id,
             run_id=run_id,
@@ -2241,8 +2451,8 @@ class BrowserComputerBackend:
             image_height=img_h,
             model_to_css_x=float(crop_w) / max(1, img_w),
             model_to_css_y=float(crop_h) / max(1, img_h),
-            coordinate_input_enabled=bool(png_bytes),
-            disabled_reason="" if png_bytes else "no_screenshot",
+            coordinate_input_enabled=coord_enabled,
+            disabled_reason=disabled_reason,
         )
         self._frames[frame_id] = frame
         while len(self._frames) > 32:
@@ -2267,6 +2477,7 @@ class BrowserComputerBackend:
             frame_id=frame_id,
             viewport_generation=viewport_gen,
             elements=elements,
+            ui_note=pending_note or "",
         )
 
     def _observation_viewport(self, page) -> dict:
@@ -2299,11 +2510,13 @@ class BrowserComputerBackend:
             "scale_y": 1.0,
         }
 
-    def _normalize_frame(self, png_bytes: bytes, page) -> bytes:
+    def _normalize_frame(
+        self, png_bytes: bytes, page, viewport: dict | None = None
+    ) -> bytes:
         """截图后、落盘前的帧归一化钩子：默认原样返回。
 
         CDP 模式（内置 WebView2）覆写它，把截图重采样到 CSS 视口尺寸，保证
-        「模型看到的图片坐标 = 动作坐标」——否则高 DPI 下 PNG 是 视口×dpr，
+        「模型看到的图片坐标 = 动作坐标」——否则高 DPI 下图像是 视口×dpr，
         模型按图片给的坐标会被当成 CSS 坐标直接点击，越往右下偏得越多。
         """
         return png_bytes
@@ -2314,6 +2527,7 @@ class BrowserComputerBackend:
                 "computer_invalid_action",
                 f"浏览器 backend 只执行 browser target，收到 {action.target!r}",
             )
+        self._reset_run_scope(run_id)
         kind = action.kind
         if kind == "observe":
             return
@@ -2339,11 +2553,25 @@ class BrowserComputerBackend:
         if kind == "wait_for":
             self._exec_wait_for(run_id, action)
             return
+        if kind == "list_tabs":
+            self._exec_list_tabs()
+            return
+        if kind == "switch_tab":
+            self._exec_switch_tab(action)
+            return
+        if kind == "close_tab":
+            self._exec_close_tab(action)
+            return
         page = self._resolve_active_page()
         record: _BrowserElementRecord | None = None
         if kind in ("click_element", "set_value_element"):
             record = self._require_ref_valid(page, action.element_ref)
-        else:
+        elif kind == "select_option" and action.element_ref:
+            record = self._require_ref_valid(page, action.element_ref)
+        elif kind not in (
+            "navigate", "back", "forward", "reload",
+            "read_page", "dom_click", "dom_fill", "select_option", "eval_js",
+        ):
             self._require_observed_surface(page)
         try:
             self._dispatch_action(page, action, element_record=record)
@@ -2621,11 +2849,411 @@ class BrowserComputerBackend:
         elif kind == "set_value_element":
             assert element_record is not None
             self._exec_set_value_element(page, element_record, action.text)
+        elif kind == "read_page":
+            self._exec_read_page(page, action)
+            return
+        elif kind == "dom_click":
+            self._exec_dom_click(page, action)
+        elif kind == "dom_fill":
+            self._exec_dom_fill(page, action)
+            return
+        elif kind == "select_option":
+            self._exec_select_option(page, action, element_record=element_record)
+        elif kind == "eval_js":
+            self._exec_eval_js(page, action)
+            return
         else:
             raise ComputerControlError(
                 "computer_invalid_action",
                 f"浏览器 backend 不支持动作：{kind!r}",
             )
+        if kind in (
+            "click", "double_click", "click_element", "dom_click",
+            "keypress", "select_option", "navigate", "back", "forward", "reload",
+        ):
+            self._settle_after_action(page, kind)
+
+    def _settle_after_action(self, page, kind: str) -> None:
+        """短窗口渲染稳定等待，避免点击/导航后立刻拍到半成品或骨架屏。"""
+        if hasattr(page, "element_collect_result"):
+            return
+        script = (
+            _SETTLE_NAV_SCRIPT
+            if kind in ("navigate", "back", "forward", "reload")
+            else _SETTLE_RAF_SCRIPT
+        )
+        try:
+            page.evaluate(script)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _format_read_page_payload(data: dict) -> str:
+        lines: list[str] = []
+        title = str(data.get("title") or "").strip()
+        url = str(data.get("url") or "").strip()
+        if title:
+            lines.append(f"标题: {title[:_MAX_TITLE_CHARS]}")
+        if url:
+            parts = urlsplit(url)
+            safe_url = f"{parts.scheme}://{parts.netloc}{parts.path}" if parts.netloc else url
+            lines.append(f"地址: {safe_url}")
+        text = str(data.get("text") or "").strip()
+        if text:
+            trunc_note = "（已截断）" if data.get("truncated") else ""
+            lines.append(f"【正文{trunc_note}】\n{text}")
+        links = data.get("links") or []
+        if isinstance(links, list) and links:
+            link_lines = []
+            for item in links[:40]:
+                if not isinstance(item, dict):
+                    continue
+                lt = str(item.get("text") or "").strip() or "(无文本)"
+                lh = str(item.get("href") or "").strip()
+                link_lines.append(f"- [{lt}]({lh})")
+            if link_lines:
+                lines.append("【页面链接】\n" + "\n".join(link_lines))
+        fields = data.get("fields") or []
+        if isinstance(fields, list) and fields:
+            field_lines = []
+            for item in fields[:30]:
+                if not isinstance(item, dict):
+                    continue
+                tag = str(item.get("tag") or "input")
+                ftype = str(item.get("type") or "")
+                desc = (
+                    item.get("aria")
+                    or item.get("placeholder")
+                    or item.get("name")
+                    or item.get("id")
+                    or ftype
+                )
+                val = str(item.get("value") or "")
+                val_part = f" value={val!r}" if val else ""
+                field_lines.append(
+                    f"- {tag}[type={ftype}] id={item.get('id') or ''!r} "
+                    f"name={item.get('name') or ''!r} label={str(desc)!r}{val_part}"
+                )
+            if field_lines:
+                lines.append("【表单字段】\n" + "\n".join(field_lines))
+        return "\n\n".join(lines)[:16000]
+
+    def _exec_read_page(self, page, action: ComputerAction) -> None:
+        max_chars = int(action.max_chars or _PAGE_TEXT_MAX_CHARS)
+        opts = {"selector": action.selector or "", "maxChars": max_chars}
+        try:
+            raw = page.evaluate(READ_PAGE_SCRIPT, opts)
+        except Exception as error:
+            raise ComputerControlError(
+                "computer_action_failed",
+                f"读取页面内容失败：{type(error).__name__}",
+            ) from error
+        if isinstance(raw, dict):
+            if raw.get("error") == "selector_not_found":
+                raise ComputerControlError(
+                    "computer_element_stale",
+                    f"read_page 未找到匹配元素：{action.selector}",
+                )
+            self._pending_read_text = self._format_read_page_payload(raw)
+            return
+        if isinstance(raw, str):
+            self._pending_read_text = raw[:max_chars]
+            return
+        self._pending_read_text = ""
+
+    def _resolve_dom_locator(self, page, *, selector=None, role=None, name=None, text=None, label=None, placeholder=None, exact=False):
+        if selector:
+            return page.locator(selector)
+        if role:
+            kwargs = {}
+            if name is not None:
+                kwargs["name"] = name
+            if exact:
+                kwargs["exact"] = True
+            return page.get_by_role(role, **kwargs)
+        if label:
+            return page.get_by_label(label, exact=bool(exact))
+        if placeholder:
+            return page.get_by_placeholder(placeholder, exact=bool(exact))
+        if text:
+            return page.get_by_text(text, exact=bool(exact))
+        if name:
+            return page.get_by_label(name, exact=bool(exact))
+        raise ComputerControlError("computer_invalid_action", "缺少 DOM 定位条件")
+
+    @staticmethod
+    def _nth_locator(locator, index: int = 0):
+        nth = getattr(locator, "nth", None)
+        if callable(nth):
+            return nth(index)
+        return locator
+
+    def _exec_dom_click(self, page, action: ComputerAction) -> None:
+        timeout = self._element_action_timeout_ms()
+        locator = self._resolve_dom_locator(
+            page,
+            selector=action.selector,
+            role=action.role,
+            name=action.name,
+            text=action.text,
+            exact=bool(action.exact),
+        )
+        target_loc = self._nth_locator(locator, int(action.index or 0))
+        try:
+            count_fn = getattr(target_loc, "count", None)
+            if callable(count_fn) and count_fn() == 0:
+                raise ComputerControlError(
+                    "computer_element_stale",
+                    "dom_click 未找到匹配的可点击元素，请检查 selector/text 或重新 observe",
+                )
+            target_loc.click(timeout=timeout)
+        except ComputerControlError:
+            raise
+        except Exception as error:
+            if self._is_timeout_exception(error):
+                raise ComputerControlError(
+                    "computer_element_stale",
+                    "dom_click 未在时限内定位到可点击元素，请改用更精确的 selector 或 observe 确认",
+                ) from error
+            raise ComputerControlError(
+                "computer_element_unsupported",
+                f"dom_click 点击失败：{type(error).__name__}",
+            ) from error
+
+    def _exec_dom_fill(self, page, action: ComputerAction) -> None:
+        timeout = self._element_action_timeout_ms()
+        items = (
+            list(action.fields)
+            if action.fields
+            else [
+                {
+                    k: v
+                    for k, v in (
+                        ("selector", action.selector),
+                        ("label", action.label),
+                        ("name", action.name),
+                        ("text", action.text),
+                        ("value", action.value),
+                    )
+                    if v is not None
+                }
+            ]
+        )
+        last_loc = None
+        for item in items:
+            value = str(item.get("value") or "")
+            locator = self._resolve_dom_locator(
+                page,
+                selector=item.get("selector"),
+                label=item.get("label"),
+                placeholder=item.get("placeholder"),
+                text=item.get("text"),
+                name=item.get("name"),
+            )
+            target_loc = self._nth_locator(locator, 0)
+            try:
+                count_fn = getattr(target_loc, "count", None)
+                if callable(count_fn) and count_fn() == 0:
+                    raise ComputerControlError(
+                        "computer_element_stale",
+                        "dom_fill 未找到目标输入框，请检查定位条件或先 read_page",
+                    )
+                target_loc.fill(value, timeout=timeout)
+                last_loc = target_loc
+            except ComputerControlError:
+                raise
+            except Exception as error:
+                if self._is_timeout_exception(error):
+                    raise ComputerControlError(
+                        "computer_element_stale",
+                        "dom_fill 定位或输入超时，请检查目标元素状态",
+                    ) from error
+                raise ComputerControlError(
+                    "computer_element_unsupported",
+                    f"dom_fill 填写失败：{type(error).__name__}",
+                ) from error
+        if action.submit and last_loc is not None:
+            press_fn = getattr(last_loc, "press", None)
+            try:
+                if callable(press_fn):
+                    press_fn("Enter", timeout=timeout)
+                else:
+                    page.keyboard.press("Enter")
+            except Exception:
+                page.keyboard.press("Enter")
+            self._settle_after_action(page, "keypress")
+
+    def _exec_select_option(
+        self,
+        page,
+        action: ComputerAction,
+        *,
+        element_record: _BrowserElementRecord | None = None,
+    ) -> None:
+        timeout = self._element_action_timeout_ms()
+        opt_kwargs = (
+            {"value": action.value}
+            if action.value is not None
+            else {"label": action.label}
+        )
+        if element_record is not None:
+            handle, el = self._resolve_element_handle(element_record)
+            try:
+                el.select_option(**opt_kwargs, timeout=timeout)
+                return
+            except Exception as error:
+                self._raise_element_action_error(element_record, "选择下拉项", error)
+            finally:
+                try:
+                    handle.dispose()
+                except Exception:
+                    pass
+        assert action.selector
+        locator = self._nth_locator(page.locator(action.selector), 0)
+        try:
+            locator.select_option(**opt_kwargs, timeout=timeout)
+        except Exception as error:
+            if self._is_timeout_exception(error):
+                raise ComputerControlError(
+                    "computer_element_stale",
+                    f"select_option 未在时限内定位到 {action.selector}",
+                ) from error
+            raise ComputerControlError(
+                "computer_element_unsupported",
+                f"select_option 选择失败：{type(error).__name__}",
+            ) from error
+
+    def _open_pages_list(self) -> list:
+        if self._context_closed or self._context is None:
+            raise ComputerControlError(
+                "computer_browser_closed", "浏览器窗口已被用户关闭，不会自动重开"
+            )
+        pages = []
+        for candidate in list(self._context.pages):
+            try:
+                if not candidate.is_closed():
+                    pages.append(candidate)
+            except Exception:
+                continue
+        if not pages:
+            raise ComputerControlError(
+                "computer_browser_closed", "浏览器页面已全部关闭，不会自动重开"
+            )
+        return pages
+
+    def _exec_list_tabs(self) -> None:
+        pages = self._open_pages_list()
+        cur = self._active_page
+        lines = ["【标签页列表】"]
+        for idx, p in enumerate(pages):
+            mark = " [当前]" if p is cur else ""
+            try:
+                title = str(p.title() or "").strip()[:80]
+            except Exception:
+                title = ""
+            url = p.url if isinstance(p.url, str) else ""
+            parts = urlsplit(url)
+            short_url = f"{parts.scheme}://{parts.netloc}{parts.path}" if parts.netloc else url
+            lines.append(f"[{idx}]{mark} {title or '(无标题)'} — {short_url}")
+        self._pending_ui_note = "\n".join(lines)
+
+    def _exec_switch_tab(self, action: ComputerAction) -> None:
+        pages = self._open_pages_list()
+        target_page = None
+        if action.tab_index is not None:
+            if action.tab_index >= len(pages):
+                raise ComputerControlError(
+                    "computer_invalid_action",
+                    f"tab_index={action.tab_index} 超出当前标签页数量（共 {len(pages)} 个）",
+                )
+            target_page = pages[action.tab_index]
+        else:
+            needle = str(action.text or "").lower()
+            for p in pages:
+                url = str(getattr(p, "url", "") or "").lower()
+                try:
+                    title = str(p.title() or "").lower()
+                except Exception:
+                    title = ""
+                if needle in title or needle in url:
+                    target_page = p
+                    break
+            if target_page is None:
+                raise ComputerControlError(
+                    "computer_element_stale",
+                    f"未找到标题或 URL 包含 {action.text!r} 的标签页",
+                )
+        bring = getattr(target_page, "bring_to_front", None)
+        if callable(bring):
+            try:
+                bring()
+            except Exception:
+                pass
+        self._active_page = target_page
+        self._explicit_active_page = target_page
+        new_token = self._page_token(target_page)
+        if self._observed_page_token != new_token:
+            self._surface_generation += 1
+            self._observed_page_token = new_token
+        self._active_refs = {}
+        self._observed_element_refs = frozenset()
+        try:
+            title = str(target_page.title() or "").strip()[:80]
+        except Exception:
+            title = ""
+        self._pending_ui_note = f"已切换到标签页：{title or '(无标题)'}"
+
+    def _exec_close_tab(self, action: ComputerAction) -> None:
+        pages = self._open_pages_list()
+        if len(pages) <= 1:
+            raise ComputerControlError(
+                "computer_invalid_action", "仅剩最后一个标签页，不能关闭"
+            )
+        if action.tab_index is not None:
+            if action.tab_index >= len(pages):
+                raise ComputerControlError(
+                    "computer_invalid_action",
+                    f"tab_index={action.tab_index} 超出当前标签页数量（共 {len(pages)} 个）",
+                )
+            target_page = pages[action.tab_index]
+        else:
+            target_page = self._resolve_active_page()
+        target_page.close()
+        remaining = [p for p in pages if p is not target_page and not p.is_closed()]
+        if remaining:
+            self._active_page = remaining[-1]
+            self._explicit_active_page = remaining[-1]
+            bring = getattr(self._active_page, "bring_to_front", None)
+            if callable(bring):
+                try:
+                    bring()
+                except Exception:
+                    pass
+            self._observed_page_token = self._page_token(self._active_page)
+            self._surface_generation += 1
+        self._active_refs = {}
+        self._observed_element_refs = frozenset()
+        self._pending_ui_note = f"已关闭标签页，当前剩余 {len(remaining)} 个"
+
+    def _exec_eval_js(self, page, action: ComputerAction) -> None:
+        script = str(action.script or "")
+        if "password" in script.lower() and (".value" in script or "value" in script):
+            # 基础防御：禁止脚本显式读取密码框明文
+            lower_no_ws = "".join(script.lower().split())
+            if "type=password" in lower_no_ws or "type='password'" in lower_no_ws or 'type="password"' in lower_no_ws:
+                raise ComputerControlError(
+                    "computer_invalid_action",
+                    "隐私保护：禁止通过 eval_js 读取 password 输入框内容",
+                )
+        try:
+            raw = page.evaluate(EVAL_JS_WRAPPER_SCRIPT, script)
+        except Exception as error:
+            raise ComputerControlError(
+                "computer_action_failed",
+                f"eval_js 执行失败：{type(error).__name__}",
+            ) from error
+        text = str(raw if raw is not None else "null")
+        self._pending_read_text = f"【eval_js 结果】\n{text[:_PAGE_TEXT_MAX_CHARS]}"
 
     def _resolve_element_handle(self, record: _BrowserElementRecord):
         spec = {"id": record.local_id, "docToken": record.document_generation}
@@ -2806,13 +3434,20 @@ class BrowserComputerBackend:
                 f"{self._viewport_width}x{self._viewport_height} 半开区间",
             )
 
-    def _store_screenshot(self, png: bytes) -> Path:
+    def _store_screenshot(self, img_bytes: bytes) -> Path:
         assert self._screenshot_dir is not None
         self._screenshot_counter += 1
-        path = self._screenshot_dir / f"shot-{self._screenshot_counter}.png"
-        path.write_bytes(png)
+        from core.computer.frames import detect_image_mime
+
+        ext = ".jpg" if detect_image_mime(img_bytes) == "image/jpeg" else ".png"
+        path = self._screenshot_dir / f"shot-{self._screenshot_counter}{ext}"
+        path.write_bytes(img_bytes)
         shots = sorted(
-            self._screenshot_dir.glob("shot-*.png"),
+            (
+                item
+                for pattern in ("shot-*.png", "shot-*.jpg")
+                for item in self._screenshot_dir.glob(pattern)
+            ),
             key=lambda item: int(item.stem.rsplit("-", 1)[1]),
         )
         for old in shots[:-_KEEP_SCREENSHOTS]:

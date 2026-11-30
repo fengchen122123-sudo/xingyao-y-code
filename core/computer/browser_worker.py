@@ -97,7 +97,10 @@ def main(argv: list[str] | None = None) -> int:
             op = request["op"]
             try:
                 if op == "observe":
-                    observation = backend.observe(str(request.get("run_id") or ""))
+                    observation = backend.observe(
+                        str(request.get("run_id") or ""),
+                        skip_screenshot=bool(request.get("skip_screenshot", False)),
+                    )
                     _emit(
                         {
                             "id": command_id,

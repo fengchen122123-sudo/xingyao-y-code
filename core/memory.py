@@ -2267,6 +2267,8 @@ class MemoryManager:
                         insert_message_turn_links_locked(cursor, links)
                 if has_new_media:
                     self._fold_stale_media_locked(cursor, session_id)
+                if any(role == "user" and '"_computer_v1"' in raw for role, raw in serialized):
+                    self._fold_stale_computer_observations_locked(cursor, session_id)
                 cursor.execute('UPDATE sessions SET updated_at = ? WHERE id = ?', (now, session_id))
                 self.conn.commit()
             except Exception:
@@ -2347,6 +2349,8 @@ class MemoryManager:
                         insert_message_turn_links_locked(cursor, links)
                 if has_new_media:
                     self._fold_stale_media_locked(cursor, session_id)
+                if any(role == "user" and '"_computer_v1"' in raw for role, raw in serialized):
+                    self._fold_stale_computer_observations_locked(cursor, session_id)
 
                 created_at_ms = (
                     time.time_ns() // 1_000_000
@@ -2435,6 +2439,59 @@ class MemoryManager:
             cursor.execute(
                 'UPDATE messages SET content = ? WHERE id = ?',
                 (new_raw, msg_id),
+            )
+            folded += 1
+        return folded
+
+    @staticmethod
+    def _is_verbose_computer_block(block: object) -> bool:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            return False
+        text = str(block.get("text") or "")
+        return (
+            text.startswith("【电脑观察·控件列表】")
+            or text.startswith("- el-")
+            or text.startswith("【页面正文】")
+        )
+
+    def _fold_stale_computer_observations_locked(self, cursor, session_id) -> int:
+        cursor.execute(
+            "SELECT id, content FROM messages WHERE session_id = ? AND role = 'user' "
+            "AND content LIKE '%\"_computer_v1\"%' ORDER BY id ASC",
+            (session_id,),
+        )
+        rows = cursor.fetchall()
+        if len(rows) <= 1:
+            return 0
+        folded = 0
+        for msg_id, raw in rows[:-1]:
+            parsed, ok = _try_parse_json(raw)
+            if not ok or not isinstance(parsed, dict) or "_computer_v1" not in parsed:
+                continue
+            blocks = parsed.get("content")
+            if not isinstance(blocks, list):
+                continue
+            new_blocks = []
+            changed = False
+            folded_marker_emitted = False
+            for b in blocks:
+                if self._is_verbose_computer_block(b):
+                    changed = True
+                    if not folded_marker_emitted:
+                        new_blocks.append({"type": "text", "text": "[历史页面观察已折叠]"})
+                        folded_marker_emitted = True
+                else:
+                    if isinstance(b, dict) and b.get("type") == "text" and b.get("text") == "[历史页面观察已折叠]":
+                        folded_marker_emitted = True
+                    else:
+                        folded_marker_emitted = False
+                    new_blocks.append(b)
+            if not changed:
+                continue
+            parsed["content"] = new_blocks
+            cursor.execute(
+                "UPDATE messages SET content = ? WHERE id = ?",
+                (json.dumps(parsed, ensure_ascii=False), msg_id),
             )
             folded += 1
         return folded

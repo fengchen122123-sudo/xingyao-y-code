@@ -32,6 +32,7 @@ OBSERVATION_FIELDS = (
     "frame_id",
     "viewport_generation",
     "elements",
+    "ui_note",
 )
 
 _TUPLE_FIELDS = {
@@ -90,6 +91,19 @@ def normalize_action_payload(payload: dict) -> dict:
     if isinstance(path, list):
         normalized["path"] = tuple(
             (int(point[0]), int(point[1])) for point in path
+        )
+    fields = normalized.get("fields")
+    if isinstance(fields, list):
+        normalized["fields"] = tuple(dict(item) for item in fields if isinstance(item, dict))
+    steps = normalized.get("steps")
+    if isinstance(steps, list):
+        from core.computer.models import ComputerAction
+
+        normalized["steps"] = tuple(
+            ComputerAction(**normalize_action_payload(step))
+            if isinstance(step, dict)
+            else step
+            for step in steps
         )
     return normalized
 
