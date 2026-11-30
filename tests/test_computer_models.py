@@ -510,6 +510,8 @@ def test_capability_and_enums_have_design_values():
         "sequence",
         "list_elements", "click_element", "set_value_element",
         "wait_for",
+        "read_page", "dom_click", "dom_fill", "select_option",
+        "list_tabs", "switch_tab", "close_tab", "eval_js",
     }
     capability = ComputerCapability(
         enabled=True, protocol="generic", targets=("browser", "desktop"),

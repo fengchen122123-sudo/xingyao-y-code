@@ -1048,21 +1048,37 @@ def _supports_vision_locked(model_name):
     return result
 
 
-def _flatten_media_content(content_list):
+def _flatten_media_content(content_list, *, fold_computer_details: bool = False):
     """把多模态 list 内容折叠为纯文本：图片用短占位符，文档也折叠为占位说明，绝不内联原始 base64 数据。"""
     text_parts = []
+    folded_emitted = False
     for item in content_list:
         if isinstance(item, dict):
             item_type = item.get("type")
             if item_type == "text":
-                text_parts.append(item.get("text", ""))
+                text = str(item.get("text", "") or "")
+                if fold_computer_details and (
+                    text.startswith("【电脑观察·控件列表】")
+                    or text.startswith("- el-")
+                    or text.startswith("【页面正文】")
+                ):
+                    if not folded_emitted:
+                        text_parts.append("[历史页面观察已折叠]")
+                        folded_emitted = True
+                    continue
+                folded_emitted = False
+                text_parts.append(text)
             elif item_type in ("image", "image_url"):
+                folded_emitted = False
                 text_parts.append("[图片]")
             elif item_type == "document":
+                folded_emitted = False
                 text_parts.append("[文档]")
             else:
+                folded_emitted = False
                 text_parts.append(str(item)[:200])
         else:
+            folded_emitted = False
             text_parts.append(str(item))
     return " ".join(text_parts)
 
@@ -1103,11 +1119,23 @@ def _strip_media_and_merge(
         else -1
     )
 
+    last_computer_idx = -1
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if isinstance(m, dict) and isinstance(m.get("_computer_v1"), dict):
+            last_computer_idx = i
+            break
+
     folded_count = 0
     cleaned = []
     for idx, msg in enumerate(messages):
         role = msg.get("role")
         content = msg.get("content")
+        is_stale_computer = (
+            isinstance(msg.get("_computer_v1"), dict)
+            and last_computer_idx >= 0
+            and idx < last_computer_idx
+        )
 
         if isinstance(content, list):
             if idx == last_media_idx:
@@ -1119,7 +1147,12 @@ def _strip_media_and_merge(
                     for item in content
                 ]}
             else:
-                cleaned_msg = {"role": role, "content": _flatten_media_content(content)}
+                cleaned_msg = {
+                    "role": role,
+                    "content": _flatten_media_content(
+                        content, fold_computer_details=is_stale_computer
+                    ),
+                }
                 folded_count += sum(
                     1
                     for item in content

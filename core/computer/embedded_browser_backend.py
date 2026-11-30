@@ -154,7 +154,9 @@ class EmbeddedBrowserBackend(BrowserComputerBackend):
             "scale_y": 1.0,
         }
 
-    def _normalize_frame(self, png_bytes: bytes, page) -> bytes:
+    def _normalize_frame(
+        self, png_bytes: bytes, page, viewport: dict | None = None
+    ) -> bytes:
         """把截图重采样到 CSS 视口尺寸（见 _observation_viewport 的说明）。
 
         尽力而为：Pillow 不可用、解码失败或尺寸本来就一致时原样返回——绝不
@@ -164,12 +166,14 @@ class EmbeddedBrowserBackend(BrowserComputerBackend):
             import io
 
             from PIL import Image
+            from core.computer.frames import detect_image_mime
         except Exception:
             return png_bytes
         try:
-            viewport = self._observation_viewport(page)
-            width = int(viewport["width"])
-            height = int(viewport["height"])
+            vp = viewport if isinstance(viewport, dict) else self._observation_viewport(page)
+            width = int(vp["width"])
+            height = int(vp["height"])
+            is_jpeg = detect_image_mime(png_bytes) == "image/jpeg"
             with Image.open(io.BytesIO(png_bytes)) as image:
                 if image.size == (width, height):
                     return png_bytes
@@ -177,7 +181,10 @@ class EmbeddedBrowserBackend(BrowserComputerBackend):
                     (width, height), getattr(Image, "LANCZOS", 1)
                 )
                 buffer = io.BytesIO()
-                resized.save(buffer, format="PNG", optimize=True)
+                if is_jpeg:
+                    resized.save(buffer, format="JPEG", quality=80, optimize=False)
+                else:
+                    resized.save(buffer, format="PNG", optimize=False)
                 return buffer.getvalue()
         except Exception:
             _LOGGER.exception("内置浏览器截图重采样失败，按原图继续观察")

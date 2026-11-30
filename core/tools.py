@@ -85,6 +85,7 @@ _SUBAGENT_DEFAULT_ALLOWED_TOOLS = {
     # 属既有只读工具行为）。
     # fetch_url 仍在集合里，但私网会被 SSRF 拒绝，内网要走 execute_command。
     "operate": _SUBAGENT_READ_ONLY_TOOLS | frozenset({"execute_command"}),
+    "browser": frozenset({"browser_pane", "browser_set_viewport", "fetch_url", "search_news"}),
     "general": None,
 }
 
@@ -116,7 +117,7 @@ _PLAN_STAGE_SUBAGENT_TYPES = {
 # 内置角色名做小写归一：模型偶尔传 "Operate"/"Explore"，不能因为大小写
 # 掉进「自定义名字查不到 → 静默回退 general」的降级路径。
 _BUILTIN_SUBAGENT_ROLE_NAMES = frozenset(
-    {"explore", "operate", "implement", "test", "review", "general"}
+    {"explore", "operate", "implement", "test", "review", "browser", "general"}
 )
 
 # 可用次模型（便宜快）的角色：纯检索与跑测试。operate 要按技能脚本取实时数据、
@@ -4890,6 +4891,14 @@ class SubagentManager:
                 "【工具失败降级】任一工具失败时优先尝试同类替代工具，"
                 "所有替代都失败后明确说明原因，由主 Agent 决策下一步。"
             ),
+            "browser": (
+                "负责独立完成网页浏览、交互、填表、信息采集与验证任务。"
+                "优先使用 computer_action(target=\"browser\") 的 DOM 直驱能力："
+                "直接 navigate 打开目标网址（无需先空 observe），用 read_page 读正文/链接/表单，"
+                "用 dom_click / dom_fill / select_option / eval_js / sequence 高效操作；"
+                "仅在需要看页面视觉布局、Canvas 或确认关键结果时才带 include_screenshot=true 或 observe。"
+                "拿到目标信息或完成交互后立即停止并输出结构化结论。"
+            ),
         }
         if custom:
             role = custom.get("base_type", "general")
@@ -4918,6 +4927,30 @@ class SubagentManager:
         # 一律生效。拼进 instruction_text 而非仅在首请求拼接——后续「续写总结」请求
         # （cont_messages）同样复用 instruction_text，两处请求自动带上同一份约束。
         # 顺序：身份正文、技能目录在前，公共约束在后（约束是底线，不可被用户自定义 body 覆盖）。
+        browser_cap = None
+        if role == "browser":
+            try:
+                from core.computer.models import ComputerCapability, ComputerProtocol
+                from core.computer.provider_generic import build_generic_dynamic_prompt
+                from core.llm import resolve_turn_computer_capability
+
+                cap = resolve_turn_computer_capability(
+                    current_model, current_url, current_model_id, "local"
+                )
+                if cap.enabled and "browser" in (cap.targets or ()):
+                    browser_cap = ComputerCapability(
+                        enabled=True,
+                        protocol=cap.protocol,
+                        targets=("browser",),
+                        browser=cap.browser,
+                        settings_generation=cap.settings_generation,
+                    )
+                    if cap.protocol == ComputerProtocol.GENERIC.value:
+                        dyn_rule = build_generic_dynamic_prompt(browser_cap)
+                        if dyn_rule:
+                            instruction_text = instruction_text + "\n" + dyn_rule
+            except Exception:
+                browser_cap = None
         instruction_text = instruction_text + "\n" + build_subagent_common_block(allowed_tools)
         messages = [
             {
@@ -4989,6 +5022,7 @@ class SubagentManager:
             cache_scope=f"subagent:{role}",
             cache_session_id=task.parent_session,
             model_id=current_model_id,
+            computer_capability=browser_cap,
             budget_notice_provider=_budget_notice_provider,
             progress_read_budget=_SUBAGENT_PROGRESS_READ_BUDGET,
         )
@@ -5273,6 +5307,7 @@ _SUBAGENT_DEFAULT_TIMEOUTS = {
     "operate": 900,
     "test": 900,
     "implement": 900,
+    "browser": 300,
     "general": 900,
 }
 

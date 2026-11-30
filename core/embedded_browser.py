@@ -297,15 +297,27 @@ def _make_delegate(callback: Callable[[], None]):
         return callback
 
 
+def _default_cdp_by_default() -> bool:
+    try:
+        from core.computer.settings import load_computer_settings
+
+        return bool(load_computer_settings().browser_control_enabled)
+    except Exception:
+        return False
+
+
 class EmbeddedBrowserController:
 
     def __init__(
         self,
         on_state: Callable[[Dict[str, Any]], None],
         get_form: Callable[[], Optional[object]],
+        *,
+        cdp_by_default: Optional[Callable[[], bool]] = None,
     ):
         self._on_state = on_state
         self._get_form = get_form
+        self._cdp_by_default = cdp_by_default or _default_cdp_by_default
         self._webview: Optional[object] = None
         self._form: Optional[object] = None
         self._ready = False
@@ -717,6 +729,12 @@ class EmbeddedBrowserController:
         except Exception:
             logger.debug("推送内嵌浏览器状态失败", exc_info=True)
 
+    def _should_enable_cdp_by_default(self) -> bool:
+        try:
+            return bool(self._cdp_by_default())
+        except Exception:
+            return False
+
     def open(
         self,
         rect: Dict[str, Any],
@@ -754,7 +772,15 @@ class EmbeddedBrowserController:
                                     }
                                 )
                                 return
-                        self._create_control(form)
+                        if self._webview is None and self._should_enable_cdp_by_default():
+                            port = pick_free_loopback_port()
+                            self._create_control(
+                                form,
+                                additional_browser_args=f"--remote-debugging-port={port}",
+                                cdp_port=port,
+                            )
+                        else:
+                            self._create_control(form)
                         # 先露出控件再摆位置。自动化重建会把控件留在隐藏态，
                         # 而 Bounds 写到未就绪的 WebView2 上可能一直不返回；
                         # 若把 Visible 放在那之后，右栏就会停在「正在准备」。
