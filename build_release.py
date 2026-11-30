@@ -29,12 +29,12 @@ def parse_args():
     )
     parser.add_argument(
         "--cli-only", action="store_true",
-        help="只构建 CLI 相关产物 (dist/ycode、ycode_uninstall.exe、ycode_cli_setup_v*.exe)，"
-             "跳过体积较大的主安装包 ycode_setup_v*.exe。",
+        help="只构建 CLI 相关产物 (dist/ycode、ycode_uninstall.exe、Y-code-cli-*.exe)，"
+             "跳过体积较大的主安装包 XingYaoCode-*.exe。",
     )
     parser.add_argument(
         "--setup-only", action="store_true",
-        help="只重建两个安装向导 (ycode_setup_v*.exe / ycode_cli_setup_v*.exe)：复用现有 dist/ycode "
+        help="只重建两个安装向导 (XingYaoCode-*.exe / Y-code-cli-*.exe)：复用现有 dist/ycode "
              "载荷与 dist/ycode_uninstall.exe，适用于仅改动 ycode_setup.py 后的快速重建。",
     )
     parser.add_argument(

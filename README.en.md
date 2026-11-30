@@ -1,6 +1,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![Version 1.4.3](https://img.shields.io/badge/Version-1.4.3-green.svg)](core/version.py)
+[![Version 1.4.4](https://img.shields.io/badge/Version-1.4.4-green.svg)](core/version.py)
 
 # Xingyao (Y-code)
 
@@ -222,13 +222,13 @@ venv\Scripts\python build_release.py --rebuild-frontend
 venv\Scripts\python build_release.py --setup-only
 ```
 
-Artifacts land in `dist/`: `Y-code.exe` (GUI), `ycode.exe` (CLI), `ycode_setup_v{version}.exe` (main installer, version number included automatically), and `ycode_uninstall.exe` (uninstall wizard). See [docs/BUILD.md](docs/BUILD.md) for details.
+Artifacts land in `dist/`: `Y-code.exe` (GUI), `ycode.exe` (CLI), `XingYaoCode-{version}.exe` (main installer, version number included automatically), and `ycode_uninstall.exe` (uninstall wizard). See [docs/BUILD.md](docs/BUILD.md) for details.
 
 ## 📦 Install and Uninstall (Windows)
 
 The release artifact is a graphical wizard in classic Windows installer style (NSIS MUI2), with a white header banner and Back / Next / Cancel buttons at the bottom.
 
-### Installer (`ycode_setup_v{version}.exe`)
+### Installer (`XingYaoCode-{version}.exe`)
 
 Page flow: **Welcome → Install user → Path and options → Installing → Finished**
 

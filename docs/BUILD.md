@@ -37,7 +37,7 @@ cd frontend && npm install && cd ..
 # 3. 一条命令构建全部产物
 venv\Scripts\python build_release.py
 
-# 4. 确认产物：最终交付用户的是 dist\ycode_setup_v{版本}.exe
+# 4. 确认产物：最终交付用户的是 dist\XingYaoCode-{版本}.exe
 dir dist
 ```
 
@@ -68,7 +68,7 @@ venv\Scripts\python build_release.py
 
 构建期产物用固定名（`ycode_setup.exe` / `ycode_cli_setup.exe`），因为主安装包内嵌的
 `cli/ycode_cli_setup.exe` 由安装引擎按固定名查找。构建完成后统一重命名为
-`ycode_setup_v{版本}.exe` / `ycode_cli_setup_v{版本}.exe` 分发名，并自动清理 dist/
+`XingYaoCode-{版本}.exe` / `Y-code-cli-{版本}.exe` 分发名，并自动清理 dist/
 里上一版本留下的同名旧产物，多渠道分发时可直接从文件名区分新旧。
 
 ### 单文件 zip 载荷（安装向导秒开的关键）
@@ -85,7 +85,7 @@ venv\Scripts\python build_release.py
 | --- | --- |
 | `--skip-frontend` | 跳过前端构建，直接复用现有的 `frontend/dist`（适合只改了 Python 代码时快速重新打包；若 `frontend/dist` 从未构建过，生成的 GUI 版会无法加载界面）。 |
 | `--rebuild-frontend` | 强制重新执行 `npm run build`，即使 `frontend/dist/index.html` 已经存在。 |
-| `--cli-only` | 只构建 CLI 相关产物（核心程序包、卸载程序、`ycode_cli_setup_v{版本}.exe`），跳过体积较大的主安装包，适合只想验证/分发命令行版时使用。 |
+| `--cli-only` | 只构建 CLI 相关产物（核心程序包、卸载程序、`Y-code-cli-{版本}.exe`），跳过体积较大的主安装包，适合只想验证/分发命令行版时使用。 |
 | `--setup-only` | 只重建两个安装向导：跳过前端、核心程序包与卸载程序的编译，从现有 `dist/ycode` 重新压缩载荷后直接走步骤 3/4，全程约 2 分钟。仅改动 `ycode_setup.py` 后快速重建时使用；要求此前已经完整构建过一次（`dist/ycode` 与 `dist/ycode_uninstall.exe` 存在），全新机器上不可用。 |
 
 ## 三、构建产物
@@ -98,8 +98,8 @@ venv\Scripts\python build_release.py
 | `dist/ycode/ycode.exe` | CLI 控制台版主程序 |
 | `dist/ycode/_internal/` | 两个主程序共享的运行时依赖与数据文件 |
 | `dist/ycode_uninstall.exe` | 独立卸载向导（经典样式 GUI） |
-| `dist/ycode_cli_setup_v{版本}.exe` | CLI 独立安装向导（既内嵌在主安装包里，也可单独分发给只想要命令行版的用户） |
-| `dist/ycode_setup_v{版本}.exe` | 最终交付给用户的主安装包（双击这个即可） |
+| `dist/Y-code-cli-{版本}.exe` | CLI 独立安装向导（既内嵌在主安装包里，也可单独分发给只想要命令行版的用户） |
+| `dist/XingYaoCode-{版本}.exe` | 最终交付给用户的主安装包（双击这个即可） |
 
 > 两个安装向导文件名中的 `{版本}` 自动取 `core/version.py` 的版本号；重命名时会清理
 > dist/ 里上一版本留下的同名旧产物。主安装包内嵌的 `cli/ycode_cli_setup.exe`
@@ -111,7 +111,7 @@ venv\Scripts\python build_release.py
 白色顶部横幅 + 底部 上一步/下一步/取消 按钮组），靠内嵌的 `setup_mode.txt` marker
 文件区分两种运行模式：
 
-- `full` 模式（`ycode_setup_v{版本}.exe`，默认）：页面流程为
+- `full` 模式（`XingYaoCode-{版本}.exe`，默认）：页面流程为
   欢迎 → 安装用户 → 路径与选项 → 安装中 → 完成。
   1. “安装用户”页选择安装范围：
      - 仅为我安装（推荐）：默认装到 `%LOCALAPPDATA%\Programs\Y-code`，无需管理员，
@@ -129,7 +129,7 @@ venv\Scripts\python build_release.py
   5. 无论怎么选，都会释放完整核心程序包（GUI + 依赖）、播种 `~/.ycode` 下的默认
      配置与内置技能，并在“应用和功能”里注册一条卸载入口（user 范围写
      `HKCU\...\Uninstall\Y-code`，machine 范围写 HKLM 同路径）。
-- `cli` 模式（`ycode_cli_setup_v{版本}.exe`）：页面流程为 欢迎 → 路径与选项 → 安装中
+- `cli` 模式（`Y-code-cli-{版本}.exe`）：页面流程为 欢迎 → 路径与选项 → 安装中
   → 完成（无“安装用户”页，CLI 始终按当前用户安装），只安装 `ycode.exe` 及其依赖，
   加入用户 PATH，创建 “Y-code CLI” 快捷方式。如果目标目录已经是一次完整版安装（检测到
   `Y-code.exe` 已存在），会直接合并进去，并复用完整版已经注册好的卸载入口，
