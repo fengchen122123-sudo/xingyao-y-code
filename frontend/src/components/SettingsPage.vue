@@ -743,12 +743,16 @@
         <button type="button" class="secondary-button" data-test="fetch-models" :disabled="fetchingModels" @click="fetchRemoteModels">
           {{ fetchingModels ? '获取中…' : (remoteModels && remoteModels.length ? `重新获取（${remoteModels.length} 个）` : '获取模型列表') }}
         </button>
-        <select v-if="remoteModels && remoteModels.length" class="text-field" data-test="remote-model-select" @change="pickRemoteModel">
-          <option value="">共 {{ remoteModels.length }} 个模型，点选自动填充</option>
-          <option v-for="entry in remoteModels" :key="entry.id" :value="entry.id">
-            {{ entry.id }}{{ entry.model_type ? `（${entry.model_type}）` : '' }}
-          </option>
-        </select>
+        <SearchableSelect
+          v-if="remoteModels && remoteModels.length"
+          :model-value="modelModal.name"
+          :options="remoteModelOptions"
+          :placeholder="`共 ${remoteModels.length} 个模型，点选自动填充`"
+          search-placeholder="搜索模型 ID…"
+          empty-hint="没有匹配的模型"
+          data-test="remote-model-select"
+          @select="applyRemoteModel"
+        />
         <div class="modal-field-row">
           <div class="modal-field">
             <label class="field-label">上下文窗口</label>
@@ -819,6 +823,7 @@ import type { ChangelogEntry, ComputerProtocolChoice, ModelInfo } from '../types
 import TokenUsageSettings from './TokenUsageSettings.vue';
 import TokenUsageSettingsLegacy from './TokenUsageSettingsLegacy.vue';
 import GuiThemeSettings from './GuiThemeSettings.vue';
+import SearchableSelect from './SearchableSelect.vue';
 import BackgroundConvert from './BackgroundConvert.vue';
 import AppGlassCard from './AppGlassCard.vue';
 import ChatLayoutWidthCard from './ChatLayoutWidthCard.vue';
@@ -1091,6 +1096,12 @@ const modelModal = reactive({
 });
 const remoteModels = ref<{ id: string; model_type?: string; context_window?: number | null; supports_vision?: boolean | null; max_tokens?: number | null }[] | null>(null);
 const fetchingModels = ref(false);
+// 厂商返回的模型清单直接喂给可搜索下拉：43+ 条用原生 select 会把弹出列表拉出窗口
+const remoteModelOptions = computed(() => (remoteModels.value || []).map((entry) => ({
+  value: entry.id,
+  label: entry.id,
+  hint: entry.model_type || '',
+})));
 
 // 与后端 model_manager._validate_computer_combination 同一校验原因（Task 12，
 // 2026-09-05 修订：工具调用未声明视为支持，显式关闭才是拒绝理由）
@@ -1311,8 +1322,7 @@ async function fetchRemoteModels() {
   }
 }
 
-function pickRemoteModel(event: Event) {
-  const value = (event.target as HTMLSelectElement).value;
+function applyRemoteModel(value: string) {
   if (!value) return;
   modelModal.name = value;
   const entry = (remoteModels.value || []).find((m) => m.id === value);
