@@ -632,4 +632,36 @@ describe('SettingsPage', () => {
     expect(css).toMatch(/\.settings-nav-scroll\s*{[^}]*flex:\s*1;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/);
     expect(css).toMatch(/\.settings-page--mobile \.settings-nav-scroll\s*{[^}]*flex-direction:\s*row;[^}]*overflow-x:\s*auto;[^}]*overflow-y:\s*hidden;/);
   });
+
+  it('厂商模型清单改用可搜索下拉，选中后回填模型 ID 与上下文窗口', async () => {
+    const store = useAppStore();
+    vi.spyOn(store, 'fetchProviderModels').mockResolvedValue({
+      ok: true,
+      models: [
+        { id: 'glm-5.3', model_type: '文本', context_window: 1000000 },
+        { id: 'kimi-k3', model_type: '多模态', context_window: 256000 },
+      ],
+    } as never);
+    const wrapper = mount(SettingsPage);
+
+    await wrapper.get('[data-test="provider-p1"]').trigger('click');
+    await wrapper.get('[data-test="add-model"]').trigger('click');
+    await wrapper.get('[data-test="fetch-models"]').trigger('click');
+    await flushPromises();
+
+    // 43+ 条候选不再交给原生 select（其弹出层无法限高），而是可搜索下拉
+    const trigger = wrapper.get('[data-test="remote-model-select"]');
+    expect(trigger.text()).toContain('共 2 个模型，点选自动填充');
+
+    await trigger.trigger('click');
+    const items = wrapper.findAll('.ss-item');
+    expect(items).toHaveLength(2);
+    await items[1].trigger('mousedown');
+
+    const modelIdInput = wrapper.get('[data-test="model-modal"] input.mono');
+    expect((modelIdInput.element as HTMLInputElement).value).toBe('kimi-k3');
+    const contextInput = wrapper.findAll('[data-test="model-modal"] input[type="number"]')[0];
+    expect((contextInput.element as HTMLInputElement).value).toBe('256000');
+    expect(wrapper.find('.ss-panel').exists()).toBe(false);
+  });
 });
