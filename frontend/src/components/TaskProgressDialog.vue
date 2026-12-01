@@ -90,17 +90,21 @@
                 <span
                   v-if="executionModeMeta(item.execution_mode, item.handoff_task_id)"
                   class="p-tag"
-                  :class="executionModeMeta(item.execution_mode, item.handoff_task_id)?.tone"
-                >{{ executionModeMeta(item.execution_mode, item.handoff_task_id)?.label }}</span>
+                  :class="[executionModeMeta(item.execution_mode, item.handoff_task_id)?.tone, { 'tag-inline': item.handoff_note }]"
+                  :title="item.handoff_note || undefined"
+                  :data-test="item.handoff_note ? 'plan-item-handoff' : undefined"
+                >
+                  <AppIcon
+                    v-if="item.handoff_note"
+                    name="triangle-alert"
+                    :size="9"
+                    :stroke-width="2.4"
+                    class="tag-ico"
+                  />{{ executionModeMeta(item.execution_mode, item.handoff_task_id)?.label }}</span>
                 <span v-if="item.attempts && item.attempts > 1" class="p-tag tag-muted">
                   第{{ item.attempts }}次
                 </span>
                 <span class="p-text">{{ item.text }}</span>
-              </div>
-
-              <div v-if="item.handoff_note" class="p-callout warn" data-test="plan-item-handoff">
-                <AppIcon name="triangle-alert" :size="11" :stroke-width="2" />
-                <span>{{ item.handoff_note }}</span>
               </div>
 
               <div
@@ -159,13 +163,14 @@
                 </div>
 
                 <div
-                  v-if="stageLabel(item.stage) || item.owner || item.handoff_task_id || item.handoff_reason"
+                  v-if="stageLabel(item.stage) || item.owner || item.handoff_task_id || item.handoff_reason || item.handoff_note"
                   class="detail-meta-strip"
                 >
                   <span v-if="stageLabel(item.stage)">阶段: {{ stageLabel(item.stage) }}</span>
                   <span v-if="item.owner">执行者: {{ item.owner }}</span>
                   <span v-if="item.handoff_task_id">任务ID: {{ item.handoff_task_id }}</span>
                   <span v-if="item.handoff_reason">接管原因: {{ item.handoff_reason }}</span>
+                  <span v-if="item.handoff_note">接管说明: {{ item.handoff_note }}</span>
                 </div>
               </div>
             </div>
@@ -225,6 +230,10 @@
           <span class="tip-status" :class="'status-' + tipState.status">{{ statusLabel(tipState.status) }}</span>
         </div>
         <div class="tip-body">{{ tipState.text }}</div>
+        <div v-if="tipState.note" class="tip-note" data-test="plan-item-handoff-tip">
+          <AppIcon name="triangle-alert" :size="10" :stroke-width="2.2" />
+          <span>{{ tipState.note }}</span>
+        </div>
       </div>
     </Teleport>
 
@@ -394,12 +403,14 @@ const tipState = ref<{
   idLabel: string;
   status: PlanTaskStatus;
   text: string;
+  note: string;
   style: Record<string, string>;
 }>({
   visible: false,
   idLabel: '',
   status: 'todo',
   text: '',
+  note: '',
   style: {},
 });
 let tipHideTimer: ReturnType<typeof setTimeout> | undefined;
@@ -428,8 +439,12 @@ function scheduleHideTip() {
 function onCardEnter(item: PlanTaskItem, index: number, event: MouseEvent) {
   if (isExpanded(item.id)) return;
   const cardEl = event.currentTarget as HTMLElement | null;
-  const textEl = cardEl?.querySelector('.p-text') as HTMLElement | null;
-  if (!cardEl || !textEl || textEl.scrollWidth <= textEl.clientWidth + 1) return;
+  if (!cardEl) return;
+  const textEl = cardEl.querySelector('.p-text') as HTMLElement | null;
+  const truncated = !!textEl && textEl.scrollWidth > textEl.clientWidth + 1;
+  const note = String(item.handoff_note || '');
+  // 文本未被省略时，只有接管提示需要靠气泡补全
+  if (!truncated && !note) return;
 
   const rect = cardEl.getBoundingClientRect();
   const viewportW = window.innerWidth || 1024;
@@ -453,6 +468,7 @@ function onCardEnter(item: PlanTaskItem, index: number, event: MouseEvent) {
     idLabel: displayItemId(item.id, index),
     status: item.status,
     text: item.text,
+    note,
     style,
   };
 }
@@ -976,6 +992,15 @@ onUnmounted(() => {
   border-radius: 4px;
   line-height: 1.45;
 }
+.p-tag.tag-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 4px;
+}
+.p-tag .tag-ico {
+  flex: none;
+}
 .plan-card.open .p-tag {
   vertical-align: 1px;
   margin-right: 5px;
@@ -1075,10 +1100,6 @@ onUnmounted(() => {
 .p-callout svg {
   flex: none;
   margin-top: 2px;
-}
-.p-callout.warn {
-  background: var(--xy-amber-soft, color-mix(in srgb, var(--orange) 13%, transparent));
-  color: var(--xy-amber, var(--orange));
 }
 .p-callout.bad {
   background: var(--xy-rose-soft, color-mix(in srgb, var(--red) 13%, transparent));
@@ -1335,6 +1356,23 @@ onUnmounted(() => {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+.tip-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--xy-border-strong, var(--border));
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--xy-amber, var(--orange));
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.tip-note svg {
+  flex: none;
+  margin-top: 2px;
 }
 
 .tp-icon-spin {
