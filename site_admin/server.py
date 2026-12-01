@@ -29,6 +29,9 @@ SESSION_TTL = 12 * 60 * 60
 BODY_LIMIT = 256 * 1024
 PBKDF2_ITERATIONS = 200_000
 MAX_NOTICES = 100
+MAX_WORKS = 50
+MAX_WORK_HIGHLIGHTS = 12
+MAX_WORK_IMAGES = 12
 LOGIN_LIMIT = 8
 LOGIN_LOCK_SECONDS = 60
 DEFAULT_USERNAME = "mou"
@@ -50,6 +53,9 @@ _VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _HTTPS_RE = re.compile(r"^https://\S+$", re.IGNORECASE)
 _EXE_RE = re.compile(r"^[\w.\-]+\.exe$", re.IGNORECASE)
+_SAFE_ASSET_RE = re.compile(
+    r"^assets/[A-Za-z0-9._/-]+\.(?:png|webp|jpg|jpeg|svg)$", re.IGNORECASE
+)
 
 
 class AdminError(Exception):
@@ -70,6 +76,22 @@ def _https_url(value, field: str) -> str:
     if not _HTTPS_RE.match(url):
         raise AdminError(f"{field}必须是 https:// 开头的链接")
     return url
+
+
+def _clean_icon(value, field: str) -> str:
+    icon = _clean_text(value, 500, field).replace("\n", "")
+    if not icon:
+        return ""
+    if icon.lower().startswith("https://"):
+        return _https_url(icon, field)
+    if (
+        not icon.startswith("/")
+        and ".." not in icon
+        and "\\" not in icon
+        and _SAFE_ASSET_RE.match(icon)
+    ):
+        return icon
+    raise AdminError(f"{field}必须是 https:// 链接，或 assets/ 下的图片路径")
 
 
 def _file_name_from_url(url: str) -> str:
@@ -145,6 +167,93 @@ def validate_content(payload) -> dict:
                 "published": item["published"],
             }
         )
+
+    raw_works = payload.get("works")
+    if raw_works is None:
+        raw_works = []
+    if not isinstance(raw_works, list):
+        raise AdminError("其他软件列表格式不对")
+    if len(raw_works) > MAX_WORKS:
+        raise AdminError(f"其他软件最多 {MAX_WORKS} 个")
+
+    works = []
+    seen_works = set()
+    for item in raw_works:
+        if not isinstance(item, dict):
+            raise AdminError("有一个其他软件格式不对")
+        work_id = str(item.get("id") or "").strip()
+        if not _ID_RE.match(work_id):
+            work_id = "w-" + secrets.token_hex(6)
+        if work_id in seen_works:
+            raise AdminError("有两个其他软件用了同一个编号")
+        seen_works.add(work_id)
+        name = _clean_text(item.get("name"), 60, "软件名称").replace("\n", " ")
+        if not name:
+            raise AdminError("软件名称不能为空")
+        subtitle = _clean_text(item.get("subtitle"), 80, "一句话定位").replace("\n", " ")
+        summary = _clean_text(item.get("summary"), 400, "软件简介")
+        tag = _clean_text(item.get("tag"), 30, "平台或分类标签").replace("\n", "")
+        work_version = _clean_text(item.get("version"), 32, "软件版本号").replace("\n", "")
+        if work_version and not _VERSION_RE.match(work_version):
+            raise AdminError("软件版本号只能包含数字、字母、点、下划线和连字符")
+        download_mode = item.get("downloadMode") or "manual"
+        if download_mode not in ("gitee", "manual"):
+            raise AdminError("软件下载方式只能是跟随 Gitee，或手动指定")
+        download_url_raw = str(item.get("downloadUrl") or "").strip()
+        download_url = _https_url(download_url_raw, "软件下载地址") if download_url_raw else ""
+        repo_url_raw = str(item.get("repoUrl") or "").strip()
+        repo_url = _https_url(repo_url_raw, "项目链接") if repo_url_raw else ""
+        icon = _clean_icon(item.get("icon"), "软件图标")
+        raw_highlights = item.get("highlights")
+        if raw_highlights is None:
+            raw_highlights = []
+        if not isinstance(raw_highlights, list):
+            raise AdminError("核心亮点格式不对")
+        if len(raw_highlights) > MAX_WORK_HIGHLIGHTS:
+            raise AdminError(f"核心亮点最多 {MAX_WORK_HIGHLIGHTS} 条")
+        highlights = []
+        for hl in raw_highlights:
+            text = _clean_text(hl, 160, "核心亮点").replace("\n", " ")
+            if text:
+                highlights.append(text)
+
+        raw_images = item.get("images")
+        if raw_images is None:
+            raw_images = []
+        if not isinstance(raw_images, list):
+            raise AdminError("详情截图格式不对")
+        if len(raw_images) > MAX_WORK_IMAGES:
+            raise AdminError(f"详情截图最多 {MAX_WORK_IMAGES} 张")
+        images = []
+        for img in raw_images:
+            if not isinstance(img, dict):
+                raise AdminError("有一张详情截图格式不对")
+            src = _clean_icon(img.get("src"), "详情图片")
+            if not src:
+                raise AdminError("详情图片地址不能为空")
+            caption = _clean_text(img.get("caption"), 100, "图片说明").replace("\n", " ")
+            images.append({"src": src, "caption": caption})
+
+        if not isinstance(item.get("published"), bool):
+            raise AdminError("上架状态必须是是或否")
+        works.append(
+            {
+                "id": work_id,
+                "name": name,
+                "subtitle": subtitle,
+                "summary": summary,
+                "tag": tag,
+                "version": work_version,
+                "downloadMode": download_mode,
+                "downloadUrl": download_url,
+                "repoUrl": repo_url,
+                "icon": icon,
+                "highlights": highlights,
+                "images": images,
+                "published": item["published"],
+            }
+        )
+
     return {
         "download": {
             "mode": mode,
@@ -153,14 +262,24 @@ def validate_content(payload) -> dict:
             "fileName": file_name,
         },
         "notices": notices,
+        "works": works,
     }
 
 
 def project_public(data: dict) -> dict:
-    """访客文件只保留已上架公告。"""
+    """访客文件只保留已上架公告与已上架其他软件。"""
+    public_works = []
+    for item in data.get("works", []):
+        if not item["published"]:
+            continue
+        copied = dict(item)
+        copied["highlights"] = list(item.get("highlights") or [])
+        copied["images"] = [dict(img) for img in (item.get("images") or [])]
+        public_works.append(copied)
     return {
         "download": dict(data["download"]),
         "notices": [dict(item) for item in data["notices"] if item["published"]],
+        "works": public_works,
     }
 
 
@@ -396,11 +515,20 @@ class SiteAdmin:
                     item["published"] = True
                 notices.append(item)
             raw["notices"] = notices
+            works = []
+            for item in raw.get("works") or []:
+                if isinstance(item, dict) and "published" not in item:
+                    item = dict(item)
+                    item["published"] = True
+                works.append(item)
+            raw["works"] = works
             if "download" not in raw:
                 raw["download"] = dict(DEFAULT_DOWNLOAD)
             data = validate_content(raw)
         else:
-            data = validate_content({"download": dict(DEFAULT_DOWNLOAD), "notices": []})
+            data = validate_content(
+                {"download": dict(DEFAULT_DOWNLOAD), "notices": [], "works": []}
+            )
         _atomic_write(self.store_path, data)
         _atomic_write(self.public_path, project_public(data))
 
