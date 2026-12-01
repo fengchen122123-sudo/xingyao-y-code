@@ -2043,9 +2043,17 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         try:
             if self._window is None:
                 return {"ok": False, "error": "窗口未就绪"}
+            has_running = self.has_active_turns()
+            tray_available = self._tray_available()
+            # 退出审计锚点：事后区分"用户点关闭"与"进程异常消失"的唯一硬证据。
+            # 没有这行时，日志在 webview.start 返回处戛然而止，看起来与崩溃无异。
+            logger.info(
+                "窗口关闭请求已受理（前端标题栏按钮）：has_running_work=%s tray_available=%s",
+                has_running, tray_available,
+            )
             self.emit_event("close_requested", {
-                "has_running_work": self.has_active_turns(),
-                "tray_available": self._tray_available(),
+                "has_running_work": has_running,
+                "tray_available": tray_available,
             })
             return {"ok": True}
         except Exception as error:  # noqa: BLE001
@@ -2091,6 +2099,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             if self._shutting_down:
                 return
             self._shutting_down = True
+
+        # 退出审计锚点：正常退出此前全程零日志，导致「日志戛然而止」与
+        # 崩溃完全无法区分（用户侧误判为闪退的根源）。
+        logger.info("GUI 退出收尾：ApiBridge.shutdown 开始（幂等，仅首次执行）")
 
         try:
             self._automation_engine.stop()
@@ -3330,6 +3342,15 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         except Exception:
             pass
         finally:
+            logger.info("安装包已唤起，本进程按更新流程立即退出（os._exit，跳过常规收尾）")
+            # os._exit 会跳过 gui_main 的 finally，必须在这里清掉实例标记，
+            # 否则下次启动会被误判为「上次未正常退出」。
+            try:
+                from gui_main import _remove_instance_info
+
+                _remove_instance_info()
+            except Exception:
+                logger.debug("清理实例信息文件失败（不影响退出）", exc_info=True)
             os._exit(0)
 
     def _sync_active_model_context(self, session_name: str | None = None):

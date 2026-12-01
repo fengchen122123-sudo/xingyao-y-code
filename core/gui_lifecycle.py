@@ -242,11 +242,13 @@ class ApplicationLifecycle:
         ).start()
 
     def _exit_sequence(self) -> None:
+        logger.info("应用退出：进入退出序列（shutdown → 销毁主窗口）")
         self._finalize_once()
         try:
             self._window.destroy()
         except Exception:
             logger.exception("销毁主窗口失败")
+        logger.info("应用退出：主窗口已销毁，退出序列结束")
 
     def finalize(self) -> None:
         """Called after the native GUI loop exits by any non-tray path."""

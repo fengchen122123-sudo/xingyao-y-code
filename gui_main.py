@@ -223,6 +223,9 @@ logger = logging.getLogger("gui_main")
 _SINGLETON_MUTEX = None
 
 _INSTANCE_INFO_NAME = "gui_instance.json"
+# faulthandler 的输出流必须由模块级变量持有：一旦被 GC 回收，文件句柄关闭，
+# 原生崩溃发生时就再也写不出任何栈（而它恰恰只在崩溃瞬间才写）。
+_CRASH_LOG_STREAM = None
 
 
 def _data_dir() -> Path:
@@ -325,9 +328,89 @@ def _configure_runtime_logging():
         sys.excepthook = _excepthook
         threading.excepthook = _thread_excepthook
         logger.info("GUI 运行日志初始化: %s", target)
+        _enable_faulthandler(log_dir)
     except Exception:
         # 日志初始化失败绝不能影响启动
         pass
+
+
+def _enable_faulthandler(log_dir: Path) -> None:
+    """原生层崩溃（段错误/访问违例）唯一能留下痕迹的手段。
+
+    sys.excepthook / threading.excepthook 只覆盖 Python 栈，原生栈崩溃时
+    解释器直接消失，一行日志都不会写——这正是「日志戛然而止、无 WER、
+    系统日志干净」的典型成因。faulthandler 由解释器在信号处理里直接写栈，
+    不经过 logging，因此必须独立持有文件流。
+    """
+    global _CRASH_LOG_STREAM
+    if _CRASH_LOG_STREAM is not None:
+        return
+    try:
+        import faulthandler
+
+        stream = open(log_dir / "gui-crash.log", "a", encoding="utf-8", buffering=1)
+        stream.write(
+            f"\n===== 进程启动 PID={os.getpid()} {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n"
+        )
+        stream.flush()
+        faulthandler.enable(file=stream, all_threads=True)
+        _CRASH_LOG_STREAM = stream
+        logger.info("已启用 faulthandler（原生崩溃栈将写入 %s）", stream.name)
+    except Exception:
+        logger.debug("启用 faulthandler 失败（原生崩溃将无法取证）", exc_info=True)
+
+
+def _pid_running(pid: int) -> bool:
+    """判断进程是否仍存活（区分「上次残留」与「另一实例正在运行」）。"""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return False
+                return exit_code.value == STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _report_previous_run_state() -> None:
+    """启动最早期的「上次是否走完退出收尾」判定。
+
+    实例信息文件只在正常退出时删除（_remove_instance_info），因此它残留在
+    磁盘上就等价于「上次进程是被从底下抽走的」：原生崩溃、os._exit、外部
+    强杀都会留下它。必须在 _acquire_single_instance() 覆盖该文件之前调用。
+    """
+    try:
+        info = _read_instance_info()
+        if not info:
+            return
+        prev_pid = info.get("pid")
+        if not isinstance(prev_pid, int) or prev_pid <= 0:
+            return
+        if prev_pid == os.getpid() or _pid_running(prev_pid):
+            return
+        logger.warning(
+            "检测到上一次运行未正常退出（无退出收尾）: PID=%s exe=%s started_at=%s"
+            " —— 原生崩溃/强制结束/安装更新硬退出都会留下该痕迹；"
+            "若 gui-crash.log 同时有记录，则基本可判定为原生层崩溃",
+            prev_pid,
+            info.get("exe"),
+            info.get("started_at"),
+        )
+    except Exception:
+        logger.debug("检测上次运行状态失败", exc_info=True)
 
 
 def _clear_stale_webview_cache():
@@ -729,8 +812,10 @@ def _shutdown_computer_runtime() -> None:
 
 
 def _finalize_gui_exit(lifecycle) -> None:
+    logger.info("GUI 退出收尾开始（drain 回合线程与电脑操控运行时）")
     lifecycle.finalize()
     _shutdown_computer_runtime()
+    logger.info("GUI 退出收尾完成")
 
 
 def _audit_config_keys() -> None:
@@ -794,6 +879,8 @@ def main():
         sys.version.split()[0],
         sys.argv,
     )
+    # 上次运行是否走完了退出收尾（必须在写新实例信息前判定，否则证据被覆盖）
+    _report_previous_run_state()
     # 单实例保护：已有实例运行时直接激活其窗口并退出本进程，避免双开
     if _acquire_single_instance():
         sys.exit(0)
@@ -983,14 +1070,21 @@ def main():
         logger.exception("webview.start 异常退出（GUI 未能启动）")
         warn_render_failure(_data_dir() / "logs" / "gui-runtime.log")
     finally:
+        # 退出审计锚点：这行只在 WebView 主循环正常/异常返回后才写；
+        # 日志缺这行说明进程被外部强杀或解释器级崩溃，可直接据此定性。
+        logger.info("GUI 主循环已退出，开始执行退出收尾（_finalize_gui_exit）")
         # 退出收尾固定顺序（Task 16）：回合级 shutdown（含取消/线程 drain）
         # 先于电脑操控运行时统一关闭；异常路径同样经过本 finally。
         # 前端产物监控线程先停：webview 主循环已结束，无前端可通知
         # （daemon=True 兜底，句柄为 None 时跳过，退出收尾不受影响）。
         if dist_watchdog_stop is not None:
             dist_watchdog_stop.set()
-        _finalize_gui_exit(lifecycle)
-        _remove_instance_info()
+        try:
+            _finalize_gui_exit(lifecycle)
+        finally:
+            # 主循环已返回即视为「走到了正常收尾」：无论收尾本身是否抛异常，
+            # 都必须清掉实例标记，否则下次启动会被误报为「上次未正常退出」。
+            _remove_instance_info()
 
 if __name__ == "__main__":
     try:
