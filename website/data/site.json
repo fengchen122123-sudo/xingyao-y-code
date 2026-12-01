@@ -1,9 +1,9 @@
 {
   "download": {
     "mode": "gitee",
-    "version": "1.4.2",
-    "windowsUrl": "https://gitee.com/feng-chenhao/xingyao-y-code/releases/download/v1.4.2/XingYaoCode-1.4.2.exe",
-    "fileName": "XingYaoCode-1.4.2.exe"
+    "version": "1.4.4",
+    "windowsUrl": "https://gitee.com/feng-chenhao/xingyao-y-code/releases/download/v1.4.4/XingYaoCode-1.4.4.exe",
+    "fileName": "XingYaoCode-1.4.4.exe"
   },
   "notices": [
     {
@@ -49,6 +49,45 @@
       "href": "https://console.groq.com/",
       "guide": "",
       "date": "2026-10-28",
+      "published": true
+    }
+  ],
+  "works": [
+    {
+      "id": "w-xingyuan",
+      "name": "星渊",
+      "subtitle": "极简暗黑 Windows 桌面整理工具 & 3D 相对论黑洞回收站",
+      "summary": "保留 Windows 原生桌面与壁纸的轻量级桌面整理工具：支持半透明桌面收纳模块、任务栏拼音首字母秒搜面板，以及兼具实时壁纸引力透镜扭曲与原生回收站联动的 3D 黑洞回收站。",
+      "tag": "Windows 10/11",
+      "version": "1.0.2",
+      "downloadMode": "gitee",
+      "downloadUrl": "https://gitee.com/feng-chenhao/xingyuan/releases/download/v1.0.2/%E6%98%9F%E6%B8%8A_Setup_v1.0.2.exe",
+      "repoUrl": "https://gitee.com/feng-chenhao/xingyuan",
+      "icon": "assets/xingyuan-icon.png",
+      "highlights": [
+        "3D 相对论黑洞回收站：OpenGL Schwarzschild 测地线渲染与实时桌面壁纸引力透镜扭曲，支持 Shift+拖动 3D 视角与 Ctrl+Z 吐出撤销删除",
+        "桌面半透明玻璃收纳模块：保留 Windows 原生桌面与壁纸，支持拖拽归类、卷起/展开、重命名及多强调色切换",
+        "任务栏快速面板与全局秒搜：Win+Alt+Z 或点击任务栏图标呼出，支持中文与拼音首字母秒搜及托盘极简驻留",
+        "轻量低功耗与在线升级：静态空闲内存自动回收，支持 Gitee 正式版自动检测、更新日志浏览与一键升级"
+      ],
+      "images": [
+        {
+          "src": "assets/works/xingyuan-desktop.webp",
+          "caption": "桌面半透明收纳模块与 3D 相对论黑洞回收站（含实时壁纸引力透镜扭曲）"
+        },
+        {
+          "src": "assets/works/xingyuan-flyout.webp",
+          "caption": "任务栏快速启动面板：左侧按模块分类切换，支持中文与拼音首字母秒搜"
+        },
+        {
+          "src": "assets/works/xingyuan-blackhole.webp",
+          "caption": "多种内置黑洞吸积盘主题：卡冈图雅、事件视界、紫蚀虚空实时 3D 渲染"
+        },
+        {
+          "src": "assets/works/xingyuan-settings.webp",
+          "caption": "黑洞外观、3D 视角调节、全局快捷键及自动更新设置面板"
+        }
+      ],
       "published": true
     }
   ]

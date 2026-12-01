@@ -21,6 +21,7 @@
   --line: rgba(28, 42, 58, 0.14);
   --serif: "Noto Serif SC", "Songti SC", "Source Han Serif SC", serif;
   --sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
 * { box-sizing: border-box; }
@@ -44,7 +45,7 @@ a { color: var(--blue); }
   border-bottom: 1px solid var(--line);
 }
 .nav-inner, .wrap {
-  width: min(880px, calc(100% - 40px));
+  width: min(920px, calc(100% - 40px));
   margin: 0 auto;
 }
 .nav-inner {
@@ -60,7 +61,7 @@ a { color: var(--blue); }
 .brand img { height: 48px; width: auto; }
 .brand-code { font-size: 14px; letter-spacing: 0.08em; padding-bottom: 10px; }
 .who { color: var(--ink-soft); font-size: 14px; }
-.nav-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.nav-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center;
   min-height: 40px; padding: 0 16px;
@@ -77,7 +78,7 @@ a { color: var(--blue); }
 .btn-quiet { color: var(--ink-soft); padding: 0 8px; }
 .btn-quiet:hover:not(:disabled) { color: var(--ink); }
 .btn-danger { color: var(--scarf); }
-.gate, main { padding: 48px 0 80px; }
+.gate, main { padding: 44px 0 80px; }
 .gate { width: min(420px, calc(100% - 40px)); margin: 0 auto; }
 h1 {
   margin: 0 0 8px;
@@ -87,10 +88,68 @@ h1 {
   letter-spacing: -0.03em;
   line-height: 1.2;
 }
-.lede { margin: 0 0 28px; color: var(--ink-soft); }
+.lede { margin: 0 0 24px; color: var(--ink-soft); }
+
+.tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 14px;
+}
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background-color 180ms var(--ease), color 180ms var(--ease), border-color 180ms var(--ease);
+}
+.tab-btn:hover {
+  color: var(--ink);
+  border-color: rgba(28, 42, 58, 0.28);
+  background: rgba(28, 42, 58, 0.03);
+}
+.tab-btn[aria-selected="true"] {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+.tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  background: var(--sheet);
+  color: var(--ink-soft);
+}
+.tab-btn[aria-selected="true"] .tab-count {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+
+.status {
+  margin: 16px 0 0;
+  color: var(--ink-soft);
+  font-size: 14px;
+  min-height: 1.5em;
+}
+.status.bad { color: var(--scarf); }
+
 .panel {
-  border-top: 1px solid var(--line);
-  padding: 28px 0;
+  padding: 26px 0 0;
 }
 .panel h2 {
   margin: 0 0 6px;
@@ -108,10 +167,11 @@ input[type="text"], input[type="password"], input[type="url"], input[type="date"
   padding: 10px 12px;
   min-height: 44px;
 }
+textarea { min-height: 88px; resize: vertical; }
 input[readonly] { background: var(--sheet); color: var(--ink-soft); }
 .modes { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .mode {
-  flex: 1 1 240px;
+  flex: 1 1 220px;
   text-align: left;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -123,7 +183,9 @@ input[readonly] { background: var(--sheet); color: var(--ink-soft); }
 .mode span { display: block; color: var(--ink-soft); font-size: 13px; font-weight: 400; margin-top: 4px; }
 .mode[aria-pressed="true"] { border-color: var(--blue); background: rgba(31, 100, 148, 0.08); }
 .row-actions, .notice-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-#save-download-row { margin-top: 18px; }
+.inline-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+#save-download-row { margin-top: 18px; gap: 10px; }
+
 .notice {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -145,36 +207,129 @@ input[readonly] { background: var(--sheet); color: var(--ink-soft); }
   color: var(--blue);
 }
 .badge.off { color: var(--ink-soft); }
-.bar {
-  position: sticky; bottom: 0;
-  background: var(--paper);
+
+.work-card {
+  display: grid;
+  grid-template-columns: 56px 1fr auto;
+  gap: 12px 16px;
+  align-items: start;
+  padding: 20px 0;
   border-top: 1px solid var(--line);
-  padding: 12px 0;
 }
-.bar-inner {
-  width: min(880px, calc(100% - 40px));
-  margin: 0 auto;
+.work-card:first-child { border-top: 0; padding-top: 0; }
+.work-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  background: var(--sheet);
+}
+.work-monogram {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--sheet);
+  color: var(--blue);
+  font-family: var(--serif);
+  font-size: 22px;
+  font-weight: 700;
   display: flex;
-  gap: 10px;
   align-items: center;
+  justify-content: center;
 }
-.status { margin-right: auto; color: var(--ink-soft); font-size: 14px; min-height: 1.4em; }
-.status.bad { color: var(--scarf); }
+.work-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.work-head h3 {
+  margin: 0;
+  font-size: 19px;
+  font-family: var(--serif);
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--sheet);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+}
+.pill.mono { font-family: var(--mono); }
+.work-subtitle {
+  margin: 4px 0 0;
+  font-weight: 500;
+  color: var(--ink);
+  font-size: 15px;
+}
+.work-summary {
+  margin: 4px 0 0;
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+.work-meta {
+  margin: 8px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.work-meta a { text-decoration: none; }
+.work-meta a:hover { text-decoration: underline; }
+.work-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.work-thumb {
+  width: 72px;
+  height: 46px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  background: var(--sheet);
+}
+
 dialog {
   border: 0;
   border-radius: 16px;
   padding: 24px;
-  width: min(520px, calc(100% - 32px));
+  width: min(560px, calc(100% - 32px));
   background: var(--paper);
   color: var(--ink);
   box-shadow: 0 24px 80px rgba(28, 42, 58, 0.18);
 }
 dialog::backdrop { background: rgba(28, 42, 58, 0.28); }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+dialog h2 { margin: 0 0 6px; font-family: var(--serif); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .empty { color: var(--ink-soft); }
-@media (max-width: 640px) {
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 12px;
+}
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  margin-top: 14px;
+  cursor: pointer;
+}
+@media (max-width: 680px) {
   h1 { font-size: 32px; }
   .notice { grid-template-columns: 1fr; }
+  .work-card { grid-template-columns: 48px 1fr; }
+  .work-icon, .work-monogram { width: 48px; height: 48px; }
+  .work-card .notice-actions { grid-column: 1 / -1; }
+  .grid-2 { grid-template-columns: 1fr; }
   .nav-title { display: none; }
 }
 </style>
@@ -186,8 +341,8 @@ dialog::backdrop { background: rgba(28, 42, 58, 0.28); }
       <img src="/assets/xingyao-lockup.png" width="400" height="164" alt="星瑶">
       <span class="brand-code">Code</span>
     </a>
-      <span class="nav-title">站点后台</span>
-      <span class="who" id="who" hidden></span>
+    <span class="nav-title">站点后台</span>
+    <span class="who" id="who" hidden></span>
     <div class="nav-actions">
       <a class="btn btn-quiet" href="/" target="_blank" rel="noopener">查看首页</a>
       <a class="btn btn-quiet" href="/tokens.html" target="_blank" rel="noopener">查看公告</a>
@@ -213,10 +368,26 @@ dialog::backdrop { background: rgba(28, 42, 58, 0.28); }
 <main id="desk" hidden>
   <div class="wrap">
     <h1>站点内容</h1>
-    <p class="lede">上架的公告会出现在「Token 领取公告」。下载地址和版本号会出现在首页。</p>
+    <p class="lede">分板块管理「星瑶下载」、「Token 领取公告」与首页「其他作品」展示。</p>
 
-    <section class="panel" aria-labelledby="download-title">
-      <h2 id="download-title">下载</h2>
+    <div class="tabs" role="tablist" aria-label="后台板块">
+      <button class="tab-btn" type="button" role="tab" id="tab-download" data-tab="download" aria-controls="panel-download" aria-selected="true">
+        <span>星瑶下载</span>
+      </button>
+      <button class="tab-btn" type="button" role="tab" id="tab-notices" data-tab="notices" aria-controls="panel-notices" aria-selected="false">
+        <span>Token 领取公告</span>
+        <span class="tab-count" id="tab-notices-count">0</span>
+      </button>
+      <button class="tab-btn" type="button" role="tab" id="tab-works" data-tab="works" aria-controls="panel-works" aria-selected="false">
+        <span>其他软件</span>
+        <span class="tab-count" id="tab-works-count">0</span>
+      </button>
+    </div>
+
+    <p class="status" id="status" role="status"></p>
+
+    <section class="panel" id="panel-download" role="tabpanel" aria-labelledby="tab-download">
+      <h2>星瑶下载</h2>
       <p class="hint">跟随 Gitee 时，版本号和下载地址按最新正式版自动填写。手动指定时，就固定用你填的内容。</p>
       <div class="modes" role="group" aria-label="下载方式">
         <button class="mode" type="button" id="mode-gitee" aria-pressed="false">
@@ -237,16 +408,27 @@ dialog::backdrop { background: rgba(28, 42, 58, 0.28); }
       <div class="row-actions" id="save-download-row">
         <button class="btn btn-fill" type="button" id="save-download">保存下载设置</button>
       </div>
+      <div class="row-actions" id="gitee-refresh-row" style="margin-top: 16px;" hidden>
+        <button class="btn btn-line" type="button" id="refresh-gitee">重新检测 Gitee</button>
+      </div>
     </section>
 
-    <section class="panel" aria-labelledby="notice-title">
+    <section class="panel" id="panel-notices" role="tabpanel" aria-labelledby="tab-notices" hidden>
       <div class="row-actions">
-        <h2 id="notice-title">Token 领取公告</h2>
+        <h2>Token 领取公告</h2>
         <button class="btn btn-line" type="button" id="add-notice" style="margin-left:auto">新公告</button>
       </div>
       <p class="hint" id="notice-count"></p>
-      <p class="status" id="status" role="status"></p>
       <div id="notice-list"></div>
+    </section>
+
+    <section class="panel" id="panel-works" role="tabpanel" aria-labelledby="tab-works" hidden>
+      <div class="row-actions">
+        <h2>其他软件</h2>
+        <button class="btn btn-line" type="button" id="add-work" style="margin-left:auto">新增软件</button>
+      </div>
+      <p class="hint" id="work-count"></p>
+      <div id="work-list"></div>
     </section>
   </div>
 </main>
@@ -264,11 +446,73 @@ dialog::backdrop { background: rgba(28, 42, 58, 0.28); }
     <input id="notice-guide" type="url" placeholder="https:// 选填，打开领取步骤" spellcheck="false">
     <label for="notice-date">日期</label>
     <input id="notice-date" type="date">
-    <label><input id="notice-published" type="checkbox" checked> 立即上架</label>
+    <label class="check-line"><input id="notice-published" type="checkbox" checked> 立即上架</label>
     <p class="hint" id="editor-error" role="alert"></p>
     <div class="dialog-actions">
       <button class="btn btn-quiet" type="button" id="editor-cancel">取消</button>
       <button class="btn btn-fill" type="submit" id="editor-submit" value="ok">新增</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="work-editor" aria-labelledby="work-editor-title">
+  <form id="work-editor-form">
+    <h2 id="work-editor-title">新增软件</h2>
+    <div class="grid-2">
+      <div>
+        <label for="work-name-input">软件名称</label>
+        <input id="work-name-input" type="text" required maxlength="60" placeholder="例如：星渊">
+      </div>
+      <div>
+        <label for="work-tag-input">平台 / 分类标签</label>
+        <input id="work-tag-input" type="text" maxlength="30" placeholder="例如：Windows 10/11">
+      </div>
+    </div>
+    <label for="work-subtitle-input">一句话定位</label>
+    <input id="work-subtitle-input" type="text" maxlength="80" placeholder="例如：极简暗黑 Windows 桌面整理工具 & 3D 相对论黑洞回收站">
+    <label for="work-summary-input">详细介绍</label>
+    <textarea id="work-summary-input" maxlength="400" placeholder="简要介绍核心亮点与使用体验"></textarea>
+    <label for="work-repo-input">项目链接（Gitee / GitHub / 官网）</label>
+    <input id="work-repo-input" type="url" placeholder="https://gitee.com/feng-chenhao/xingyuan" spellcheck="false">
+
+    <label>下载方式</label>
+    <div class="modes" role="group" aria-label="软件下载方式">
+      <button class="mode" type="button" id="work-mode-gitee" aria-pressed="false">
+        <strong>跟随 Gitee</strong>
+        <span>自动读取该 Gitee 仓库最新正式版安装包。</span>
+      </button>
+      <button class="mode" type="button" id="work-mode-manual" aria-pressed="true">
+        <strong>手动指定</strong>
+        <span>固定使用你填写的版本号与下载地址。</span>
+      </button>
+    </div>
+    <div class="inline-actions">
+      <button class="btn btn-line" type="button" id="work-fetch-gitee">从 Gitee 读取最新正式版</button>
+      <span class="hint" id="work-fetch-hint" style="margin:0;"></span>
+    </div>
+
+    <div class="grid-2">
+      <div>
+        <label for="work-version-input">版本号</label>
+        <input id="work-version-input" type="text" maxlength="32" placeholder="1.0.2" spellcheck="false">
+      </div>
+      <div>
+        <label for="work-icon-input">图标地址（assets/... 或 https://）</label>
+        <input id="work-icon-input" type="text" maxlength="500" placeholder="assets/xingyuan-icon.png" spellcheck="false">
+      </div>
+    </div>
+    <label for="work-download-input">下载地址</label>
+    <input id="work-download-input" type="url" placeholder="https://..." spellcheck="false">
+    <label for="work-highlights-input">核心亮点（每行一条，选填）</label>
+    <textarea id="work-highlights-input" rows="4" placeholder="每行填写一条核心特性"></textarea>
+    <label for="work-images-input">详情截图（选填，每行一张，格式：图片地址 | 说明）</label>
+    <textarea id="work-images-input" rows="4" placeholder="assets/works/xingyuan-desktop.webp | 桌面收纳模块与 3D 黑洞回收站" spellcheck="false"></textarea>
+    <div id="work-images-preview" class="work-thumbs"></div>
+    <label class="check-line"><input id="work-published" type="checkbox" checked> 立即上架到首页「其他作品」</label>
+    <p class="hint" id="work-editor-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button class="btn btn-quiet" type="button" id="work-editor-cancel">取消</button>
+      <button class="btn btn-fill" type="submit" id="work-editor-submit">保存</button>
     </div>
   </form>
 </dialog>
@@ -293,8 +537,35 @@ dialog::backdrop { background: rgba(28, 42, 58, 0.28); }
 <script>
 var state = null;
 var editingId = "";
+var editingWorkId = "";
+var editingWorkMode = "manual";
+var TAB_NAMES = ["download", "notices", "works"];
+var activeTab = initialTabFromHash();
 
 function $(id) { return document.getElementById(id); }
+
+function initialTabFromHash() {
+  var h = String(location.hash || "").replace(/^#/, "");
+  return TAB_NAMES.indexOf(h) !== -1 ? h : "download";
+}
+
+function setActiveTab(tab, updateHash) {
+  if (TAB_NAMES.indexOf(tab) === -1) tab = "download";
+  activeTab = tab;
+  TAB_NAMES.forEach(function (name) {
+    var btn = $("tab-" + name);
+    var panel = $("panel-" + name);
+    var selected = name === tab;
+    if (btn) {
+      btn.setAttribute("aria-selected", selected ? "true" : "false");
+      btn.tabIndex = selected ? 0 : -1;
+    }
+    if (panel) panel.hidden = !selected;
+  });
+  if (updateHash !== false && location.hash !== "#" + tab) {
+    history.replaceState(null, "", "#" + tab);
+  }
+}
 
 function today() {
   var d = new Date();
@@ -324,6 +595,7 @@ function setStatus(text, bad) {
 
 function showDesk(data, options) {
   state = data;
+  if (!Array.isArray(state.works)) state.works = [];
   $("gate").hidden = true;
   $("desk").hidden = false;
   $("logout").hidden = false;
@@ -333,13 +605,17 @@ function showDesk(data, options) {
   $("file-name").value = data.download.fileName;
   renderMode();
   renderNotices();
+  renderWorks();
+  setActiveTab(activeTab, false);
   var manual = data.download.mode === "manual";
   setDownloadEditable(manual);
   if (!manual && !(options && options.skipGitee)) {
     syncDownloadFromGitee();
     return;
   }
-  setStatus(manual ? "手动指定时，改完要点「保存下载设置」。" : "下载地址跟随 Gitee 最新正式版。");
+  if (!(options && options.keepStatus)) {
+    setStatus(manual ? "手动指定时，改完要点「保存下载设置」。" : "下载地址跟随 Gitee 最新正式版。");
+  }
 }
 
 function setDownloadEditable(editable) {
@@ -347,6 +623,7 @@ function setDownloadEditable(editable) {
   $("windows-url").readOnly = !editable;
   $("file-name").readOnly = !editable;
   $("save-download-row").hidden = !editable;
+  $("gitee-refresh-row").hidden = editable;
 }
 
 function giteeReleaseFrom(release) {
@@ -406,9 +683,6 @@ function newestDownloadFrom(releases) {
 
 function syncDownloadFromGitee() {
   setStatus("正在从 Gitee 读取最新正式版…");
-  // 不用 /releases/latest：Gitee 该接口的「最新」索引可能滞后于实际发布，
-  // 一旦它指向的版本没传 exe 附件，后台就会永远同步不到更新的版本。
-  // 改为拉最近若干条 release，自行按版本号取最高、且确实带安装包的那一条。
   return fetch(GITEE_RELEASES_API)
     .then(function (res) {
       if (!res.ok) throw new Error("release");
@@ -454,6 +728,7 @@ function renderNotices() {
   var list = $("notice-list");
   var notices = state.notices;
   var live = notices.filter(function (item) { return item.published; }).length;
+  $("tab-notices-count").textContent = String(live);
   $("notice-count").textContent = "已上架 " + live + " 条，共 " + notices.length + " 条。默认按日期从新到旧。上移、下移会改公告页上的位置。下架的不会出现。";
   list.textContent = "";
   if (!notices.length) {
@@ -501,6 +776,211 @@ function renderNotices() {
   });
 }
 
+function parseGiteeRepo(url) {
+  var m = String(url || "").trim().match(/^https:\/\/gitee\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\/.*)?$/i);
+  if (!m) return null;
+  return { owner: m[1], repo: m[2] };
+}
+
+function pickWorkAsset(assets) {
+  var list = assets || [], i, asset, name, fallback = null;
+  for (i = 0; i < list.length; i++) {
+    asset = list[i];
+    name = asset && asset.name ? asset.name : "";
+    if (!name) continue;
+    if (/\.(exe|msi|dmg|AppImage|deb|rpm)$/i.test(name)) return asset;
+    if (!fallback && !/^v?\d.*\.(zip|tar\.gz)$/i.test(name)) fallback = asset;
+  }
+  return fallback;
+}
+
+function fetchLatestGiteeWorkRelease(owner, repo) {
+  var apiUrl = "https://gitee.com/api/v5/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo) + "/releases?per_page=20";
+  return fetch(apiUrl)
+    .then(function (res) {
+      if (!res.ok) throw new Error("Gitee 接口请求失败");
+      return res.json();
+    })
+    .then(function (releases) {
+      var list = Array.isArray(releases) ? releases : [];
+      var best = null;
+      list.forEach(function (rel) {
+        if (!rel || rel.prerelease) return;
+        var asset = pickWorkAsset(rel.assets);
+        var version = String(rel.tag_name || "").replace(/^v/i, "");
+        if (!version || !asset) return;
+        var url = asset.browser_download_url || "";
+        if (!/^https:\/\/\S+$/.test(url) && rel.tag_name) {
+          url = "https://gitee.com/" + owner + "/" + repo + "/releases/download/"
+            + encodeURIComponent(rel.tag_name) + "/" + encodeURIComponent(asset.name);
+        }
+        if (!/^https:\/\/\S+$/.test(url)) return;
+        if (!best || versionNewerThan(version, best.version)) {
+          best = { version: version, downloadUrl: url, fileName: asset.name };
+        }
+      });
+      if (!best) throw new Error("未找到正式版安装包附件");
+      return best;
+    });
+}
+
+function resolveWorkIconSrc(icon) {
+  var raw = String(icon || "").trim();
+  if (!raw) return "";
+  if (/^https:\/\/\S+$/i.test(raw)) return raw;
+  if (/^assets\/[A-Za-z0-9._\/-]+\.(?:png|webp|jpg|jpeg|svg)$/i.test(raw) && raw.indexOf("..") === -1) {
+    return "/" + raw;
+  }
+  return "";
+}
+
+function safeHttpsHref(url) {
+  var raw = String(url || "").trim();
+  return /^https:\/\/\S+$/i.test(raw) ? raw : "";
+}
+
+function renderWorks() {
+  var list = $("work-list");
+  var works = state.works || [];
+  var live = works.filter(function (item) { return item.published; }).length;
+  $("tab-works-count").textContent = String(live);
+  $("work-count").textContent = "已上架 " + live + " 个，共 " + works.length + " 个。上架的作品会显示在首页「其他作品」板块；全部下架时首页会自动隐藏该板块。";
+  list.textContent = "";
+  if (!works.length) {
+    var empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "还没有配置其他软件。点右上角「新增软件」添加你的作品。";
+    list.appendChild(empty);
+    return;
+  }
+  works.forEach(function (item, index) {
+    var card = document.createElement("article");
+    card.className = "work-card";
+
+    var iconSrc = resolveWorkIconSrc(item.icon);
+    if (iconSrc) {
+      var img = document.createElement("img");
+      img.className = "work-icon";
+      img.src = iconSrc;
+      img.alt = item.name;
+      card.appendChild(img);
+    } else {
+      var mono = document.createElement("div");
+      mono.className = "work-monogram";
+      mono.setAttribute("aria-hidden", "true");
+      mono.textContent = (item.name || "?").slice(0, 1);
+      card.appendChild(mono);
+    }
+
+    var body = document.createElement("div");
+    var head = document.createElement("div");
+    head.className = "work-head";
+    var title = document.createElement("h3");
+    title.textContent = item.name;
+    head.appendChild(title);
+    if (item.version) {
+      var ver = document.createElement("span");
+      ver.className = "pill mono";
+      ver.textContent = "v" + item.version;
+      head.appendChild(ver);
+    }
+    if (item.tag) {
+      var tag = document.createElement("span");
+      tag.className = "pill";
+      tag.textContent = item.tag;
+      head.appendChild(tag);
+    }
+    var badge = document.createElement("span");
+    badge.className = item.published ? "badge" : "badge off";
+    badge.textContent = item.published ? "已上架" : "已下架";
+    head.appendChild(badge);
+    body.appendChild(head);
+
+    if (item.subtitle) {
+      var sub = document.createElement("p");
+      sub.className = "work-subtitle";
+      sub.textContent = item.subtitle;
+      body.appendChild(sub);
+    }
+    if (item.summary) {
+      var summary = document.createElement("p");
+      summary.className = "work-summary";
+      summary.textContent = item.summary;
+      body.appendChild(summary);
+    }
+
+    var meta = document.createElement("div");
+    meta.className = "work-meta";
+    var modeSpan = document.createElement("span");
+    modeSpan.textContent = item.downloadMode === "gitee" ? "下载：跟随 Gitee" : "下载：手动指定";
+    meta.appendChild(modeSpan);
+    if (Array.isArray(item.images) && item.images.length) {
+      var imgSpan = document.createElement("span");
+      imgSpan.textContent = item.images.length + " 张截图";
+      meta.appendChild(imgSpan);
+    }
+    var safeRepo = safeHttpsHref(item.repoUrl);
+    if (safeRepo) {
+      var repoLink = document.createElement("a");
+      repoLink.href = safeRepo;
+      repoLink.target = "_blank";
+      repoLink.rel = "noopener noreferrer";
+      repoLink.textContent = "项目仓库";
+      meta.appendChild(repoLink);
+    }
+    var safeDown = safeHttpsHref(item.downloadUrl);
+    if (safeDown) {
+      var downLink = document.createElement("a");
+      downLink.href = safeDown;
+      downLink.target = "_blank";
+      downLink.rel = "noopener noreferrer";
+      downLink.textContent = "安装包链接";
+      meta.appendChild(downLink);
+    }
+    body.appendChild(meta);
+
+    var actions = document.createElement("div");
+    actions.className = "notice-actions";
+    actions.appendChild(actionButton(item.published ? "下架" : "上架", function () {
+      item.published = !item.published;
+      saveContent("已" + (item.published ? "上架" : "下架") + "「" + item.name + "」。");
+    }));
+    var giteeInfo = parseGiteeRepo(item.repoUrl);
+    if (giteeInfo) {
+      actions.appendChild(actionButton("同步 Gitee", function () {
+        syncSingleWorkFromGitee(item, giteeInfo);
+      }));
+    }
+    actions.appendChild(actionButton("编辑", function () { openWorkEditor(item); }));
+    actions.appendChild(actionButton("上移", function () { moveWork(index, -1); }, index === 0));
+    actions.appendChild(actionButton("下移", function () { moveWork(index, 1); }, index === works.length - 1));
+    actions.appendChild(actionButton("删除", function () { removeWork(item); }, false, true));
+
+    card.appendChild(body);
+    card.appendChild(actions);
+    list.appendChild(card);
+  });
+}
+
+function syncSingleWorkFromGitee(item, giteeInfo) {
+  setStatus("正在从 Gitee 同步「" + item.name + "」最新版本…");
+  fetchLatestGiteeWorkRelease(giteeInfo.owner, giteeInfo.repo)
+    .then(function (rel) {
+      var changed = item.version !== rel.version || item.downloadUrl !== rel.downloadUrl || item.downloadMode !== "gitee";
+      item.downloadMode = "gitee";
+      item.version = rel.version;
+      item.downloadUrl = rel.downloadUrl;
+      if (!changed) {
+        setStatus("「" + item.name + "」已是 Gitee 最新正式版（v" + rel.version + "）。");
+        return;
+      }
+      return saveContent("已将「" + item.name + "」更新到 v" + rel.version + "。");
+    })
+    .catch(function (err) {
+      setStatus("同步「" + item.name + "」失败：" + err.message, true);
+    });
+}
+
 function actionButton(label, onClick, disabled, danger) {
   var button = document.createElement("button");
   button.type = "button";
@@ -538,6 +1018,22 @@ function removeNotice(item) {
   saveContent("已删除。");
 }
 
+function moveWork(index, step) {
+  var next = index + step;
+  if (next < 0 || next >= state.works.length) return;
+  var item = state.works[index];
+  state.works[index] = state.works[next];
+  state.works[next] = item;
+  renderWorks();
+  saveContent("「其他作品」排序已更新。");
+}
+
+function removeWork(item) {
+  if (!window.confirm("删除「" + item.name + "」？")) return;
+  state.works = state.works.filter(function (w) { return w.id !== item.id; });
+  saveContent("已删除「" + item.name + "」。");
+}
+
 function openEditor(item) {
   editingId = item ? item.id : "";
   $("editor-title").textContent = item ? "编辑公告" : "新公告";
@@ -550,6 +1046,74 @@ function openEditor(item) {
   $("notice-published").checked = item ? item.published : true;
   $("editor-error").textContent = "";
   $("editor").showModal();
+}
+
+function setWorkEditorMode(mode) {
+  editingWorkMode = mode === "gitee" ? "gitee" : "manual";
+  $("work-mode-gitee").setAttribute("aria-pressed", editingWorkMode === "gitee" ? "true" : "false");
+  $("work-mode-manual").setAttribute("aria-pressed", editingWorkMode === "manual" ? "true" : "false");
+}
+
+function parseWorkImagesText(raw) {
+  var lines = String(raw || "").replace(/\r\n/g, "\n").split("\n");
+  var images = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim();
+    if (!line) continue;
+    var sep = line.indexOf("|");
+    var src = (sep === -1 ? line : line.slice(0, sep)).trim();
+    var caption = (sep === -1 ? "" : line.slice(sep + 1)).trim();
+    if (!resolveWorkIconSrc(src)) {
+      return { error: "第 " + (i + 1) + " 行截图地址必须是 https:// 链接或 assets/ 下的图片路径" };
+    }
+    images.push({ src: src, caption: caption });
+  }
+  return { images: images };
+}
+
+function updateWorkImagesPreview() {
+  var box = $("work-images-preview");
+  box.textContent = "";
+  var lines = String($("work-images-input").value || "").replace(/\r\n/g, "\n").split("\n");
+  lines.forEach(function (rawLine) {
+    var line = rawLine.trim();
+    if (!line) return;
+    var sep = line.indexOf("|");
+    var src = (sep === -1 ? line : line.slice(0, sep)).trim();
+    var caption = (sep === -1 ? "" : line.slice(sep + 1)).trim();
+    var resolved = resolveWorkIconSrc(src);
+    if (!resolved) return;
+    var thumb = document.createElement("img");
+    thumb.className = "work-thumb";
+    thumb.src = resolved;
+    thumb.alt = caption || "截图预览";
+    thumb.title = caption || src;
+    box.appendChild(thumb);
+  });
+}
+
+function openWorkEditor(item) {
+  editingWorkId = item ? item.id : "";
+  $("work-editor-title").textContent = item ? "编辑软件" : "新增软件";
+  $("work-editor-submit").textContent = item ? "保存" : "新增";
+  $("work-name-input").value = item ? item.name : "";
+  $("work-tag-input").value = item ? (item.tag || "") : "";
+  $("work-subtitle-input").value = item ? (item.subtitle || "") : "";
+  $("work-summary-input").value = item ? (item.summary || "") : "";
+  $("work-repo-input").value = item ? (item.repoUrl || "") : "";
+  $("work-version-input").value = item ? (item.version || "") : "";
+  $("work-icon-input").value = item ? (item.icon || "") : "";
+  $("work-download-input").value = item ? (item.downloadUrl || "") : "";
+  $("work-highlights-input").value = item && Array.isArray(item.highlights) ? item.highlights.join("\n") : "";
+  $("work-images-input").value = item && Array.isArray(item.images)
+    ? item.images.map(function (img) { return img.caption ? (img.src + " | " + img.caption) : img.src; }).join("\n")
+    : "";
+  updateWorkImagesPreview();
+  $("work-published").checked = item ? item.published : true;
+  setWorkEditorMode(item && item.downloadMode === "gitee" ? "gitee" : "manual");
+  $("work-fetch-hint").textContent = "";
+  $("work-editor-error").textContent = "";
+  $("work-editor").showModal();
 }
 
 function payloadFromState() {
@@ -571,6 +1135,23 @@ function payloadFromState() {
         date: item.date,
         published: item.published
       };
+    }),
+    works: (state.works || []).map(function (item) {
+      return {
+        id: item.id,
+        name: item.name,
+        subtitle: item.subtitle || "",
+        summary: item.summary || "",
+        tag: item.tag || "",
+        version: item.version || "",
+        downloadMode: item.downloadMode === "gitee" ? "gitee" : "manual",
+        downloadUrl: item.downloadUrl || "",
+        repoUrl: item.repoUrl || "",
+        icon: item.icon || "",
+        highlights: Array.isArray(item.highlights) ? item.highlights : [],
+        images: Array.isArray(item.images) ? item.images : [],
+        published: !!item.published
+      };
     })
   };
 }
@@ -579,7 +1160,7 @@ function saveContent(okText) {
   setStatus("正在保存…");
   return api("/api/content", { method: "PUT", body: JSON.stringify(payloadFromState()) })
     .then(function (data) {
-      showDesk(data, { skipGitee: true });
+      showDesk(data, { skipGitee: true, keepStatus: true });
       setStatus(okText || "已保存。刷新首页和公告页就能看到。");
     })
     .catch(function (err) {
@@ -591,6 +1172,31 @@ function showAccount(name) {
   $("who").textContent = name || "";
   $("who").hidden = !name;
 }
+
+document.querySelectorAll(".tab-btn").forEach(function (btn) {
+  btn.addEventListener("click", function () {
+    setActiveTab(btn.getAttribute("data-tab"));
+  });
+  btn.addEventListener("keydown", function (event) {
+    var idx = TAB_NAMES.indexOf(btn.getAttribute("data-tab"));
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      var next = TAB_NAMES[(idx + 1) % TAB_NAMES.length];
+      setActiveTab(next);
+      $("tab-" + next).focus();
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      var prev = TAB_NAMES[(idx - 1 + TAB_NAMES.length) % TAB_NAMES.length];
+      setActiveTab(prev);
+      $("tab-" + prev).focus();
+    }
+  });
+});
+
+window.addEventListener("hashchange", function () {
+  if (!state) return;
+  setActiveTab(initialTabFromHash(), false);
+});
 
 $("login-form").addEventListener("submit", function (event) {
   event.preventDefault();
@@ -664,6 +1270,13 @@ $("mode-manual").addEventListener("click", function () {
   renderMode();
   setDownloadEditable(true);
 });
+$("refresh-gitee").addEventListener("click", function () {
+  syncDownloadFromGitee();
+});
+$("save-download").addEventListener("click", function () {
+  saveContent("下载设置已保存。刷新首页就能看到。");
+});
+
 $("add-notice").addEventListener("click", function () { openEditor(null); });
 $("editor-cancel").addEventListener("click", function () { $("editor").close(); });
 $("editor-form").addEventListener("submit", function (event) {
@@ -710,8 +1323,97 @@ $("editor-form").addEventListener("submit", function (event) {
   saveContent(editingId ? "公告已更新。刷新公告页就能看到。" : "公告已新增。刷新公告页就能看到。");
 });
 
-$("save-download").addEventListener("click", function () {
-  saveContent("下载设置已保存。刷新首页就能看到。");
+$("add-work").addEventListener("click", function () { openWorkEditor(null); });
+$("work-editor-cancel").addEventListener("click", function () { $("work-editor").close(); });
+$("work-mode-gitee").addEventListener("click", function () { setWorkEditorMode("gitee"); });
+$("work-mode-manual").addEventListener("click", function () { setWorkEditorMode("manual"); });
+$("work-images-input").addEventListener("input", updateWorkImagesPreview);
+
+$("work-fetch-gitee").addEventListener("click", function () {
+  var repoUrl = $("work-repo-input").value.trim();
+  var info = parseGiteeRepo(repoUrl);
+  if (!info) {
+    $("work-fetch-hint").textContent = "请先填写有效的 Gitee 仓库地址（例如 https://gitee.com/owner/repo）";
+    return;
+  }
+  $("work-fetch-hint").textContent = "正在读取 Gitee 发布记录…";
+  fetchLatestGiteeWorkRelease(info.owner, info.repo)
+    .then(function (rel) {
+      setWorkEditorMode("gitee");
+      $("work-version-input").value = rel.version;
+      $("work-download-input").value = rel.downloadUrl;
+      $("work-fetch-hint").textContent = "已读取 v" + rel.version + "（" + rel.fileName + "）";
+    })
+    .catch(function (err) {
+      $("work-fetch-hint").textContent = "读取失败：" + err.message;
+    });
+});
+
+$("work-editor-form").addEventListener("submit", function (event) {
+  event.preventDefault();
+  var name = $("work-name-input").value.trim();
+  var tag = $("work-tag-input").value.trim();
+  var subtitle = $("work-subtitle-input").value.trim();
+  var summary = $("work-summary-input").value.trim();
+  var repoUrl = $("work-repo-input").value.trim();
+  var version = $("work-version-input").value.trim();
+  var downloadUrl = $("work-download-input").value.trim();
+  var icon = $("work-icon-input").value.trim();
+  var published = $("work-published").checked;
+
+  if (!name) {
+    $("work-editor-error").textContent = "软件名称不能为空";
+    return;
+  }
+  if (repoUrl && !/^https:\/\/\S+$/i.test(repoUrl)) {
+    $("work-editor-error").textContent = "项目链接必须是 https:// 开头";
+    return;
+  }
+  if (downloadUrl && !/^https:\/\/\S+$/i.test(downloadUrl)) {
+    $("work-editor-error").textContent = "下载地址必须是 https:// 开头";
+    return;
+  }
+  if (icon && !resolveWorkIconSrc(icon)) {
+    $("work-editor-error").textContent = "图标地址必须是 https:// 链接或 assets/ 下的图片路径";
+    return;
+  }
+  var parsedImages = parseWorkImagesText($("work-images-input").value);
+  if (parsedImages.error) {
+    $("work-editor-error").textContent = parsedImages.error;
+    return;
+  }
+  var highlights = $("work-highlights-input").value
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map(function (line) { return line.trim(); })
+    .filter(function (line) { return Boolean(line); });
+
+  var item = {
+    id: editingWorkId || ("w-" + Math.random().toString(16).slice(2, 14)),
+    name: name,
+    subtitle: subtitle,
+    summary: summary,
+    tag: tag,
+    version: version,
+    downloadMode: editingWorkMode,
+    downloadUrl: downloadUrl,
+    repoUrl: repoUrl,
+    icon: icon,
+    highlights: highlights,
+    images: parsedImages.images,
+    published: published
+  };
+
+  if (editingWorkId) {
+    state.works = state.works.map(function (w) {
+      return w.id === editingWorkId ? item : w;
+    });
+  } else {
+    state.works.push(item);
+  }
+  $("work-editor").close();
+  renderWorks();
+  saveContent(editingWorkId ? "「" + name + "」已更新。刷新首页就能看到。" : "已新增「" + name + "」。刷新首页就能看到。");
 });
 
 api("/api/session").then(function (body) {
