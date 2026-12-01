@@ -42,6 +42,10 @@ const emit = defineEmits<{
 
 const CHIP_CLASS = 'ce-chip';
 
+// 默认基准高度（与 .ce-input 的 min-height 同值）：高度固定后内容超出走框内滚动，
+// 不再随输入行数撑高；拖拽把手或空状态大输入框会传入更大的基准值
+const DEFAULT_INPUT_HEIGHT = 46;
+
 const CHIP_ICON: Record<RefKind, string> = {
   session: ICON_PATHS['message-square'],
   file: ICON_PATHS.file,
@@ -62,9 +66,11 @@ let composing = false;
 
 const rootStyle = computed(() => {
   const style: Record<string, string> = {};
-  if (props.height != null) style.height = `${props.height}px`;
+  // 高度固定：输入内容变多也不撑高，超出部分交给内部滚动条。
+  // 显式写内联值而不依赖样式表，便于主题覆盖与行为验证
+  style.height = `${props.height ?? props.minHeight ?? DEFAULT_INPUT_HEIGHT}px`;
   if (props.minHeight != null) style.minHeight = `${props.minHeight}px`;
-  return Object.keys(style).length ? style : undefined;
+  return style;
 });
 
 function isChip(node: Node | null | undefined): node is HTMLElement {
@@ -215,6 +221,27 @@ function caretOffset(): number {
   return offsetOfPoint(el, range.startContainer, range.startOffset);
 }
 
+// 高度固定后插入点可能落在可视区外：主动把光标滚进框内，
+// 避免粘贴长文本或采纳建议后光标看不见。无焦点或量不到矩形时不做任何事
+function keepCaretVisible() {
+  const el = elRef.value;
+  if (!el || document.activeElement !== el) return;
+  const sel = document.getSelection();
+  if (!sel || !sel.rangeCount) return;
+  const range = sel.getRangeAt(0).cloneRange();
+  // jsdom 等无布局环境没有 Range 的矩形 API，量不到就放弃（不影响编辑）
+  if (typeof range.getBoundingClientRect !== 'function') return;
+  const rect = range.getBoundingClientRect();
+  const box = el.getBoundingClientRect();
+  if (!rect.height && !rect.width) return;
+  const margin = 4;
+  if (rect.bottom > box.bottom - margin) {
+    el.scrollTop += rect.bottom - box.bottom + margin;
+  } else if (rect.top < box.top + margin) {
+    el.scrollTop -= box.top - rect.top + margin;
+  }
+}
+
 function setCaretRange(start: number, end: number = start) {
   const el = elRef.value;
   if (!el) return;
@@ -231,6 +258,7 @@ function setCaretRange(start: number, end: number = start) {
   if (!sel) return;
   sel.removeAllRanges();
   sel.addRange(range);
+  keepCaretVisible();
 }
 
 function selectNode(node: Node) {
@@ -261,6 +289,7 @@ function insertText(text: string) {
   range.collapse(true);
   sel!.removeAllRanges();
   sel!.addRange(range);
+  keepCaretVisible();
 }
 
 function normalizeIfNeeded() {
@@ -523,9 +552,12 @@ defineExpose({ el: elRef, control, insertText, focus: () => elRef.value?.focus()
 <style>
 .ce-input {
   min-height: 46px;
+  /* 与 min-height 同值：高度固定，内容超出在框内滚动，不随输入增高 */
+  height: 46px;
   max-height: 100%;
   overflow-y: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
   outline: none;
   white-space: pre-wrap;
   overflow-wrap: break-word;
@@ -537,8 +569,18 @@ defineExpose({ el: elRef, control, insertText, focus: () => elRef.value?.focus()
   line-height: inherit;
 }
 .ce-input::-webkit-scrollbar {
-  width: 0;
-  height: 0;
+  width: 8px;
+  height: 8px;
+}
+.ce-input::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ce-input::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 20%, transparent);
+}
+.ce-input::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text) 34%, transparent);
 }
 .ce-input.is-empty::before {
   content: attr(data-placeholder);

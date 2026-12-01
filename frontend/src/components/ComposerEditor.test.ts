@@ -271,3 +271,34 @@ describe('ComposerEditor @ 引用胶囊', () => {
     wrapper.unmount();
   });
 });
+
+describe('ComposerEditor 固定高度', () => {
+  function mountWithProps(props: Record<string, unknown>) {
+    return mount(ComposerEditor, {
+      props: { modelValue: '', ...props },
+      attachTo: document.body,
+    });
+  }
+
+  it('默认高度由样式表固定，多行内容不会把输入框撑高', () => {
+    const wrapper = mountEditor('第一行\n第二行\n第三行\n第四行');
+    const root = wrapper.get('.ce-input').element as HTMLElement;
+    expect(root.style.height).toBe('46px');
+    wrapper.unmount();
+  });
+
+  it('空状态传入 minHeight 时按该值固定（不再靠内容增长）', () => {
+    const wrapper = mountWithProps({ minHeight: 75 });
+    const root = wrapper.get('.ce-input').element as HTMLElement;
+    expect(root.style.height).toBe('75px');
+    expect(root.style.minHeight).toBe('75px');
+    wrapper.unmount();
+  });
+
+  it('拖拽后的高度优先于 minHeight，仍是固定值', () => {
+    const wrapper = mountWithProps({ minHeight: 75, height: 160 });
+    const root = wrapper.get('.ce-input').element as HTMLElement;
+    expect(root.style.height).toBe('160px');
+    wrapper.unmount();
+  });
+});
