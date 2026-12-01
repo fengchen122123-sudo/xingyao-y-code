@@ -39,8 +39,11 @@ it('渲染计划全景：标题、完成比、状态计数、完整文本与接�
   expect(wrapper.find('[data-test="plan-item-done"] .p-text').text()).toBe(longText);
   const inProgressCard = wrapper.find('[data-test="plan-item-in_progress"]');
   expect(inProgressCard.find('.p-text').text()).toBe('改核心代码');
-  expect(inProgressCard.find('[data-test="plan-item-handoff"]').text()).toContain('正在改 session.rs');
-  expect(inProgressCard.text()).toContain('主 Agent 接管');
+  // 接管提示不再独占一行：完整说明挂在标签 title 上，卡片保持单行高度
+  const handoffTag = inProgressCard.find('[data-test="plan-item-handoff"]');
+  expect(handoffTag.text()).toContain('主 Agent 接管');
+  expect(handoffTag.attributes('title')).toBe('正在改 session.rs');
+  expect(inProgressCard.find('.p-callout').exists()).toBe(false);
   expect(wrapper.find('[data-test="plan-item-todo"]').text()).toContain('回归验证');
   wrapper.unmount();
 });
@@ -217,6 +220,48 @@ it('单行省略时悬停条目弹出完整内容气泡，移出后收起', asyn
     expect(tip?.textContent).toContain('#3');
     expect(tip?.textContent).toContain('进行中');
     expect(tip?.textContent).toContain(fullText);
+
+    await card.trigger('mouseleave');
+    vi.advanceTimersByTime(150);
+    await wrapper.vm.$nextTick();
+    expect(document.body.querySelector('[data-test="plan-item-tooltip"]')).toBeNull();
+    wrapper.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('接管提示收进单行：卡片不额外增行，悬浮气泡补全完整说明', async () => {
+  vi.useFakeTimers();
+  try {
+    const store = useAppStore();
+    const note = '子 Agent 已超时，主 Agent 正在接管并核查现场';
+    store.planData = {
+      title: '接管中计划',
+      progress: 40,
+      items: [
+        {
+          id: 'P1',
+          text: '后端集成 agent2api 面板',
+          status: 'in_progress',
+          execution_mode: 'main_takeover',
+          handoff_task_id: 'subagent-x',
+          handoff_note: note,
+        },
+      ],
+    };
+    const wrapper = mount(TaskProgressDialog, { attachTo: document.body });
+    const card = wrapper.find('[data-test="plan-item-in_progress"]');
+
+    // 不再有独占一行的提示块，条目内容仍只有一行
+    expect(card.find('.p-callout').exists()).toBe(false);
+    expect(card.findAll('.p-text-line')).toHaveLength(1);
+    expect(card.find('[data-test="plan-item-handoff"]').attributes('title')).toBe(note);
+
+    await card.trigger('mouseenter');
+    const tip = document.body.querySelector('[data-test="plan-item-tooltip"]');
+    expect(tip).not.toBeNull();
+    expect(tip?.querySelector('[data-test="plan-item-handoff-tip"]')?.textContent).toContain(note);
 
     await card.trigger('mouseleave');
     vi.advanceTimersByTime(150);
