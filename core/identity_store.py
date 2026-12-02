@@ -32,7 +32,12 @@ MAX_LESSON_FIELD_CHARS = 4000
 
 DEFAULT_USER_KEY = "default"
 SELF_STAGES = ("awakening", "growing", "settled")
-DEFAULT_SETTINGS = {"enabled": True, "learning_enabled": True, "user_key": ""}
+DEFAULT_SETTINGS = {
+    "enabled": True,
+    "learning_enabled": True,
+    "rules_enabled": False,
+    "user_key": "",
+}
 
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _USER_KEY_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]")
@@ -367,7 +372,11 @@ def _settings_path() -> Path | None:
 
 
 def get_growth_settings() -> dict:
-    """读 self/settings.json；坏文件或字段缺失一律回落默认值。"""
+    """读 self/settings.json；坏文件或字段缺失一律回落默认值。
+
+    rules_enabled 控制 Harness 规则库的采集写盘：默认关闭，关闭时的行为与
+    引入该字段之前完全一致；它和其他 bool 字段一样走下方统一的 bool(value) 分支。
+    """
     result = dict(DEFAULT_SETTINGS)
     data = _read_json(_settings_path())
     if not isinstance(data, dict):

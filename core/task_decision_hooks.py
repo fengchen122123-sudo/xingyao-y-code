@@ -301,6 +301,18 @@ def decide_memory_filter(extracted: dict, *, session_id: str | None = None) -> s
         return None
 
 
+def _keep_extra_fields(cropped: dict, source: dict) -> dict:
+    """把 source 中未被白名单列出的字段原样透传给 cropped。
+
+    memory_filter 只裁决 user_facts / lessons / self_notes 三类；新增类别（如
+    rules）不参与这次价值筛选，因此裁剪后仍需透传，否则会被静默丢弃。
+    """
+    for key, value in source.items():
+        if key not in cropped:
+            cropped[key] = value
+    return cropped
+
+
 def filter_extracted_learning(extracted: dict, *, session_id: str | None = None) -> dict:
     """按 JEV memory_filter 结果裁剪待落盘的抽取字典；None/异常保持原样。"""
     if not isinstance(extracted, dict):
@@ -311,11 +323,16 @@ def filter_extracted_learning(extracted: dict, *, session_id: str | None = None)
         else decide_memory_filter(extracted)
     )
     if decision == "skip_all":
-        return {"user_facts": [], "lessons": [], "self_notes": []}
+        return _keep_extra_fields(
+            {"user_facts": [], "lessons": [], "self_notes": []}, extracted
+        )
     if decision == "keep_facts_only":
-        return {
-            "user_facts": list(extracted.get("user_facts") or []),
-            "lessons": [],
-            "self_notes": [],
-        }
+        return _keep_extra_fields(
+            {
+                "user_facts": list(extracted.get("user_facts") or []),
+                "lessons": [],
+                "self_notes": [],
+            },
+            extracted,
+        )
     return extracted
