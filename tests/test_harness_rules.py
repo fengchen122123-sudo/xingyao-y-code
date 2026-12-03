@@ -74,6 +74,16 @@ def test_normalize_result_keeps_rules_only_with_flag(rules_enabled):
     assert len(learning._normalize_result({"rules": [_rule()]}, with_rules=True)["rules"]) == 1
 
 
+def test_rules_enabled_defaults_to_on():
+    """出厂默认开启采集（关闭仍可由用户显式设置）。
+
+    这条守护默认值：默认从关改为开后，若有人无意改回 False 会立刻红。
+    """
+    from core import identity_store
+
+    assert identity_store.DEFAULT_SETTINGS["rules_enabled"] is True
+
+
 def test_apply_learning_counts_without_rules_key_when_disabled(
     rules_disabled, ycode_dir
 ):
