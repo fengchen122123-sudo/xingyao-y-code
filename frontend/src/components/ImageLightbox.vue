@@ -9,6 +9,16 @@
       <AppIcon name="x" :size="16" :stroke-width="2" />
     </button>
     <button
+      v-if="canCopy"
+      class="lb-copy"
+      :class="{ done: copyState === 'done', failed: copyState === 'error' }"
+      :title="copyState === 'done' ? '已复制' : copyState === 'error' ? '复制失败' : '复制原图'"
+      :disabled="copyState === 'copying'"
+      @click.stop="copyImage"
+    >
+      <AppIcon :name="copyState === 'done' ? 'check' : 'copy'" :size="15" :stroke-width="2" />
+    </button>
+    <button
       v-if="store.lightbox.images.length > 1"
       class="lb-nav prev"
       title="上一张 (←)"
@@ -122,6 +132,32 @@ const imgStyle = computed(() => ({
 
 watch(() => [store.lightbox.show, store.lightbox.index], resetView);
 
+// 复制原图：把当前图片地址交给后端读原文件写入剪贴板（支持媒体 URL / dataURL）
+const copyState = ref<'idle' | 'copying' | 'done' | 'error'>('idle');
+// SVG 是内联文本，没有可复制的位图源，直接不提供复制入口
+const canCopy = computed(() => !isCurrentSvg.value && !!currentImage.value);
+
+async function copyImage() {
+  if (copyState.value === 'copying') return;
+  const reset = () => {
+    window.setTimeout(() => { copyState.value = 'idle'; }, 1500);
+  };
+  const api = (window as any).pywebview?.api;
+  if (!api?.copy_image_to_clipboard) {
+    copyState.value = 'error';
+    reset();
+    return;
+  }
+  copyState.value = 'copying';
+  try {
+    const res = await api.copy_image_to_clipboard(currentImage.value);
+    copyState.value = res?.ok ? 'done' : 'error';
+  } catch {
+    copyState.value = 'error';
+  }
+  reset();
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (!store.lightbox.show) return;
   if (e.key === 'Escape') store.closeLightbox();
@@ -185,6 +221,35 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown));
 }
 .lb-close:hover {
   background: rgba(255, 255, 255, 0.25);
+}
+.lb-copy {
+  position: absolute;
+  top: 18px;
+  right: 68px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, color 0.15s;
+}
+.lb-copy:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+.lb-copy[disabled] {
+  opacity: 0.6;
+  cursor: default;
+}
+.lb-copy.done {
+  background: rgba(80, 200, 120, 0.35);
+}
+.lb-copy.failed {
+  background: rgba(220, 80, 80, 0.35);
 }
 .lb-nav {
   position: absolute;

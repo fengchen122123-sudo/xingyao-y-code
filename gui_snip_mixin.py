@@ -5,6 +5,7 @@ import ctypes
 import io
 import logging
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -269,6 +270,67 @@ def decode_png_data_url(data_url: Any) -> bytes:
     return raw
 
 
+_DATA_URL_IMAGE_RE = re.compile(r"^data:(image/[A-Za-z0-9.+-]+)?(;base64)?,", re.IGNORECASE)
+#: 复制原图时的字节上限；超过直接拒绝，避免把超大图塞进剪贴板拖垮粘贴方
+_MAX_CLIPBOARD_IMAGE_BYTES = 32 * 1024 * 1024
+
+
+def decode_image_data_url(data_url: Any) -> bytes:
+    """解码任意 image/* 的 dataURL（PNG/JPEG/WebP/GIF/BMP 均可）。"""
+    if not isinstance(data_url, str) or not data_url.startswith("data:"):
+        raise ValueError("无效的图片数据")
+    match = _DATA_URL_IMAGE_RE.match(data_url)
+    if match is None:
+        raise ValueError("无效的图片数据")
+    payload = data_url[match.end():]
+    if not payload:
+        raise ValueError("无效的图片数据")
+    if len(payload) > _MAX_CLIPBOARD_IMAGE_BYTES * 4 // 3 + 1024:
+        raise ValueError("图片过大，无法复制")
+    if match.group(2):
+        try:
+            return base64.b64decode(payload, validate=True)
+        except Exception:
+            raise ValueError("图片数据损坏")
+    from urllib.parse import unquote_to_bytes
+
+    return unquote_to_bytes(payload)
+
+
+def load_image_bytes_for_clipboard(source: Any) -> bytes:
+    """把 dataURL / 本地图片路径 / 本机 http(s) 地址统一读成原始字节。
+
+    只放行本机回环地址的 http(s)，避免这个入口被当成任意 URL 抓取通道。
+    """
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("无效的图片地址")
+    text = source.strip()
+    if text.startswith("data:"):
+        return decode_image_data_url(text)
+    if text.startswith(("http://", "https://")):
+        from urllib.parse import urlparse
+
+        host = (urlparse(text).hostname or "").lower()
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            raise ValueError("只支持复制本机图片")
+        import urllib.request
+
+        try:
+            with urllib.request.urlopen(text, timeout=10) as resp:
+                raw = resp.read(_MAX_CLIPBOARD_IMAGE_BYTES + 1)
+        except Exception as exc:
+            raise ValueError("读取图片失败：%s" % exc)
+        if len(raw) > _MAX_CLIPBOARD_IMAGE_BYTES:
+            raise ValueError("图片过大，无法复制")
+        return raw
+    if os.path.isfile(text):
+        if os.path.getsize(text) > _MAX_CLIPBOARD_IMAGE_BYTES:
+            raise ValueError("图片过大，无法复制")
+        with open(text, "rb") as fh:
+            return fh.read()
+    raise ValueError("无法识别的图片地址")
+
+
 def dib_bytes_from_image(img: Any) -> bytes:
     rgb = img.convert("RGB")
     width, height = rgb.size
@@ -471,6 +533,40 @@ class SnipBridgeMixin:
         except Exception as exc:
             logger.exception("snip_copy_clipboard 失败")
             return {"ok": False, "msg": str(exc)}
+
+    def copy_image_to_clipboard(self, source: str) -> Dict[str, Any]:
+        """把图片原样写入系统剪贴板（图片灯箱「复制原图」）。
+
+        source 支持 dataURL、本地图片路径与本机 http(s) 地址（媒体服务 URL）。
+        与 snip_copy_clipboard 的区别：不限于 PNG，JPEG/WebP/GIF/BMP 都可以。
+        """
+        try:
+            raw = load_image_bytes_for_clipboard(source)
+        except ValueError as exc:
+            return {"ok": False, "msg": str(exc)}
+        except Exception as exc:
+            logger.exception("copy_image_to_clipboard 读取图片失败")
+            return {"ok": False, "msg": str(exc)}
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(raw)) as img:
+                dib = dib_bytes_from_image(img)
+            hwnd = 0
+            form = self._main_form()
+            if form is not None:
+                try:
+                    ok, value = self._invoke_gui(form, lambda: int(form.Handle.ToInt32()))
+                    hwnd = int(value) if (ok and value) else 0
+                except Exception:
+                    logger.debug("读取窗口句柄失败（剪贴板以 hwnd=0 写入）", exc_info=True)
+                    hwnd = 0
+            if not _set_clipboard_dib(dib, hwnd):
+                return {"ok": False, "msg": "写入剪贴板失败"}
+            return {"ok": True}
+        except Exception as exc:
+            logger.exception("copy_image_to_clipboard 失败")
+            return {"ok": False, "msg": "该图片格式不支持复制"}
 
     def snip_save_image(self, data_url: str, suggested_name: str = "") -> Dict[str, Any]:
         """画笔截图另存为：弹系统保存对话框，写入所选路径。"""

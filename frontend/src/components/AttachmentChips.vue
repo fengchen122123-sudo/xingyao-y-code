@@ -1,9 +1,9 @@
 <template>
   <div v-if="items.length" class="attach-chips">
-    <div v-for="a in items" :key="a.path" class="attach-chip" :class="{ loading: a.loading, clickable: !!a.thumb }" :title="a.loading ? a.name + '（路径加载中…）' : a.path" @click="a.thumb && $emit('open', a.path)">
+    <div v-for="a in items" :key="a.path" class="attach-chip" :class="{ loading: a.loading, clickable: !!a.thumb, 'image-only': isImageChip(a) }" :title="a.loading ? a.name + '（路径加载中…）' : a.path" @click="a.thumb && $emit('open', a.path)">
       <img v-if="!a.loading && a.thumb" class="ac-thumb" :src="a.thumb" alt="" @error="onThumbError(a)" />
       <span v-else class="ac-icon">{{ extIcon(a.name) }}</span>
-      <span class="ac-text">
+      <span v-if="!isImageChip(a)" class="ac-text">
         <span class="ac-name">{{ a.name }}</span>
         <span class="ac-meta">{{ a.loading ? '加载中…' : (a.ext || 'file').toUpperCase() }}<template v-if="!a.loading && formatFileSize(a.size)"> {{ formatFileSize(a.size) }}</template></span>
       </span>
@@ -22,6 +22,11 @@ import { extIcon, formatFileSize } from '../utils/fileIcon';
 
 defineProps<{ items: AttachmentItem[] }>();
 defineEmits<{ (e: 'remove', path: string): void; (e: 'open', path: string): void }>();
+
+// 图片附件只展示缩略图：隐藏文件名与大小，保持卡片紧凑（hover 的 title 仍显示完整路径）
+function isImageChip(a: AttachmentItem): boolean {
+  return !a.loading && !!a.thumb;
+}
 
 // 缩略图 URL 加载失败：回退显示 emoji 图标（thumb 清空后模板走 v-else 分支）
 function onThumbError(a: AttachmentItem) {
@@ -61,6 +66,19 @@ function onThumbError(a: AttachmentItem) {
 }
 .attach-chip.clickable {
   cursor: pointer;
+}
+/* 纯图卡片：只留缩略图，去掉文字占位后的内边距，让图更紧凑 */
+.attach-chip.image-only {
+  padding: 4px;
+}
+.attach-chip.image-only .ac-remove {
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.attach-chip.image-only:hover .ac-remove {
+  opacity: 1;
 }
 .attach-chip.clickable:hover {
   border-color: var(--accent);

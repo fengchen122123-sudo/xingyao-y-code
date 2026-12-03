@@ -40,7 +40,7 @@ describe('MessageBubble', () => {
     expect(wrapper.find('.error-card').exists()).toBe(false);
   });
 
-  it('renders persistent attachment notes inside the user bubble', () => {
+  it('不渲染附件备注行（GUI 只保留文字与图片，备注仅在 CLI 显示）', () => {
     const wrapper = mount(MessageBubble, {
       props: {
         msg: {
@@ -51,8 +51,9 @@ describe('MessageBubble', () => {
       },
     });
 
-    expect(wrapper.get('.attachment-notes').text()).toContain('sample.png');
-    expect(wrapper.get('.attachment-note').text()).toContain('压缩后 320KB');
+    expect(wrapper.find('.attachment-notes').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('已附加图片');
+    expect(wrapper.text()).toContain('请分析图片');
     wrapper.unmount();
   });
 

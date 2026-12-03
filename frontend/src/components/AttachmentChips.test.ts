@@ -60,4 +60,30 @@ describe('AttachmentChips 图片缩略图 chip', () => {
     expect(wrapper.find('.attach-chip.loading').exists()).toBe(true);
     expect(wrapper.find('.ac-progress').exists()).toBe(true);
   });
+
+  it('图片附件只显示缩略图，不渲染文件名与大小', () => {
+    const wrapper = mount(AttachmentChips, { props: { items: [imgItem, txtItem] } });
+
+    const chips = wrapper.findAll('.attach-chip');
+    expect(chips.length).toBe(2);
+
+    // 图片 chip：保留缩略图，文字块整体不渲染
+    expect(chips[0].classes()).toContain('image-only');
+    expect(chips[0].find('.ac-thumb').exists()).toBe(true);
+    expect(chips[0].find('.ac-text').exists()).toBe(false);
+    expect(chips[0].text()).toBe('');
+
+    // 非图片 chip：文件名与大小照旧
+    expect(chips[1].classes()).not.toContain('image-only');
+    expect(chips[1].find('.ac-text').exists()).toBe(true);
+    expect(chips[1].text()).toContain('b.txt');
+  });
+
+  it('loading 占位仍显示文件名（此时还没有缩略图）', () => {
+    const loadingItem: AttachmentItem = { path: 'C:/tmp/c.png', name: 'c.png', ext: 'png', size: null, loading: true };
+    const wrapper = mount(AttachmentChips, { props: { items: [loadingItem] } });
+
+    expect(wrapper.find('.ac-text').exists()).toBe(true);
+    expect(wrapper.get('.attach-chip').classes()).not.toContain('image-only');
+  });
 });

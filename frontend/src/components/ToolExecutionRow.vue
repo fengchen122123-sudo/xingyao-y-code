@@ -569,6 +569,10 @@ function diffLineClass(line: string) {
   flex: none;
   font-weight: 500;
   white-space: nowrap;
+  color: var(--xy-text-3, var(--text-faint));
+  transition: color 0.12s ease;
+}
+.trace-line:hover .trace-kind {
   color: var(--xy-text-2, var(--text-dim));
 }
 .trace-kind.is-live {
@@ -578,10 +582,16 @@ function diffLineClass(line: string) {
   min-width: 0;
   font-family: inherit;
   font-size: 13px;
-  color: var(--xy-text, var(--text));
+  /* 与「思考」块同档虚化：默认最淡，悬停或展开时提亮一档，避免过程日志抢正文注意力 */
+  color: var(--xy-text-3, var(--text-faint));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: color 0.12s ease;
+}
+.trace-line:hover .trace-target,
+.trace-row.is-open .trace-target {
+  color: var(--xy-text-2, var(--text-dim));
 }
 .trace-takeover-badge {
   flex: none;

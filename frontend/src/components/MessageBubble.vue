@@ -33,16 +33,6 @@
             >×</button>
           </div>
         </div>
-        <div
-          v-if="msg.attachment_notes && msg.attachment_notes.length"
-          class="attachment-notes"
-        >
-          <div
-            v-for="(note, i) in msg.attachment_notes"
-            :key="i"
-            class="attachment-note"
-          >{{ note }}</div>
-        </div>
         <div class="user-edit-footer">
           <input
             ref="editImageInput"
@@ -110,16 +100,6 @@
               alt="用户发送的图片"
               @click="store.openLightbox(msg.images!, i)"
             >
-          </div>
-          <div
-            v-if="msg.attachment_notes && msg.attachment_notes.length"
-            class="attachment-notes"
-          >
-            <div
-              v-for="(note, i) in msg.attachment_notes"
-              :key="i"
-              class="attachment-note"
-            >{{ note }}</div>
           </div>
         </div>
         <div v-if="msg.content || canEdit" class="user-action-bar">
@@ -1042,16 +1022,15 @@ function onEditKeydown(e: KeyboardEvent) {
   word-break: break-word;
 }
 .img-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
 }
-.img-grid.single {
-  grid-template-columns: 1fr;
-}
+.img-grid.single,
 .img-grid.duo {
-  grid-template-columns: repeat(2, 1fr);
+  /* 尺寸统一由 .msg-img 控制，不再按张数分栏 */
+  display: flex;
 }
 .user-text + .img-grid {
   margin-top: 8px;
@@ -1060,38 +1039,18 @@ function onEditKeydown(e: KeyboardEvent) {
   margin-top: 0;
 }
 .msg-img {
-  width: 100%;
-  aspect-ratio: 1;
+  /* 固定缩略图尺寸：像编辑器里的附件预览那样小小的，点击进灯箱看大图 */
+  width: 96px;
+  height: 96px;
   object-fit: cover;
   border-radius: 8px;
   cursor: zoom-in;
   border: 1px solid var(--border);
-  transition: filter 0.15s;
+  transition: filter 0.15s, transform 0.15s;
 }
 .msg-img:hover {
   filter: brightness(1.1);
-}
-.img-grid.single .msg-img,
-.img-grid.duo .msg-img {
-  aspect-ratio: auto;
-  max-height: 300px;
-  object-fit: contain;
-  background: var(--bg3);
-}
-.attachment-notes {
-  margin-top: 8px;
-  padding-top: 7px;
-  border-top: 1px solid var(--border);
-  color: var(--text-faint);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-.attachment-note {
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.attachment-note + .attachment-note {
-  margin-top: 2px;
+  transform: translateY(-1px);
 }
 .user-action-bar {
   display: flex;
