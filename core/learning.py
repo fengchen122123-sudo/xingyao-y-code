@@ -464,7 +464,7 @@ _TURN_PROMPT_WITH_RULES = """你是「{agent}」的成长记录员。请阅读�
 
 
 def _rules_enabled() -> bool:
-    """读取 rules_enabled 开关；读取失败或异常一律按关闭处理（安全默认）。"""
+    """读取 rules_enabled 开关；默认开启，读取失败或异常时按关闭处理（异常态不采集）。"""
     try:
         from core import identity_store as store
 

@@ -35,7 +35,7 @@ SELF_STAGES = ("awakening", "growing", "settled")
 DEFAULT_SETTINGS = {
     "enabled": True,
     "learning_enabled": True,
-    "rules_enabled": False,
+    "rules_enabled": True,
     "user_key": "",
 }
 
@@ -374,8 +374,8 @@ def _settings_path() -> Path | None:
 def get_growth_settings() -> dict:
     """读 self/settings.json；坏文件或字段缺失一律回落默认值。
 
-    rules_enabled 控制 Harness 规则库的采集写盘：默认关闭，关闭时的行为与
-    引入该字段之前完全一致；它和其他 bool 字段一样走下方统一的 bool(value) 分支。
+    rules_enabled 控制 Harness 规则库的采集写盘：默认开启，关闭时行为与引入该
+    字段之前完全一致；它和其他 bool 字段一样走下方统一的 bool(value) 分支。
     """
     result = dict(DEFAULT_SETTINGS)
     data = _read_json(_settings_path())
