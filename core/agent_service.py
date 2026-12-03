@@ -4,6 +4,7 @@ import datetime
 import logging
 import os
 import re
+import sys
 import threading
 from typing import Callable, Optional
 
@@ -148,7 +149,17 @@ def _load_plain_system_prompt(is_gui: bool = False) -> str:
         if system_prompt:
             return system_prompt
     except FileNotFoundError:
-        # 与改造前一致：文件缺失是"静默回落兜底"，不当作读取失败告警
+        # 文件缺失回落兜底。打包环境（frozen）下这属于异常：安装包本应带
+        # prompts.bin，缺失意味着人设/技能说明/工具约定全部丢失，星瑶会退化成
+        # 一句"你是编程助手"却没有明显报错。必须大声告警，否则新用户只会觉得
+        # "星瑶变蠢了"而无从排查。源码环境读不到 md 是正常开发场景，不告警。
+        if getattr(sys, "frozen", False):
+            logging.error(
+                "提示词容器缺失：打包版未能加载 %s，已降级为兜底提示词。"
+                "这通常意味着安装包漏带了 _internal/prompts.bin（需用 build_release.py 打包），"
+                "人设与技能说明不会生效。请重新安装完整安装包。",
+                filename,
+            )
         system_prompt = ""
     except Exception as e:
         logging.warning("读取 system prompt 失败: %s", e)
@@ -212,7 +223,14 @@ def _load_secretary_system_prompt(is_gui: bool, session_name) -> str:
             )
             return _prepend_persona_block(text, persona_block)
     except FileNotFoundError:
-        # 与改造前一致：秘书提示词缺失时静默回落到普通提示词（不告警）
+        # 源码环境缺失秘书提示词可回落普通提示词；打包环境缺失需明确告警。
+        if getattr(sys, "frozen", False):
+            logging.warning(
+                "秘书提示词容器缺失：打包版未能加载 %s，已回落为普通提示词。"
+                "这通常意味着安装包漏带了 _internal/prompts.bin（需用 build_release.py 打包），"
+                "秘书人设与技能说明不会生效。请重新安装完整安装包。",
+                SECRETARY_PROMPT_FILENAME,
+            )
         pass
     except Exception as e:
         logging.warning("读取秘书 system prompt 失败: %s", e)
