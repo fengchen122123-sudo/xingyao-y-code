@@ -211,6 +211,53 @@ def test_disabled_when_zero(monkeypatch):
     svc.shutdown()
 
 
+def test_learn_turn_threshold_accelerates_idle_window(monkeypatch):
+    """连续回合达到阈值后，等待窗口从完整空闲压缩到短窗口。"""
+    monkeypatch.setattr(im, "get_idle_maintenance_seconds", lambda: 240)
+    monkeypatch.setattr(im, "get_learn_turn_threshold", lambda: 3)
+    svc = IdleMaintenanceService()
+
+    svc.on_turn_finished("s")
+    with svc._condition:
+        deadline = svc._entries["s"]["deadline"]
+    assert deadline - time.monotonic() > 200
+
+    svc.on_turn_finished("s")
+    svc.on_turn_finished("s")
+    with svc._condition:
+        deadline = svc._entries["s"]["deadline"]
+        assert svc._learn_turn_counts.get("s") == 0
+    assert deadline - time.monotonic() <= im.FORCED_LEARN_DELAY_SECONDS + 1
+    svc.shutdown()
+
+
+def test_learn_turn_threshold_zero_disables(monkeypatch):
+    """阈值为 0 时退回原有完整空闲语义，不再计数。"""
+    monkeypatch.setattr(im, "get_idle_maintenance_seconds", lambda: 240)
+    monkeypatch.setattr(im, "get_learn_turn_threshold", lambda: 0)
+    svc = IdleMaintenanceService()
+    for _ in range(20):
+        svc.on_turn_finished("s")
+    with svc._condition:
+        deadline = svc._entries["s"]["deadline"]
+        assert "s" not in svc._learn_turn_counts
+    assert deadline - time.monotonic() > 200
+    svc.shutdown()
+
+
+def test_learn_turn_threshold_counts_per_session(monkeypatch):
+    """计数按会话隔离，一个会话的回合数不会加速另一个会话。"""
+    monkeypatch.setattr(im, "get_idle_maintenance_seconds", lambda: 240)
+    monkeypatch.setattr(im, "get_learn_turn_threshold", lambda: 3)
+    svc = IdleMaintenanceService()
+    svc.on_turn_finished("a")
+    svc.on_turn_finished("b")
+    with svc._condition:
+        assert svc._learn_turn_counts.get("a") == 1
+        assert svc._learn_turn_counts.get("b") == 1
+    svc.shutdown()
+
+
 def test_busy_session_is_skipped_at_fire_time(monkeypatch, manager):
     ran = threading.Event()
 
