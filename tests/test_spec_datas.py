@@ -369,7 +369,14 @@ class TestBloatPruning:
     def test_ycode_spec_bundles_secretary_prompt_and_win32gui(self):
         root = Path(__file__).resolve().parent.parent
         spec_text = (root / 'ycode.spec').read_text(encoding='utf-8')
-        assert "('system_prompt_secretary_gui.md', '.')" in spec_text
+        # 三份系统提示词改以混淆容器分发（运行时由 core/prompt_loader 解到内存），
+        # 因此 spec 里只应有 prompts.bin，不应再有明文 md 条目。
+        assert "('packaging/prompts.bin', '.')" in spec_text
+        assert "('system_prompt_secretary_gui.md', '.')" not in spec_text
         assert "'win32gui'" in spec_text
         setup_spec_text = (root / 'ycode_setup.spec').read_text(encoding='utf-8')
-        assert "('system_prompt_secretary_gui.md', '.')" in setup_spec_text
+        # 安装向导只播种干净的 config.json，从不写提示词；三份 md 已从向导
+        # 产物移除，避免明文提示词成为逆向取用的最短路径。
+        assert "('system_prompt_secretary_gui.md', '.')" not in setup_spec_text
+        assert "('system_prompt_gui.md', '.')" not in setup_spec_text
+        assert "('system_prompt.md', '.')" not in setup_spec_text

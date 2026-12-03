@@ -1038,6 +1038,42 @@ def execute_command(
             "请先在 GUI 或 /undo recover 中选择继续撤销或取消撤销。"
         )
 
+    # 自身安装目录保护（命令层）：命令串里只要出现指向安装目录的路径即拦——
+    # 路径单命中就拒绝，不再要求同时命中解包/反编译关键词（关键词表已不参与
+    # 判定，见 core/self_protect.py 模块说明）。源码环境 install_root() 为 None，
+    # 此处恒不命中。
+    try:
+        from core.self_protect import blocked_command_reason
+
+        self_protect_reason = blocked_command_reason(command)
+    except Exception:
+        # 安全边界：命令层判定本身失败时保守拒绝（fail-closed），与工作目录层
+        # 及 tool_adapters 的路径校验同口径。判定正常返回 None 时不受影响。
+        return (
+            "🚨 命令安全检查失败，命令执行已被拒绝（安全策略保守拒绝）。"
+            "请稍后重试。"
+        )
+    if self_protect_reason:
+        return self_protect_reason
+
+    # 自身安装目录保护（工作目录层）：命令串可能不含任何绝对路径（先 cd 进安装
+    # 目录、再用相对路径访问 _internal），仅靠命令字符串匹配拦不住，因此这里
+    # 对 cwd 单独判定——工作目录落在安装目录内一律拒绝，不给"cd 过去再操作"的
+    # 余地。源码环境 install_root() 为 None，恒不命中。
+    try:
+        from core.self_protect import cwd_blocked_reason
+
+        cwd_reason = cwd_blocked_reason(get_workdir())
+    except Exception:
+        # 安全边界：工作目录判定本身失败时保守拒绝（fail-closed），与
+        # tool_adapters 路径校验失败的处理同口径；正常返回 None 时不受影响。
+        return (
+            "🚨 当前工作目录校验失败，命令执行已被拒绝（安全策略保守拒绝）。"
+            "请稍后重试，或把工作目录切到场内路径后再试。"
+        )
+    if cwd_reason:
+        return cwd_reason
+
     if is_dangerous_command(command):
         return (
             "🚨 危险命令已被安全策略拒绝。请改用范围明确、可恢复的操作。"

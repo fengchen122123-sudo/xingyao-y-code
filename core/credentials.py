@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import getpass
 import hashlib
+import os
+import platform
 import sys
 
 DPAPI_PREFIX = "dpapi:"
@@ -12,9 +15,71 @@ CRYPTPROTECT_UI_FORBIDDEN = 0x1
 
 # 应用级额外熵（pOptionalEntropy）：把密文绑定到 Y-CODE 自身，同一 Windows 用户
 # 下的其它进程仅用裸 DPAPI 无法解密本应用保存的密钥。
-# 迁移策略：写入一律带 entropy（新格式）；读取先尝试新格式，失败后回退无
-# entropy 的旧格式，保证升级前保存的密钥仍可解密（protect/unprotect 接口签名不变）。
-_DPAPI_ENTROPY = b"Y-CODE-DPAPI-Entropy-v1"
+# 迁移策略：写入一律带 derive_entropy() 派生的熵（v2 格式）；读取依次尝试
+# v2 熵 → 旧常量熵 → 无熵，保证升级前保存的密钥仍可解密（protect/unprotect
+# 接口签名不变）。
+# 旧常量熵会随代码编译进 exe，反编译即可得到，因此只保留用于解密旧密文。
+_LEGACY_ENTROPY = b"Y-CODE-DPAPI-Entropy-v1"
+
+_ENTROPY_CACHE: bytes | None = None
+
+
+def _reset_entropy_cache() -> None:
+    """清空进程内熵缓存（仅供测试使用）。"""
+    global _ENTROPY_CACHE
+    _ENTROPY_CACHE = None
+
+
+def _machine_id() -> str:
+    """读取本机 MachineGuid；失败返回空串（winreg 仅在此处导入）。"""
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            access = winreg.KEY_READ
+            access |= getattr(winreg, "KEY_WOW64_64KEY", 0)
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Cryptography",
+                0,
+                access,
+            ) as key:
+                value, _ = winreg.QueryValueEx(key, "MachineGuid")
+            machine = str(value or "").strip()
+            if machine:
+                return machine
+        except Exception:
+            pass
+    try:
+        return str(platform.node() or "")
+    except Exception:
+        return ""
+
+
+def _user_identity() -> str:
+    """当前 Windows 用户标识（域\用户名）；环境变量缺失时回退 getpass。"""
+    domain = os.environ.get("USERDOMAIN", "") or ""
+    user = os.environ.get("USERNAME", "") or ""
+    if domain or user:
+        return f"{domain}\\{user}" if domain else user
+    try:
+        return str(getpass.getuser() or "")
+    except Exception:
+        return ""
+
+
+def derive_entropy() -> bytes:
+    """按本机 + 当前用户派生 DPAPI 额外熵，避免常量熵被反编译复用。"""
+    global _ENTROPY_CACHE
+    if _ENTROPY_CACHE is None:
+        material = (
+            b"Y-CODE-DPAPI-Entropy-v2|"
+            + _machine_id().encode("utf-8", "surrogatepass")
+            + b"|"
+            + _user_identity().encode("utf-8", "surrogatepass")
+        )
+        _ENTROPY_CACHE = hashlib.sha256(material).digest()
+    return _ENTROPY_CACHE
 
 
 if sys.platform == "win32":
@@ -46,6 +111,32 @@ def _blob(data: bytes):
     return _DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_byte))), buffer
 
 
+def _protect_dpapi(plain: str, entropy: bytes | None) -> str:
+    """用给定额外熵加密，返回 dpapi: + base64（entropy 为 None 时使用裸 DPAPI）。"""
+    source, source_buffer = _blob(plain.encode("utf-8"))
+    entropy_blob, entropy_buffer = (None, None)
+    if entropy is not None:
+        entropy_blob, entropy_buffer = _blob(entropy)
+    output = _DataBlob()
+    try:
+        if not _crypt32().CryptProtectData(
+            ctypes.byref(source), "Y-CODE API Key",
+            ctypes.byref(entropy_blob) if entropy_blob is not None else None,
+            None, None,
+            CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(output),
+        ):
+            raise ctypes.WinError()
+        try:
+            encrypted = ctypes.string_at(output.pbData, output.cbData)
+            return DPAPI_PREFIX + base64.b64encode(encrypted).decode("ascii")
+        finally:
+            ctypes.windll.kernel32.LocalFree(output.pbData)
+    finally:
+        del source_buffer
+        if entropy_buffer is not None:
+            del entropy_buffer
+
+
 def protect_secret(value: str) -> str:
     text = str(value or "")
     if not text or text.startswith((DPAPI_PREFIX, KEYRING_PREFIX)):
@@ -56,32 +147,22 @@ def protect_secret(value: str) -> str:
         account = hashlib.sha256(text.encode("utf-8")).hexdigest()
         keyring.set_password(KEYRING_SERVICE, account, text)
         return KEYRING_PREFIX + account
-    source, source_buffer = _blob(text.encode("utf-8"))
-    entropy, entropy_buffer = _blob(_DPAPI_ENTROPY)
-    output = _DataBlob()
-    if not _crypt32().CryptProtectData(
-        ctypes.byref(source), "Y-CODE API Key", ctypes.byref(entropy), None, None,
-        CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(output),
-    ):
-        raise ctypes.WinError()
-    try:
-        encrypted = ctypes.string_at(output.pbData, output.cbData)
-        return DPAPI_PREFIX + base64.b64encode(encrypted).decode("ascii")
-    finally:
-        ctypes.windll.kernel32.LocalFree(output.pbData)
-        del source_buffer, entropy_buffer
+    return _protect_dpapi(text, derive_entropy())
 
 
-def _unprotect_dpapi(encrypted: bytes, use_entropy: bool) -> str:
+def _unprotect_dpapi(encrypted: bytes, entropy: bytes | None = None) -> str:
+    if isinstance(entropy, bool):
+        # 兼容旧的 use_entropy 布尔调用方式（True 等价于旧常量熵）
+        entropy = _LEGACY_ENTROPY if entropy else None
     source, source_buffer = _blob(encrypted)
-    entropy, entropy_buffer = (None, None)
-    if use_entropy:
-        entropy, entropy_buffer = _blob(_DPAPI_ENTROPY)
+    entropy_blob, entropy_buffer = (None, None)
+    if entropy is not None:
+        entropy_blob, entropy_buffer = _blob(entropy)
     output = _DataBlob()
     try:
         if not _crypt32().CryptUnprotectData(
             ctypes.byref(source), None,
-            ctypes.byref(entropy) if entropy is not None else None,
+            ctypes.byref(entropy_blob) if entropy_blob is not None else None,
             None, None,
             CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(output),
         ):
@@ -110,7 +191,12 @@ def unprotect_secret(value: str) -> str:
         return text
     encrypted = base64.b64decode(text[len(DPAPI_PREFIX):], validate=True)
     try:
-        return _unprotect_dpapi(encrypted, use_entropy=True)
+        return _unprotect_dpapi(encrypted, derive_entropy())
     except OSError:
-        # 旧格式（无额外熵）密文回退：保证升级前保存的密钥仍可解密
-        return _unprotect_dpapi(encrypted, use_entropy=False)
+        pass
+    try:
+        # 升级前写入的密文：熵为硬编码常量
+        return _unprotect_dpapi(encrypted, _LEGACY_ENTROPY)
+    except OSError:
+        # 更早的裸 DPAPI 密文（无额外熵）回退：保证历史密钥仍可解密
+        return _unprotect_dpapi(encrypted, None)

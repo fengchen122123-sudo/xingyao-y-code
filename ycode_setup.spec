@@ -15,19 +15,18 @@
 # dist/ycode_uninstall.exe（以及可选的 dist/ycode_cli_setup.exe）已经存在，
 # 例如先跑一遍 build_release.py，或按顺序手动执行对应的 pyinstaller 命令。
 #
-# 历史 BUG 提醒：旧版本这里漏掉了 config.example.json / system_prompt.md，
-# 导致安装向导给 ~/.ycode 播种配置模板时永远走最简陋的兜底字面量。本文件已
-# 补上这两个数据文件。
+# 历史 BUG 提醒：旧版本这里漏掉了 config.example.json，导致安装向导给
+# ~/.ycode 播种配置模板时永远走最简陋的兜底字面量。本文件已补上。
+# （system_prompt*.md 曾同在此列，现已移除——见 datas 内注释。）
 # ============================================================================
 import os
 
 datas = [
     ('dist/ycode_uninstall.exe', '.'),
     ('config.example.json', '.'),
-    ('system_prompt.md', '.'),
-    # GUI 专用提示词：与通用版并列随包，GUI 严格使用自己的，不回退混用
-    ('system_prompt_gui.md', '.'),
-    ('system_prompt_secretary_gui.md', '.'),
+    # 不再携带 system_prompt*.md：seed_user_config 只播种干净的 config.json，
+    # 主程序提示词已改为随载荷分发的 _internal/prompts.bin 混淆容器。
+    # 留在这里的明文 md 只会让解包安装向导的人直接读到完整提示词。
     # GUI 向导资源：侧栏 logo（构建期预缩放到 168x168 的 PNG，运行期用
     # tk.PhotoImage 直接读，因此不再需要随包 Pillow）+ 窗口图标
     ('assets/ycode-logo-168.png', 'assets'),

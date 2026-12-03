@@ -378,6 +378,52 @@ def step0e_build_search_component(project_dir):
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def _load_prompt_pack_module(project_dir):
+    """按文件路径加载 packaging/prompt_pack.py。
+
+    不能写 `import packaging.prompt_pack`：仓库里的 packaging/ 没有 __init__.py，
+    而 venv 里装着 PyPA 的同名 packaging 包（有 __init__.py），按常规 import 会
+    命中站点包并报 ModuleNotFoundError。按文件路径加载既绕开命名冲突，也不需要
+    往 sys.path 塞东西。
+    """
+    module_path = os.path.join(project_dir, "packaging", "prompt_pack.py")
+    if not os.path.isfile(module_path):
+        print(f"❌ 缺少提示词打包模块: {module_path}")
+        sys.exit(1)
+    spec = importlib.util.spec_from_file_location("_ycode_prompt_pack", module_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def step0c_build_prompt_pack(project_dir):
+    """把仓库根三份系统提示词打成混淆容器 packaging/prompts.bin。
+
+    为什么必须在 pyinstaller 之前跑：ycode.spec 的 common_datas 只带
+    ('packaging/prompts.bin', '.')，容器不存在时 PyInstaller 会在 Analysis
+    阶段直接报缺文件；而安装包里不再有任何 system_prompt*.md，漏生成就等于
+    打包版读不到提示词（运行期回落成兜底的一句话）。
+    """
+    print("\n[步骤 0c/5] 正在生成系统提示词混淆容器 (packaging/prompts.bin)...")
+    prompt_pack = _load_prompt_pack_module(project_dir)
+    src_dir = project_dir
+    missing = [
+        name for name in prompt_pack.PROMPT_FILENAMES
+        if not os.path.isfile(os.path.join(src_dir, name))
+    ]
+    if missing:
+        print("❌ 仓库根缺少系统提示词源文件，无法生成混淆容器: " + ", ".join(missing))
+        print("   这三份 md 是打包版提示词的唯一来源，缺失会导致安装版没有系统提示词。")
+        sys.exit(1)
+    out_path = os.path.join(project_dir, "packaging", "prompts.bin")
+    prompt_pack.pack_prompts(src_dir, out_path)
+    print(f"✅ 提示词混淆容器生成完成: {out_path} ({format_size_mb(out_path)})")
+    print(f"   - 含 {len(prompt_pack.PROMPT_FILENAMES)} 份提示词："
+          + ", ".join(prompt_pack.PROMPT_FILENAMES))
+    print("   注：这是混淆不是加密，仅避免安装目录里出现可随手查看的明文 md。")
+    return out_path
+
+
 def step0_build_frontend(project_dir, args):
     print("\n[步骤 0/5] 检查 / 构建前端产物 (frontend/dist)...")
     frontend_dir = os.path.join(project_dir, "frontend")
@@ -686,12 +732,14 @@ def make_payload_archive(project_dir, ycode_dir):
 
 def step3_build_cli_setup(pyinstaller_bin, project_dir, payload_zip, uninstall_exe):
     print("\n[步骤 3/5] 正在编译 CLI 独立安装向导 ycode_cli_setup.exe...")
+    # 不再内嵌 system_prompt.md：seed_user_config 只播种干净的 config.json，
+    # 从不向 ~/.ycode 写提示词；主程序提示词走 _internal/prompts.bin 混淆容器。
+    # 继续内嵌只会让明文提示词白躺在安装向导产物里，供人解包直读。
     return build_setup_variant(
         pyinstaller_bin, project_dir, mode="cli", output_name="ycode_cli_setup",
         add_data_pairs=[
             (payload_zip, "."),
             ("config.example.json", "."),
-            ("system_prompt.md", "."),
             (os.path.join("assets", "ycode-logo-168.png"), "assets"),
             (os.path.join("assets", "ycode.ico"), "assets"),
         ],
@@ -700,12 +748,12 @@ def step3_build_cli_setup(pyinstaller_bin, project_dir, payload_zip, uninstall_e
 
 def step4_build_full_setup(pyinstaller_bin, project_dir, payload_zip, uninstall_exe):
     print("\n[步骤 4/5] 正在编译主安装向导 ycode_setup.exe...")
+    # 同上：安装向导不需要提示词明文，去掉以免成为逆向取提示词的最短路径。
     return build_setup_variant(
         pyinstaller_bin, project_dir, mode="full", output_name="ycode_setup",
         add_data_pairs=[
             (payload_zip, "."),
             ("config.example.json", "."),
-            ("system_prompt.md", "."),
             (os.path.join("assets", "ycode-logo-168.png"), "assets"),
             (os.path.join("assets", "ycode.ico"), "assets"),
         ],
@@ -1090,6 +1138,9 @@ def build():
         step0b_build_playwright_component(project_dir)
         step0d_build_ffmpeg_component(project_dir)
         step0e_build_search_component(project_dir)
+        # 系统提示词混淆容器：必须在 step1（pyinstaller）之前产出——spec 只带
+        # packaging/prompts.bin，安装包里已没有明文 system_prompt*.md。
+        step0c_build_prompt_pack(project_dir)
         ycode_dir = step1_build_core(pyinstaller_bin, project_dir)
         payload_zip = make_payload_archive(project_dir, ycode_dir)
         uninstall_exe = step2_build_uninstaller(pyinstaller_bin, project_dir)
