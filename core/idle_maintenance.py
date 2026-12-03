@@ -15,6 +15,13 @@ BLOB_GC_MIN_INTERVAL_SECONDS = 3600
 
 ARCHIVE_SWEEP_MIN_INTERVAL_SECONDS = 3600
 
+#: 连续回合触发阈值：默认连续 8 个回合都没等到完整空闲窗口时，把学习与维护
+#: 的等待窗口提前到停手 5 秒（而不是等满 240 秒），避免连续干活一整天学不到东西。
+DEFAULT_LEARN_TURN_THRESHOLD = 8
+
+#: 达到连续回合阈值后使用的短等待窗口（秒）；用户停手读回复的间隙即可跑完。
+FORCED_LEARN_DELAY_SECONDS = 5
+
 
 def _thread_session_scope(session):
     """按给定会话绑定线程级会话上下文；空会话名或上下文不可用时为 no-op。"""
@@ -63,6 +70,19 @@ def get_idle_maintenance_seconds():
         return DEFAULT_IDLE_MAINTENANCE_SECONDS
 
 
+def get_learn_turn_threshold():
+    """连续回合阈值（0 关闭该加速）；读 config 失败回落默认值。"""
+    try:
+        from core.memory_compressor import _load_compression_config
+        return max(0, int(
+            _load_compression_config().get(
+                "learn_turn_threshold", DEFAULT_LEARN_TURN_THRESHOLD
+            )
+        ))
+    except Exception:
+        return DEFAULT_LEARN_TURN_THRESHOLD
+
+
 class IdleMaintenanceService:
 
     def __init__(self):
@@ -74,6 +94,8 @@ class IdleMaintenanceService:
         self._shutdown = False
         self._last_blob_gc_at = None
         self._last_archive_sweep_at = None
+        #: 每会话连续回合计数，用于把学习窗口从完整空闲提前到短等待
+        self._learn_turn_counts: dict[str, int] = {}
 
     def on_turn_started(self, session):
         """回合开始：撤销该会话未触发的空闲任务，协作中断在跑的闲时压缩。
@@ -91,7 +113,12 @@ class IdleMaintenanceService:
             event.set()
 
     def on_turn_finished(self, session, notify=None):
-        """回合结束：按配置延时调度闲时维护（0 = 关闭，不调度）。"""
+        """回合结束：按配置延时调度闲时维护（0 = 关闭，不调度）。
+
+        连续干活时“完全空闲满 240 秒”可能永远等不到，因此另设连续回合阈值：
+        攒够 N 个回合后把等待窗口压缩到 FORCED_LEARN_DELAY_SECONDS，
+        用户停手读回复的间隙就足以跑完一次学习与维护。
+        """
         session = str(session or "")
         delay = get_idle_maintenance_seconds()
         with self._condition:
@@ -99,6 +126,15 @@ class IdleMaintenanceService:
             if delay <= 0 or self._shutdown:
                 self._condition.notify_all()
                 return
+            threshold = get_learn_turn_threshold()
+            if threshold > 0:
+                count = self._learn_turn_counts.get(session, 0) + 1
+                if count >= threshold:
+                    # 达到阈值：计数归零，等待窗口压缩到短窗口
+                    self._learn_turn_counts[session] = 0
+                    delay = min(delay, FORCED_LEARN_DELAY_SECONDS)
+                else:
+                    self._learn_turn_counts[session] = count
             self._entries[session] = {
                 "deadline": time.monotonic() + delay,
                 "notify": notify,
@@ -118,6 +154,7 @@ class IdleMaintenanceService:
         with self._condition:
             self._shutdown = True
             self._entries.clear()
+            self._learn_turn_counts.clear()
             self._condition.notify_all()
 
     def _ensure_thread_locked(self):
