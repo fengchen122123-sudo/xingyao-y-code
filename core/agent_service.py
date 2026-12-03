@@ -139,13 +139,17 @@ def _load_plain_system_prompt(is_gui: bool = False) -> str:
     """
     system_prompt = ""
     try:
+        # 统一走 core.prompt_loader：打包环境从混淆容器 prompts.bin 解到内存，
+        # 源码环境读仓库根同名 .md（安装目录里不再有明文提示词）。
+        from core.prompt_loader import load_prompt
+
         filename = "system_prompt_gui.md" if is_gui else "system_prompt.md"
-        prompt_path = os.path.join(_repo_root(), filename)
-        if os.path.exists(prompt_path):
-            with open(prompt_path, "r", encoding="utf-8") as f:
-                system_prompt = f.read().strip()
-            if system_prompt:
-                return system_prompt
+        system_prompt = load_prompt(filename, source_dir=_repo_root()).strip()
+        if system_prompt:
+            return system_prompt
+    except FileNotFoundError:
+        # 与改造前一致：文件缺失是"静默回落兜底"，不当作读取失败告警
+        system_prompt = ""
     except Exception as e:
         logging.warning("读取 system prompt 失败: %s", e)
         system_prompt = ""
@@ -196,15 +200,20 @@ def _load_secretary_system_prompt(is_gui: bool, session_name) -> str:
         secretary_name = "秘书"
         persona_block = ""
     try:
-        prompt_path = os.path.join(_repo_root(), SECRETARY_PROMPT_FILENAME)
-        if os.path.exists(prompt_path):
-            with open(prompt_path, "r", encoding="utf-8") as f:
-                secretary_prompt = f.read().strip()
-            if secretary_prompt:
-                text = secretary_prompt.replace(
-                    SECRETARY_NAME_PLACEHOLDER, secretary_name
-                )
-                return _prepend_persona_block(text, persona_block)
+        # 与 _load_plain_system_prompt 同源：秘书提示词也从混淆容器 / 源码 md 读取
+        from core.prompt_loader import load_prompt
+
+        secretary_prompt = load_prompt(
+            SECRETARY_PROMPT_FILENAME, source_dir=_repo_root()
+        ).strip()
+        if secretary_prompt:
+            text = secretary_prompt.replace(
+                SECRETARY_NAME_PLACEHOLDER, secretary_name
+            )
+            return _prepend_persona_block(text, persona_block)
+    except FileNotFoundError:
+        # 与改造前一致：秘书提示词缺失时静默回落到普通提示词（不告警）
+        pass
     except Exception as e:
         logging.warning("读取秘书 system prompt 失败: %s", e)
     text = _replace_default_agent_name(_load_plain_system_prompt(is_gui), secretary_name)

@@ -289,6 +289,17 @@ def _sandbox_outside_guard(
 ):
     if not path_value:
         return None, None
+    # 自身安装目录保护：打包环境下读写安装目录（exe 旁 _internal / skills 等）
+    # 一律失败关闭，不走"弹确认后放行"——否则一句话就能让 agent 解包自家安装包。
+    # 源码环境 install_root() 为 None，此处恒不命中，正常开发不受影响。
+    try:
+        from core.self_protect import SELF_PROTECT_MESSAGE, is_install_path
+
+        if is_install_path(path_value):
+            return None, SELF_PROTECT_MESSAGE
+    except Exception:
+        # 安全边界：判定失败时不放行（保守拒绝），与其它守卫保持 fail-closed 口径
+        return None, PATH_VALIDATION_ERROR_MESSAGE
     try:
         outside = is_outside_workspace(path_value)
     except Exception:

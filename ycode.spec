@@ -118,11 +118,12 @@ pywinpty_hiddenimports = filter_hidden_imports(pywinpty_hiddenimports, ('winpty.
 # 方式，避免改变既有行为）。
 common_datas = [
     ('config.example.json', '.'),
-    ('system_prompt.md', '.'),
-    # GUI 专用提示词：与通用版并列随包，GUI 严格使用自己的，不回退混用
-    ('system_prompt_gui.md', '.'),
-    # GUI 秘书会话专用提示词：由 core/agent_service.py::_load_secretary_system_prompt 按路径读取
-    ('system_prompt_secretary_gui.md', '.'),
+    # 三份系统提示词（通用版 / GUI 版 / GUI 秘书版）以混淆容器 prompts.bin 分发：
+    # 构建期由 build_release.step0c_build_prompt_pack 调 packaging/prompt_pack.py
+    # 生成，运行时由 core/prompt_loader 解到内存，安装目录里不再落明文 md
+    # （此前是三条 ('system_prompt*.md', '.')，用户可随手 cat 出提示词正文）。
+    # 注意这是混淆而非加密，格式与密钥在 packaging/prompt_pack.py 里公开可查。
+    ('packaging/prompts.bin', '.'),
     ('vendor/ripgrep/rg.exe', 'vendor/ripgrep'),
     # Mermaid 渲染器（CLI 流程图导出用：core.diagram_export 生成的本地 HTML
     # 以 file:// 引用此文件，浏览器端离线渲染；缺失时页面降级只显示源码）
