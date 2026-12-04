@@ -1847,13 +1847,19 @@ class SetupWizard(tk.Tk):
         page = self._page("options")
         self._label(page, "安装位置:", FONT_TEXT).place(x=40, y=52)
         locked = bool(self.previous_install)
-        self._dir_entry = ttk.Entry(page, textvariable=self.var_dir,
+        # 用 pack 而不是 place 绝对定位：place 在高 DPI 缩放下不会自适应，
+        # 浏览按钮会被挤出窗口右缘（实测 125% 缩放可复现）。这里把「输入框 +
+        # 浏览按钮」放进一个独立行容器，pack 让 Tk 自己分配宽度，任何缩放下
+        # 按钮都完整可见。
+        dir_row = tk.Frame(page, bg=COLOR_CONTENT)
+        dir_row.place(x=40, y=78, width=540, height=30)
+        self._dir_entry = ttk.Entry(dir_row, textvariable=self.var_dir,
                                     state="disabled" if locked else "normal")
-        self._dir_entry.place(x=40, y=78, width=430, height=30)
-        self._btn_browse = ttk.Button(page, text="浏览...", style="Ghost.TButton",
+        self._dir_entry.pack(side="left", fill="both", expand=True)
+        self._btn_browse = ttk.Button(dir_row, text="浏览...", style="Ghost.TButton",
                                       command=self._browse_dir,
                                       state="disabled" if locked else "normal")
-        self._btn_browse.place(x=470, y=78, width=120, height=30)
+        self._btn_browse.pack(side="left", padx=(8, 0))
         if locked:
             self._label(page, "检测到已安装的 星瑶Code，将覆盖安装到原位置。",
                         FONT_PAGE_SUB, "#8a6d1a").place(x=40, y=108)
