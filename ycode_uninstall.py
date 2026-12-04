@@ -172,6 +172,18 @@ def remove_uninstall_registry_key(app_key_name, hive=winreg.HKEY_CURRENT_USER, l
         log(f"⚠️ 移除卸载注册表项 {app_key_name} 失败: {e}")
 
 
+def get_start_menu_programs_dir():
+    """当前用户的开始菜单 Programs 目录。"""
+    appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+    return os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs")
+
+
+def get_common_start_menu_programs_dir():
+    """所有用户共享的开始菜单 Programs 目录。"""
+    programdata = os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
+    return os.path.join(programdata, "Microsoft", "Windows", "Start Menu", "Programs")
+
+
 def remove_shortcut(name, desktop_dirs, log=print):
     """从给定桌面目录集合中删除快捷方式，不存在的自动跳过。"""
     for desktop_dir in desktop_dirs:
@@ -199,6 +211,17 @@ def run_uninstall(install_dir, scope="user", delete_config=False,
             remove_shortcut(name, desktop_dirs, log)
     except Exception as e:
         log(f"⚠️ 删除快捷方式时发生警告: {e}")
+
+    # 开始菜单快捷方式也必须清掉，否则卸载后还留着一个指向已删除程序的入口。
+    log("🔗 正在删除开始菜单快捷方式...")
+    start_menu_dirs = {get_start_menu_programs_dir()}
+    if scope == "machine":
+        start_menu_dirs.add(get_common_start_menu_programs_dir())
+    try:
+        for name in SHORTCUT_NAMES:
+            remove_shortcut(name, start_menu_dirs, log)
+    except Exception as e:
+        log(f"⚠️ 删除开始菜单快捷方式时发生警告: {e}")
     progress(20.0)
 
     log("🌐 正在从环境变量 (PATH) 中移除路径...")

@@ -46,6 +46,12 @@ def patched_env(tmp_path, monkeypatch):
     monkeypatch.setattr(ycode_setup, "refresh_icon_cache",
                         lambda paths=(): calls["icon_refresh"].append(tuple(paths)))
     monkeypatch.setattr(ycode_setup, "get_desktop_dir", lambda: str(tmp_path / "Desktop"))
+    monkeypatch.setattr(
+        ycode_setup, "get_start_menu_programs_dir",
+        lambda: str(tmp_path / "StartMenu" / "Programs"))
+    monkeypatch.setattr(
+        ycode_setup, "get_common_start_menu_programs_dir",
+        lambda: str(tmp_path / "CommonStartMenu" / "Programs"))
     monkeypatch.setattr(ycode_setup.os.path, "expanduser", lambda p: str(tmp_path / "home"))
     return calls
 
@@ -67,12 +73,26 @@ def test_full_install_with_cli_and_shortcut(tmp_path, patched_env):
     )
     assert res["installed_cli"] is True
     assert res["desktop_shortcut"] is True
+    assert res["start_menu_shortcut"] is True
     assert (tmp_path / "installed" / "ycode.exe").exists()
     assert (tmp_path / "installed" / "Y-code.exe").exists()
     assert (tmp_path / "installed" / "_internal" / "frontend" / "index.html").exists()
     assert (tmp_path / "installed" / "Y-code-uninstall.exe").exists()
     assert patched_env["path"] == [install_dir]
-    assert len(patched_env["shortcut"]) == 1
+    # 完整安装同时提供桌面图标和开始菜单搜索入口。
+    assert len(patched_env["shortcut"]) == 2
+    desktop_call, start_menu_call = patched_env["shortcut"]
+    expected_target = os.path.join(install_dir, "Y-code.exe")
+    assert desktop_call[:3] == (
+        os.path.join(str(tmp_path / "Desktop"), "星瑶code.lnk"),
+        expected_target,
+        install_dir,
+    )
+    assert start_menu_call[:3] == (
+        os.path.join(str(tmp_path / "StartMenu" / "Programs"), "星瑶code.lnk"),
+        expected_target,
+        install_dir,
+    )
     assert patched_env["registry"][0]["app_key_name"] == "Y-code"
     assert patched_env["registry"][0]["version"] == "9.9.9"
     assert progress_log[-1] == 100.0
@@ -88,10 +108,18 @@ def test_full_install_without_cli_removes_cli_exe(tmp_path, patched_env):
     )
     assert res["installed_cli"] is False
     assert res["desktop_shortcut"] is False
+    assert res["start_menu_shortcut"] is True
     assert not (tmp_path / "installed" / "ycode.exe").exists()
     assert (tmp_path / "installed" / "Y-code.exe").exists()
     assert patched_env["path"] == []
-    assert patched_env["shortcut"] == []
+    # 桌面图标是用户偏好；禁用后仍保留开始菜单搜索入口。
+    assert len(patched_env["shortcut"]) == 1
+    start_menu_call = patched_env["shortcut"][0]
+    assert start_menu_call[:3] == (
+        os.path.join(str(tmp_path / "StartMenu" / "Programs"), "星瑶code.lnk"),
+        os.path.join(install_dir, "Y-code.exe"),
+        install_dir,
+    )
 
 
 def test_cli_install_skips_frontend(tmp_path, patched_env):
@@ -245,10 +273,14 @@ def test_desktop_shortcut_uses_new_brand_name_and_removes_legacy(tmp_path, patch
     )
 
     assert res["desktop_shortcut"] is True
-    assert len(patched_env["shortcut"]) == 1
-    lnk_path = patched_env["shortcut"][0][0]
+    assert res["start_menu_shortcut"] is True
+    assert len(patched_env["shortcut"]) == 2
+    desktop_call, start_menu_call = patched_env["shortcut"]
+    lnk_path = desktop_call[0]
     assert lnk_path == os.path.join(str(desktop), "星瑶code.lnk")
     assert lnk_path.endswith("星瑶code.lnk")
+    assert start_menu_call[0] == os.path.join(
+        str(tmp_path / "StartMenu" / "Programs"), "星瑶code.lnk")
     assert not legacy.exists()
 
 
@@ -281,6 +313,110 @@ def test_desktop_shortcut_legacy_cleanup_failure_does_not_abort(tmp_path, patche
     lnk_path = patched_env["shortcut"][0][0]
     assert lnk_path.endswith("星瑶code.lnk")
     assert any("清理旧版桌面快捷方式失败" in m for m in logs)
+
+
+def test_start_menu_shortcut_created_for_user_scope(tmp_path, patched_env):
+    bundle = _fake_bundle(tmp_path)
+    install_dir = str(tmp_path / "installed")
+    startupinfo = _startupinfo()
+
+    res = run_install(
+        "full", str(bundle),
+        InstallOptions(install_dir, install_cli=False, create_desktop_shortcut=True),
+        startupinfo, log=lambda m: None,
+    )
+
+    assert res["start_menu_shortcut"] is True
+    assert len(patched_env["shortcut"]) == 2
+    start_menu_call = patched_env["shortcut"][1]
+    assert start_menu_call == (
+        os.path.join(str(tmp_path / "StartMenu" / "Programs"), "星瑶code.lnk"),
+        os.path.join(install_dir, "Y-code.exe"),
+        install_dir,
+        startupinfo,
+    )
+
+
+def test_start_menu_shortcut_created_for_machine_scope(tmp_path, patched_env, monkeypatch):
+    bundle = _fake_bundle(tmp_path)
+    install_dir = str(tmp_path / "installed_machine")
+    startupinfo = _startupinfo()
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    monkeypatch.setattr(
+        ycode_setup, "get_common_desktop_dir",
+        lambda: str(tmp_path / "PublicDesktop"))
+
+    res = run_install(
+        "full", str(bundle),
+        InstallOptions(install_dir, install_cli=False, create_desktop_shortcut=True,
+                       scope="machine"),
+        startupinfo, log=lambda m: None,
+    )
+
+    assert res["start_menu_shortcut"] is True
+    assert len(patched_env["shortcut"]) == 2
+    desktop_call, start_menu_call = patched_env["shortcut"]
+    assert desktop_call[0] == os.path.join(
+        str(tmp_path / "PublicDesktop"), "星瑶code.lnk")
+    assert start_menu_call == (
+        os.path.join(str(tmp_path / "CommonStartMenu" / "Programs"), "星瑶code.lnk"),
+        os.path.join(install_dir, "Y-code.exe"),
+        install_dir,
+        startupinfo,
+    )
+
+
+def test_start_menu_shortcut_created_even_without_desktop_shortcut(tmp_path, patched_env):
+    bundle = _fake_bundle(tmp_path)
+    install_dir = str(tmp_path / "installed")
+
+    res = run_install(
+        "full", str(bundle),
+        InstallOptions(install_dir, install_cli=False, create_desktop_shortcut=False),
+        _startupinfo(), log=lambda m: None,
+    )
+
+    assert res["desktop_shortcut"] is False
+    assert res["start_menu_shortcut"] is True
+    assert len(patched_env["shortcut"]) == 1
+    start_menu_call = patched_env["shortcut"][0]
+    assert start_menu_call[:3] == (
+        os.path.join(str(tmp_path / "StartMenu" / "Programs"), "星瑶code.lnk"),
+        os.path.join(install_dir, "Y-code.exe"),
+        install_dir,
+    )
+
+
+def test_start_menu_shortcut_failure_does_not_block_install(tmp_path, patched_env,
+                                                            monkeypatch):
+    bundle = _fake_bundle(tmp_path)
+    install_dir = str(tmp_path / "installed")
+    start_menu_path = os.path.join(
+        str(tmp_path / "StartMenu" / "Programs"), "星瑶code.lnk")
+    attempts = []
+
+    def fail_start_menu_shortcut(*args):
+        attempts.append(args)
+        raise OSError("开始菜单目录不可写")
+
+    monkeypatch.setattr(ycode_setup, "create_shortcut", fail_start_menu_shortcut)
+    logs = []
+    progress_log = []
+    res = run_install(
+        "full", str(bundle),
+        InstallOptions(install_dir, install_cli=False, create_desktop_shortcut=False),
+        _startupinfo(), log=logs.append, progress=progress_log.append,
+    )
+
+    assert len(attempts) == 1
+    assert attempts[0][0] == start_menu_path
+    assert res["desktop_shortcut"] is False
+    assert res["start_menu_shortcut"] is False
+    assert (tmp_path / "installed" / "Y-code.exe").exists()
+    assert patched_env["registry"][0]["app_key_name"] == "Y-code"
+    assert progress_log[-1] == 100.0
+    assert any("创建开始菜单快捷方式失败" in m and "开始菜单目录不可写" in m
+               for m in logs)
 
 
 @pytest.mark.parametrize("func_name", ["add_to_user_path", "add_to_system_path"])
@@ -410,6 +546,8 @@ def test_full_install_machine_scope_uses_hklm_system_path_and_public_desktop(tmp
                         lambda paths=(): None)
     monkeypatch.setattr(ycode_setup, "get_common_desktop_dir",
                         lambda: str(tmp_path / "PublicDesktop"))
+    monkeypatch.setattr(ycode_setup, "get_common_start_menu_programs_dir",
+                        lambda: str(tmp_path / "CommonStartMenu" / "Programs"))
     monkeypatch.setattr(ycode_setup.os.path, "expanduser", lambda p: str(tmp_path / "home"))
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
 
@@ -1392,8 +1530,15 @@ def test_full_install_refreshes_icon_cache_for_exe_and_shortcut(tmp_path, patche
         _startupinfo(), log=lambda m: None,
     )
     expected_exe = os.path.join(install_dir, "Y-code.exe")
-    expected_lnk = os.path.join(str(tmp_path / "Desktop"), ycode_setup.DESKTOP_SHORTCUT_NAME)
-    assert patched_env["icon_refresh"] == [(expected_exe, expected_lnk)]
+    expected_desktop_lnk = os.path.join(
+        str(tmp_path / "Desktop"), ycode_setup.DESKTOP_SHORTCUT_NAME)
+    expected_start_menu_lnk = os.path.join(
+        str(tmp_path / "StartMenu" / "Programs"), ycode_setup.START_MENU_SHORTCUT_NAME)
+    # 桌面创建时刷新 EXE 与桌面图标，开始菜单入口单独刷新。
+    assert patched_env["icon_refresh"] == [
+        (expected_exe, expected_desktop_lnk),
+        (expected_start_menu_lnk,),
+    ]
 
 
 def test_refresh_icon_cache_notifies_shell_for_existing_paths_and_assoc(tmp_path, monkeypatch):
