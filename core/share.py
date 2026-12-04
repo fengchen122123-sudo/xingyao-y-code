@@ -247,8 +247,18 @@ def export_session_json(session_name, manager=None, output_path=None):
         cleaned = dict(message)
         cleaned.pop('reasoning_content', None)
         messages.append(cleaned)
+    # 带上会话 UUID：导出物离开本机后，仍可凭它反查原会话（或让 Agent 按 ID
+    # 读取）。老库/老管理器可能没有该方法，缺失时留空而不是让导出失败。
+    session_uuid = ''
+    try:
+        uuid_getter = getattr(manager, 'get_session_uuid', None)
+        if callable(uuid_getter):
+            session_uuid = str(uuid_getter(session_name) or '')
+    except Exception:
+        session_uuid = ''
     json_content = json.dumps({
         'session_name': session_name,
+        'session_uuid': session_uuid,
         'exported_at': datetime.datetime.now().isoformat(),
         'message_count': len(history),
         'messages': messages,
