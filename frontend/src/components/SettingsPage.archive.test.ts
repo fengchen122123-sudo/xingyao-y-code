@@ -417,4 +417,60 @@ describe('SettingsPage 会话归档·按目录分组', () => {
     await nextTick();
     expect(wrapper.get('[data-test="session-archive-selected-count"]').text()).toContain('0');
   });
+
+  it('归档会话行可复制会话 ID（写入剪贴板的值为 session_uuid）', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { wrapper } = setup([
+      {
+        name: 'arch-copy',
+        display_name: '可复制的归档会话',
+        count: 2,
+        workdir: 'GLOBAL',
+        is_global: true,
+        archived_at: ts(15),
+        session_uuid: '11111111-2222-4333-8444-555555555555',
+      },
+    ]);
+    await openArchiveSection(wrapper);
+
+    const btn = wrapper.get('[data-test="session-archive-copy-id"]');
+    await btn.trigger('click');
+    await flushPromises();
+
+    expect(writeText).toHaveBeenCalledWith('11111111-2222-4333-8444-555555555555');
+    expect(btn.text()).toBe('已复制');
+  });
+
+  it('归档会话缺少 session_uuid 时提示而不写剪贴板', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { wrapper, store } = setup([
+      {
+        name: 'arch-no-id',
+        display_name: '没有 ID 的归档会话',
+        count: 1,
+        workdir: 'GLOBAL',
+        is_global: true,
+        archived_at: ts(20),
+      },
+    ]);
+    const notifySpy = vi.spyOn(store, 'notifyModal').mockImplementation(() => {});
+    await openArchiveSection(wrapper);
+
+    await wrapper.get('[data-test="session-archive-copy-id"]').trigger('click');
+    await flushPromises();
+
+    expect(writeText).not.toHaveBeenCalled();
+    expect(notifySpy).toHaveBeenCalled();
+    notifySpy.mockRestore();
+  });
 });

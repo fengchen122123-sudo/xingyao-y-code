@@ -381,6 +381,7 @@
       data-test="ctx-move-to"
       @click="openMoveMenu()"
     >移动到…</div>
+    <div class="ctx-item" data-test="ctx-copy-id" @click="copySessionId()">复制会话 ID</div>
     <div class="ctx-item" data-test="ctx-rename" @click="startRename()">重命名</div>
     <div
       v-if="ctxMenu.secretary"
@@ -1076,7 +1077,7 @@ const remoteBindMode = ref<RemoteBindMode>(loadRemoteBindMode());
 let remoteBindExpiryTimer: ReturnType<typeof setInterval> | null = null;
 
 const MENU_EDGE = 8;
-const ctxMenu = reactive({ show: false, x: 0, y: 0, name: '', display: '', path: '', secretary: false });
+const ctxMenu = reactive({ show: false, x: 0, y: 0, name: '', display: '', path: '', secretary: false, uuid: '' });
 const ctxMenuEl = ref<HTMLElement | null>(null);
 const editingName = ref('');
 const editingValue = ref('');
@@ -1293,6 +1294,8 @@ function openCtxMenu(e: MouseEvent, s: SessionInfo, group: SessionGroup) {
   // 记下所属分组：菜单里的上移 / 下移 / 置顶要按组内顺序计算
   ctxMenu.path = group.folder_path;
   ctxMenu.secretary = !!s.secretary_name;
+  // 会话 UUID（session_uuid 列）：右键「复制会话 ID」用，旧数据可能为空
+  ctxMenu.uuid = s.session_uuid || '';
   ctxMenu.x = e.clientX;
   ctxMenu.y = e.clientY;
   ctxMenu.show = true;
@@ -1322,6 +1325,34 @@ function closeCtxMenu() {
   ctxMenu.display = '';
   ctxMenu.path = '';
   ctxMenu.secretary = false;
+  ctxMenu.uuid = '';
+}
+
+// 复制文本到剪贴板：优先 Clipboard API，失败回退 execCommand（pywebview/旧内核兼容）
+async function copyTextToClipboard(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+  }
+}
+
+// 右键「复制会话 ID」：复制 session_uuid（跨会话引用的稳定标识），不是整数主键
+async function copySessionId() {
+  const uid = ctxMenu.uuid;
+  closeCtxMenu();
+  if (!uid) {
+    store.notifyModal('复制会话 ID', '该会话暂无会话 ID（旧数据或后端未提供）');
+    return;
+  }
+  await copyTextToClipboard(uid);
 }
 
 function startRename() {

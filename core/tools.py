@@ -5794,6 +5794,38 @@ def recall_history(before_msg_id, limit=16, cancel_event=None):
     )
     return header + "\n\n" + "\n\n".join(lines)
 
+_SESSION_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _looks_like_session_uuid(text) -> bool:
+    """判断文本是否是完整会话 UUID（36 位标准格式，忽略首尾空白）。"""
+    return bool(_SESSION_UUID_RE.match(str(text or "").strip()))
+
+
+def _resolve_uuid_to_session_name(manager, raw_text):
+    """把会话 UUID 反查成真实会话名。
+
+    返回 (session_name, error)。反查成功时 error 为 None；manager 不支持该方法时
+    原样返回输入（交给后续原有匹配链兜底）；反查不到时 session_name 为 None。
+    """
+    text = str(raw_text or "").strip()
+    if not _looks_like_session_uuid(text):
+        return text, None
+    resolver = getattr(manager, "resolve_session_name_by_uuid", None)
+    if not callable(resolver):
+        return text, None
+    try:
+        resolved = resolver(text)
+    except Exception as exc:
+        return None, f"按 UUID 查找会话出错（{exc}）"
+    resolved_name = str(resolved or "").strip()
+    if not resolved_name:
+        return None, None
+    return resolved_name, None
+
+
 def search_sessions(query, limit=10, session=None, cancel_event=None):
     keyword = str(query or "").strip()
     if not keyword:
@@ -5813,6 +5845,17 @@ def search_sessions(query, limit=10, session=None, cancel_event=None):
         limit_n = 10
     limit_n = max(1, min(50, limit_n))
     session_name = str(session or "").strip() or None
+    if session_name:
+        resolved_name, resolve_error = _resolve_uuid_to_session_name(manager, session_name)
+        if resolve_error:
+            return f"🚨 全文检索失败：{resolve_error}。"
+        if resolved_name is None:
+            return (
+                f"🚨 没有找到 UUID 为「{session_name}」的会话，"
+                "该 UUID 在数据库中无对应会话，请确认 ID 是否正确"
+                "（可先用 list_sessions 查看会话及其 session_uuid）。"
+            )
+        session_name = resolved_name
     try:
         rows = manager.search_messages(
             keyword, limit=limit_n, session_name=session_name
@@ -6822,6 +6865,7 @@ def list_sessions(
         results.append({
             "session_name": name,
             "display_name": display_name,
+            "session_uuid": str(item.get("uid") or ""),
             "source": source,
             "is_secretary": source == "SECRETARY",
             "workdir": item_wd,
@@ -6870,11 +6914,17 @@ def read_session(
     include_tool_calls=True,
     cancel_event=None,
 ):
-    """读取指定会话的压缩记忆摘要与时间线消息（秘书专用，只读分析）。"""
+    """读取指定会话的压缩记忆摘要与时间线消息（秘书专用，只读分析）。
+
+    target 可以是会话名（session_name）、显示名，或用户粘贴来的完整会话 UUID
+    （36 位，形如 ff49ffff-0efe-4b3b-8ce5-cd7f1c064306）。传 UUID 时先反查成
+    真实会话名，再走「会话名精确 → 显示名精确 → 显示名忽略大小写 → 子串」匹配链。
+    纯只读，不产生任何写操作。
+    """
     _raise_if_cancelled(cancel_event)
     target_text = str(target or "").strip()
     if not target_text:
-        return "🚨 读取会话失败：target（会话名或显示名）不能为空。"
+        return "🚨 读取会话失败：target（会话名、显示名或会话 UUID）不能为空。"
 
     try:
         from core import app_context
@@ -6884,6 +6934,19 @@ def read_session(
         return f"🚨 读取会话失败：{exc}"
     if manager is None:
         return "🚨 读取会话失败：会话存储尚未初始化。"
+
+    # 用户可能把另一个会话的 UUID 直接粘贴过来，这里先把 UUID 反查成真实会话名，
+    # 再继续走下面的「会话名/显示名」匹配链；反查不到直接给友好提示。
+    if _looks_like_session_uuid(target_text):
+        resolved_uuid_name, resolve_error = _resolve_uuid_to_session_name(manager, target_text)
+        if resolve_error:
+            return f"🚨 读取会话失败：{resolve_error}。"
+        if resolved_uuid_name is None:
+            return (
+                f"没有找到 UUID 为「{target_text}」的会话，请确认 ID 是否正确。"
+                "可先用 list_sessions 查看各会话的 session_uuid。"
+            )
+        target_text = resolved_uuid_name
 
     try:
         all_sessions = list(
@@ -7074,6 +7137,65 @@ def read_session(
         "has_more_after": end < total,
         "messages": trimmed,
     })
+
+
+def read_session_by_id(
+    session_uuid="",
+    limit=30,
+    offset=0,
+    from_end=True,
+    include_summary=True,
+    include_tool_calls=True,
+    cancel_event=None,
+):
+    """按会话 UUID 读取另一个会话的摘要与对话内容（只读，普通会话也可用）。
+
+    与 read_session 的区别：本工具只接受完整 36 位会话 UUID 精确匹配，
+    不接受会话名/显示名/模糊子串，因此「必须拿到 ID 才能读」，适合用户
+    把某个会话的 ID 复制到别的对话里、让当前 Agent 去查看那个会话的场景。
+    会话列表右键「复制会话 ID」得到的就是这个值。
+    """
+    _raise_if_cancelled(cancel_event)
+    raw = str(session_uuid or "").strip()
+    if not raw:
+        return "🚨 读取会话失败：session_uuid（完整会话 UUID）不能为空。"
+    if not _looks_like_session_uuid(raw):
+        return (
+            f"🚨 读取会话失败：「{raw}」不是合法的会话 UUID。"
+            "本工具只接受完整 36 位 UUID（形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx）；"
+            "若要按会话名或显示名读取，请改用 read_session（仅秘书会话可用）。"
+        )
+
+    try:
+        from core import app_context
+
+        manager = app_context.get_manager()
+    except Exception as exc:
+        return f"🚨 读取会话失败：{exc}"
+    if manager is None:
+        return "🚨 读取会话失败：会话存储尚未初始化。"
+
+    resolver = getattr(manager, "resolve_session_name_by_uuid", None)
+    if not callable(resolver):
+        return "🚨 读取会话失败：当前版本不支持按会话 UUID 定位。"
+    try:
+        resolved_name = resolver(raw)
+    except Exception as exc:
+        return f"🚨 读取会话失败：{exc}"
+    if not resolved_name:
+        return f"没有找到 UUID 为「{raw}」的会话，请确认 ID 是否正确。"
+
+    # 复用 read_session 的完整读取与脱敏逻辑：解析出的会话名一定精确命中，
+    # 不会落入它的模糊匹配分支。
+    return read_session(
+        target=resolved_name,
+        limit=limit,
+        offset=offset,
+        from_end=from_end,
+        include_summary=include_summary,
+        include_tool_calls=include_tool_calls,
+        cancel_event=cancel_event,
+    )
 
 
 def manage_memory(

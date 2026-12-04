@@ -677,6 +677,9 @@ export interface SessionInfo {
   name: string;
   // 不可变主键 sessions.id（按回合撤销的稳定归属标识；旧后端缺省为 undefined）
   session_id?: number;
+  // 会话 UUID（session_uuid 列，36 位 uuid4 字符串）：跨会话引用的稳定标识，
+  // 与整数主键 session_id 用途不同，不随会话重命名/迁移变化
+  session_uuid?: string;
   display_name: string;
   count: number;
   workdir: string;
