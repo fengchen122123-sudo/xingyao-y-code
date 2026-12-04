@@ -21,7 +21,11 @@ def _fake_install_dir(tmp_path):
 
 @pytest.fixture()
 def patched_env(tmp_path, monkeypatch):
-    calls = {"user_path": [], "system_path": [], "shortcut": [], "registry": []}
+    original_remove_shortcut = ycode_uninstall.remove_shortcut
+    calls = {
+        "user_path": [], "system_path": [], "shortcut": [], "registry": [],
+        "original_remove_shortcut": original_remove_shortcut,
+    }
     monkeypatch.setattr(
         ycode_uninstall, "remove_from_user_path",
         lambda d, log=print: calls["user_path"].append(d))
@@ -40,6 +44,12 @@ def patched_env(tmp_path, monkeypatch):
     monkeypatch.delenv("YCODE_DATA_DIR", raising=False)
     monkeypatch.setattr(
         ycode_uninstall, "get_common_desktop_dir", lambda: str(tmp_path / "PublicDesktop"))
+    monkeypatch.setattr(
+        ycode_uninstall, "get_start_menu_programs_dir",
+        lambda: str(tmp_path / "StartMenu" / "Programs"))
+    monkeypatch.setattr(
+        ycode_uninstall, "get_common_start_menu_programs_dir",
+        lambda: str(tmp_path / "CommonStartMenu" / "Programs"))
     monkeypatch.setattr(
         ycode_uninstall.os.path, "expanduser", lambda p: str(tmp_path / "home"))
     return calls
@@ -103,6 +113,40 @@ def test_machine_scope_uninstall_uses_system_locations(tmp_path, patched_env):
     assert hives == {winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER}
     all_dirs = set().union(*(dirs for _, dirs in patched_env["shortcut"]))
     assert str(tmp_path / "PublicDesktop") in all_dirs
+
+
+@pytest.mark.parametrize(
+    ("scope", "common_shortcuts_exist"),
+    [("user", True), ("machine", False)],
+    ids=["user-keeps-common-directory", "machine-cleans-common-directory"],
+)
+def test_uninstall_removes_start_menu_shortcuts(tmp_path, patched_env, monkeypatch,
+                                                scope, common_shortcuts_exist):
+    install_dir = _fake_install_dir(tmp_path)
+    # 恢复 fixture 替换前的真实删除函数，直接验证快捷方式文件是否被移除。
+    monkeypatch.setattr(
+        ycode_uninstall, "remove_shortcut", patched_env["original_remove_shortcut"])
+    user_start_menu = tmp_path / "StartMenu" / "Programs"
+    common_start_menu = tmp_path / "CommonStartMenu" / "Programs"
+    for directory in (user_start_menu, common_start_menu):
+        directory.mkdir(parents=True)
+        for name in ("星瑶code.lnk", "Y-code.lnk"):
+            (directory / name).write_text("shortcut", encoding="utf-8")
+    unrelated = user_start_menu / "OtherApp.lnk"
+    unrelated.write_text("keep", encoding="utf-8")
+    monkeypatch.setattr(
+        ycode_uninstall, "get_start_menu_programs_dir", lambda: str(user_start_menu))
+    monkeypatch.setattr(
+        ycode_uninstall, "get_common_start_menu_programs_dir",
+        lambda: str(common_start_menu))
+
+    run_uninstall(str(install_dir), scope=scope, delete_config=False,
+                  log=lambda m: None)
+
+    for name in ("星瑶code.lnk", "Y-code.lnk"):
+        assert not (user_start_menu / name).exists()
+        assert (common_start_menu / name).exists() is common_shortcuts_exist
+    assert unrelated.read_text(encoding="utf-8") == "keep"
 
 
 def test_detect_scope_machine_from_registry(tmp_path, monkeypatch):
