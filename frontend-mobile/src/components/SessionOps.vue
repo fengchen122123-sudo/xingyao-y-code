@@ -6,6 +6,7 @@
         <div class="menui" @click="openModel"><svg class="i lg"><use href="#i-chip" /></svg>切换模型<span class="cur mono">{{ shortModel }} <svg class="i sm"><use href="#i-chev-r" /></svg></span></div>
         <div class="menui" @click="openPerm"><svg class="i lg"><use href="#i-shield" /></svg>切换权限档位<span class="cur mono">{{ store.permissionMode }} <svg class="i sm"><use href="#i-chev-r" /></svg></span></div>
         <div v-if="canInsert" class="menui" @click="openMore"><svg class="i lg"><use href="#i-more" /></svg>更多操作<span class="cur">技能 · MCP · 文件 <svg class="i sm"><use href="#i-chev-r" /></svg></span></div>
+        <div class="menui" @click="copySessionId"><svg class="i lg"><use href="#i-copy" /></svg>复制会话 ID</div>
         <div class="menui" @click="startRename"><svg class="i lg"><use href="#i-pencil" /></svg>重命名</div>
         <div class="menui" @click="doClear"><svg class="i lg"><use href="#i-broom" /></svg>清空历史</div>
         <div class="menui" @click="doExport"><svg class="i lg"><use href="#i-download" /></svg>导出 Markdown</div>
@@ -111,6 +112,7 @@
 import { computed, ref, watch, type Ref } from 'vue';
 import { showConfirmDialog, showFailToast, showToast } from 'vant';
 import { useAppStore, type SessionItem } from '../stores/app';
+import { copyText } from '../utils/clipboard';
 
 const props = defineProps<{ show: boolean; target: SessionItem | null; canInsert?: boolean }>();
 const emit = defineEmits<{
@@ -267,6 +269,20 @@ function startRename() {
   if (!props.target) return;
   renTitle.value = props.target.display_name;
   openChild(renDlg);
+}
+
+/** 复制会话 ID：贴到其它会话里即可让 Agent 按 ID 读取这个会话。 */
+async function copySessionId() {
+  if (!props.target) return;
+  const uuid = String(props.target.session_uuid || '').trim();
+  if (!uuid) {
+    showToast('该会话暂无会话 ID');
+    return;
+  }
+  const ok = await copyText(uuid);
+  emit('close');
+  if (ok) showToast('会话 ID 已复制');
+  else showToast('复制失败，请重试');
 }
 
 async function doRename() {

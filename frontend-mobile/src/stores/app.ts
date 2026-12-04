@@ -58,6 +58,8 @@ export interface SessionItem {
   workdir: string;
   is_global: boolean;
   updated_at: string;
+  /** 会话稳定标识（完整 36 位 UUID）：改名不变，可复制给其它会话按 ID 读取。 */
+  session_uuid?: string;
 }
 
 export interface SessionGroup {
