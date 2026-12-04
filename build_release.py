@@ -47,6 +47,10 @@ def parse_args():
         "--no-split-parts", action="store_true",
         help="跳过步骤 4.7 的 Gitee Release 分卷切割（产物不经 Gitee 分发时用）。",
     )
+    parser.add_argument(
+        "--inno", action="store_true",
+        help="额外使用 Inno Setup 生成安装包",
+    )
     return parser.parse_args()
 
 
@@ -760,6 +764,41 @@ def step4_build_full_setup(pyinstaller_bin, project_dir, payload_zip, uninstall_
     )
 
 
+def step_build_inno_setup(project_dir):
+    """使用 Inno Setup 编译安装包；未安装编译器时返回 None，由调用方决定是否继续。"""
+    print("\n[可选步骤] 正在使用 Inno Setup 编译安装包...")
+    iscc_candidates = [
+        r"C:\Program Files\Inno Setup 7\ISCC.exe",
+        r"C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+        r"C:\Program Files\Inno Setup 6\ISCC.exe",
+    ]
+    iscc_bin = next((path for path in iscc_candidates if os.path.isfile(path)), None)
+    if not iscc_bin:
+        print("⚠️ 未找到 Inno Setup 编译器 ISCC.exe，跳过 Inno 安装包构建。")
+        print("   请安装 Inno Setup 6/7，或将 ISCC.exe 放到常见安装目录后重试。")
+        return None
+
+    script_path = os.path.join(project_dir, "packaging", "ycode_inno.iss")
+    result = subprocess.run(
+        [iscc_bin, script_path], cwd=project_dir,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace",
+    )
+    if result.returncode != 0:
+        # 编译日志可能很长，只显示末尾，便于定位实际错误。
+        output_tail = "\n".join((result.stdout or "").splitlines()[-30:])
+        print(f"❌ Inno Setup 编译失败（退出码 {result.returncode}），错误日志尾部：")
+        print(output_tail or "（编译器未输出错误日志）")
+        raise RuntimeError(f"Inno Setup 编译失败，退出码 {result.returncode}")
+
+    # 与 packaging/ycode_inno.iss 的 OutputDir / OutputBaseFilename 保持一致。
+    output_path = os.path.join(project_dir, "dist", "XingYaoCode-inno.exe")
+    if not os.path.isfile(output_path):
+        raise RuntimeError(f"Inno Setup 返回成功，但未找到安装包：{output_path}")
+    print(f"✅ Inno 安装包生成成功：{output_path}（{format_size_mb(output_path)}）")
+    return output_path
+
+
 def versioned_setup_name(base, version):
     if base == "ycode_setup":
         return f"XingYaoCode-{version}"
@@ -1037,7 +1076,7 @@ def step4c_make_release_parts(project_dir, version, cli_only):
     print(f"✔ 上传指引已生成: {notes_path}")
 
 
-def step5_summary(project_dir, cli_only, version):
+def step5_summary(project_dir, cli_only, version, inno_setup=None):
     print("\n[步骤 5/5] 校验构建产物...")
     rows = [
         (os.path.join("dist", "ycode", "Y-code.exe"), "GUI 主程序 (窗口版)"),
@@ -1048,6 +1087,8 @@ def step5_summary(project_dir, cli_only, version):
     if not cli_only:
         rows.append((os.path.join("dist", f"{versioned_setup_name('ycode_setup', version)}.exe"),
                      "主安装包 (GUI + 可选 CLI)"))
+    if inno_setup:
+        rows.append((os.path.relpath(inno_setup, project_dir), "Inno Setup 安装包"))
 
     print("\n" + "=" * 64)
     print("📦 构建产物一览")
@@ -1150,11 +1191,14 @@ def build():
     if not args.cli_only:
         step4_build_full_setup(pyinstaller_bin, project_dir, payload_zip, uninstall_exe)
 
+    # Inno 是额外的安装包格式，不替换现有 tkinter 安装器；未安装时仅告警并继续。
+    inno_setup = step_build_inno_setup(project_dir) if args.inno else None
+
     version = read_project_version(project_dir)
     step4b_rename_setups(project_dir, version, args.cli_only)
     if not args.no_split_parts:
         step4c_make_release_parts(project_dir, version, args.cli_only)
-    step5_summary(project_dir, args.cli_only, version)
+    step5_summary(project_dir, args.cli_only, version, inno_setup=inno_setup)
 
 
 if __name__ == "__main__":

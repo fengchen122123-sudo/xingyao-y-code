@@ -1,0 +1,52 @@
+# -*- coding: utf-8 -*-
+"""一次性脚本：调用 TokenRhythm 接口随机生成一张 1:1 图片并下载到本地"""
+import os
+import random
+import sys
+import requests
+
+API_KEY = os.environ.get("TOKENRHYTHM_API_KEY")
+if not API_KEY:
+    print("ERROR: TOKENRHYTHM_API_KEY 未设置")
+    sys.exit(1)
+
+# 随机创意提示词池
+PROMPTS = [
+    "一只戴宇航员头盔的橘猫漂浮在绚烂星空中，电影感光效，细节丰富",
+    "清晨薄雾中的山水梯田，金色阳光穿透云层，胶片质感，超高清",
+    "赛博朋克风格的城市夜景，霓虹灯倒映在积水的街道上，一个撑伞的行人",
+    "深蓝色海底中发光的水母群，梦幻生物荧光，暗调背景，高清细节",
+    "热气球群漂浮在日出时分的红色砂岩峡谷上空，暖色调，风光摄影",
+    "一只机械朋克风格的凤凰停在古树枝头，齿轮与羽毛交织，蒸汽朋克插画",
+    "雪后森林中的小木屋，窗户透出温暖的橙光，星空下炊烟袅袅",
+    "抽象流体艺术，翡翠绿与鎏金交织的大理石纹理，奢华质感，4k",
+]
+
+prompt = random.choice(PROMPTS)
+print("PROMPT:", prompt)
+
+resp = requests.post(
+    "https://tokenrhythm.studio/v1/images/generations",
+    headers={"Authorization": f"Bearer {API_KEY}"},
+    json={
+        "model": "qwen-image-2.0",
+        "prompt": prompt,
+        "n": 1,
+        "size": "1024x1024",
+        "response_format": "url",
+    },
+    timeout=180,
+)
+resp.raise_for_status()
+d = resp.json()
+url = d["data"][0]["url"]
+print("URL:", url)
+print("COST:", d.get("cost_cny"))
+
+# 签名链接 24 小时过期，立刻下载转存
+img = requests.get(url, timeout=120)
+img.raise_for_status()
+out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "generated_image.png")
+with open(out_path, "wb") as f:
+    f.write(img.content)
+print("SAVED:", out_path, len(img.content), "bytes")
