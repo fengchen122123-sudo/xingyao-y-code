@@ -382,3 +382,107 @@ def test_cwd_blocked_reason_none_in_source_env(source_env, tmp_path):
     install_like.mkdir()
     assert self_protect.install_root() is None
     assert self_protect.cwd_blocked_reason(install_like) is None
+
+
+# ---------------------------------------------------------------------------
+# 命令层：相对路径、8.3 短名与 UNC 扩展前缀回归
+# ---------------------------------------------------------------------------
+
+
+def test_blocked_command_reason_relative_path_into_internal(packaged_install, monkeypatch):
+    """安装根作为 cwd 时，不能经相对路径访问 _internal。"""
+    monkeypatch.setattr(self_protect.os, "getcwd", lambda: str(packaged_install))
+    _assert_blocked("python _internal/extract.py")
+    _assert_blocked(r"type _internal\base_library.zip")
+    _assert_blocked(r"copy _internal\prompts.bin C:\tmp")
+    _assert_blocked("cd _internal && dir")
+
+
+def test_blocked_command_reason_relative_path_allows_user_dirs(packaged_install, monkeypatch):
+    """安装根里的用户目录仍可使用相对路径。"""
+    monkeypatch.setattr(self_protect.os, "getcwd", lambda: str(packaged_install))
+    _assert_allowed("python mytemp/script.py")
+    _assert_allowed(r"type mytemp\notes.md")
+
+
+def test_blocked_command_reason_relative_dotdot_escape(packaged_install, monkeypatch):
+    """点号或 .. 绕行最终落回安装产物时同样拦截。"""
+    monkeypatch.setattr(self_protect.os, "getcwd", lambda: str(packaged_install))
+    _assert_blocked(r"python .\_internal\extract.py")
+    _assert_blocked(rf"python ..\{packaged_install.name}\_internal\extract.py")
+
+
+def test_blocked_command_reason_relative_path_no_cwd_change(packaged_install, monkeypatch, tmp_path):
+    """安装根之外的同名相对路径属于用户项目，不应误伤。"""
+    project = tmp_path / "workspace"
+    project.mkdir()
+    monkeypatch.setattr(self_protect.os, "getcwd", lambda: str(project))
+    _assert_allowed("python _internal/extract.py")
+
+
+def test_blocked_command_reason_short_name_install_dir(packaged_install, monkeypatch):
+    """安装根目录的 8.3 短名不能绕过 _internal 保护。"""
+    monkeypatch.setattr(
+        self_protect,
+        "_win32_long_path",
+        lambda path: str(packaged_install)
+        if str(path).replace("/", "\\").lower() == str(packaged_install.parent / "XINGYU~1").lower()
+        else str(path),
+    )
+    parent = _parent_text(packaged_install)
+    _assert_blocked(rf"dir {parent}\XINGYU~1\_internal")
+    _assert_blocked(rf"type {parent}\XINGYU~1\_internal\base_library.zip")
+
+
+def test_blocked_command_reason_short_name_program_files(packaged_install, monkeypatch, tmp_path):
+    """Program Files 的 8.3 短名位于安装根上层时也要展开。"""
+    program_files = tmp_path / "Program Files"
+    install_dir = program_files / "XingYuan"
+    (install_dir / "_internal").mkdir(parents=True)
+    monkeypatch.setattr(sys, "executable", str(install_dir / "XingYuan.exe"))
+    monkeypatch.setattr(
+        self_protect,
+        "_win32_long_path",
+        lambda path: str(program_files)
+        if str(path).replace("/", "\\").lower() == str(tmp_path / "PROGRA~1").lower()
+        else str(path),
+    )
+    _assert_blocked(rf"type {tmp_path}\PROGRA~1\XingYuan\_internal\base_library.zip")
+
+
+def test_blocked_command_reason_short_name_allows_user_tilde_files(packaged_install):
+    """用户文件名中的普通波浪号不是 8.3 短名。"""
+    root = _root_text(packaged_install)
+    _assert_allowed(rf"type {root}\my~notes.txt")
+    _assert_allowed(rf"type {root}\notes~draft.txt")
+
+
+def test_blocked_command_reason_short_name_sibling_not_blocked(packaged_install):
+    """短名处理不能把安装根的兄弟目录误判为安装根。"""
+    root = _root_text(packaged_install)
+    _assert_allowed(rf"dir {root}2\_internal")
+
+
+def test_blocked_command_reason_unc_extended_drive(packaged_install):
+    """UNC 扩展盘符前缀不能绕过安装产物保护。"""
+    root = _root_text(packaged_install)
+    _assert_blocked(rf"dir \\?\{root}\_internal")
+    _assert_blocked(rf"type \\?\{root}\_internal\base_library.zip")
+
+
+def test_blocked_command_reason_unc_extended_quoted(packaged_install):
+    """带引号的 UNC 扩展盘符路径同样拦截。"""
+    root = _root_text(packaged_install)
+    _assert_blocked(rf'dir "\\?\{root}\_internal"')
+
+
+def test_blocked_command_reason_unc_allows_install_root(packaged_install):
+    """UNC 扩展盘符指向安装根本身时仍按用户工作区放行。"""
+    root = _root_text(packaged_install)
+    _assert_allowed(rf"dir \\?\{root}")
+
+
+def test_blocked_command_reason_unc_allows_unrelated(packaged_install):
+    """无关扩展盘符与普通网络共享路径不受安装目录保护影响。"""
+    _assert_allowed(r"dir \\?\C:\Users\someone")
+    _assert_allowed(r"dir \\server\share\folder")

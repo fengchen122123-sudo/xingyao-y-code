@@ -42,6 +42,17 @@ _SPEC_DIR = globals().get('SPECPATH') or os.path.dirname(os.path.abspath(globals
 if _SPEC_DIR not in sys.path:
     sys.path.insert(0, _SPEC_DIR)
 
+# 提示词混淆容器存在性硬校验：本文件可能被绕过 build_release.py 直接执行
+# （pyinstaller ycode.spec）。那时 packaging/prompts.bin 尚未生成，PyInstaller
+# 只会在 Analysis 阶段抛一个不易定位的缺文件错。这里提前给出明确指引。
+_PROMPT_PACK = os.path.join(_SPEC_DIR, 'packaging', 'prompts.bin')
+if not os.path.isfile(_PROMPT_PACK):
+    raise SystemExit(
+        '[ycode.spec] 缺少 packaging/prompts.bin：系统提示词混淆容器尚未生成。\n'
+        '请使用 python build_release.py 走完整打包流程（其 step0c 会生成该容器），\n'
+        '不要直接对本 spec 运行 pyinstaller。'
+    )
+
 from packaging_datas import (  # noqa: E402  (须在 sys.path 补好之后)
     filter_hidden_imports,
     strip_bloat_datas,
