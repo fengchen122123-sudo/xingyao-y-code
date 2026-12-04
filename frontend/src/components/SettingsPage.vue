@@ -664,6 +664,14 @@
                 <div v-if="!archiveBatchMode" class="archive-actions">
                   <button
                     class="secondary-button compact"
+                    data-test="session-archive-copy-id"
+                    :title="s.session_uuid
+                      ? '复制此会话 ID，可贴到其它对话让 Agent 按 ID 读取'
+                      : '该会话暂无会话 ID'"
+                    @click="copyArchivedSessionId(s)"
+                  >{{ copiedArchiveId === s.name ? '已复制' : '复制 ID' }}</button>
+                  <button
+                    class="secondary-button compact"
                     data-test="session-archive-restore-btn"
                     title="取消归档，恢复到会话列表"
                     @click="restoreArchivedSession(s.name)"
@@ -944,9 +952,44 @@ function restoreArchivedSession(name: string) {
   void store.unarchiveSession(name);
 }
 
+/** 复制归档会话的 UUID：贴到其它对话里即可让 Agent 按 ID 读取该会话。 */
+async function copyArchivedSessionId(s: { name: string; session_uuid?: string }) {
+  const uuid = (s.session_uuid || '').trim();
+  if (!uuid) {
+    store.notifyModal('复制会话 ID', '该会话暂无会话 ID，请重启应用后再试。');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(uuid);
+  } catch {
+    // 剪贴板不可用时降级：回退到 execCommand（旧内核兼容）
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = uuid;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch {
+      store.notifyModal('复制会话 ID', '剪贴板不可用，请手动复制：' + uuid);
+      return;
+    }
+  }
+  copiedArchiveId.value = s.name;
+  if (archiveCopyTimer) clearTimeout(archiveCopyTimer);
+  archiveCopyTimer = setTimeout(() => {
+    if (copiedArchiveId.value === s.name) copiedArchiveId.value = '';
+  }, 2000);
+}
+
 const archiveBatchMode = ref(false);
 const archiveSelected = ref<string[]>([]);
 const archiveBusy = ref(false);
+// 归档行「已复制 ID」的短暂反馈（2 秒后自动消失，复用按钮文案切换）
+const copiedArchiveId = ref('');
+let archiveCopyTimer: ReturnType<typeof setTimeout> | null = null;
 
 const archiveAllSelected = computed(() => {
   const total = orderedArchivedSessions.value.length;

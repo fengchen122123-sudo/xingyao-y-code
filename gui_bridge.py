@@ -4833,6 +4833,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     secretary_group["sessions"].append({
                         "name": name,
                         "session_id": s.get("id"),
+                        "session_uuid": s.get("uid") or "",
                         "display_name": sec_name,
                         "secretary_name": sec_name,
                         "secretary_persona": secretary.get_secretary_persona(name),
@@ -4853,6 +4854,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     global_group["sessions"].append({
                         "name": name,
                         "session_id": s.get("id"),
+                        "session_uuid": s.get("uid") or "",
                         "display_name": display,
                         "count": msg_count,
                         "workdir": "GLOBAL",
@@ -4865,6 +4867,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 s_info = {
                     "name": name,
                     "session_id": s.get("id"),
+                    "session_uuid": s.get("uid") or "",
                     "display_name": display,
                     "count": msg_count,
                     "workdir": wdir_norm,
@@ -4922,6 +4925,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 entry = {
                     "name": name,
                     "session_id": s.get("id"),
+                    "session_uuid": s.get("uid") or "",
                     "display_name": display_name,
                     "count": s.get("count", 0),
                     "workdir": "GLOBAL" if is_global else _resolve_real_path(wdir),

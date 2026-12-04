@@ -400,7 +400,11 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
                 },
                 "session": {
                     "type": "string",
-                    "description": "可选：限定只在某个会话（按会话名）内检索，不传则跨全部会话",
+                    "description": (
+                        "可选：限定只在某个会话内检索，可传会话名或完整会话 UUID"
+                        "（36 位，形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx），"
+                        "不传则跨全部会话"
+                    ),
                 },
             }, ["query"]),
             execute=tools.search_sessions,
@@ -659,8 +663,10 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
             description=(
                 "按项目目录或可选关键词浏览历史会话（秘书专用，只读）：不需要必填关键词，"
                 "适合复盘某个项目近期做了什么、总结今天/本周进度或定位具体会话。"
-                "返回按更新时间倒序的 session_name、display_name、workdir、消息数、"
-                "最近更新时间与记忆摘要预览（JSON 字符串）。"
+                "返回按更新时间倒序的 session_name、display_name、session_uuid、workdir、"
+                "消息数、最近更新时间与记忆摘要预览（JSON 字符串）。"
+                "session_uuid 是完整会话 UUID（36 位），可直接回传给用户，也可作为 "
+                "read_session 的 target 或 search_sessions 的 session 入参。"
             ),
             input_schema=_schema({
                 "workdir": {"type": "string", "default": "", "description": "按项目目录过滤，或填 GLOBAL 查通用会话；留空查全部项目"},
@@ -680,12 +686,20 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
             name="read_session",
             description=(
                 "读取某个历史会话的完整背景摘要与对话消息（秘书专用，只读分析）："
-                "target 传 session_name 或显示名，自动剔除系统运行后缀并对敏感信息脱敏。"
+                "target 传 session_name、显示名，或完整会话 UUID"
+                "（36 位，形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx），"
+                "自动剔除系统运行后缀并对敏感信息脱敏。"
                 "默认从会话末尾倒推读取最新 limit 条消息，支持 offset 分页回看更早对话。"
                 "先 list_sessions/search_conversations 定位会话名，再用本工具深度分析。"
             ),
             input_schema=_schema({
-                "target": {"type": "string", "description": "目标会话的 session_name 或显示名（必填）"},
+                "target": {
+                    "type": "string",
+                    "description": (
+                        "目标会话的 session_name、显示名，或完整会话 UUID"
+                        "（36 位，形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx）（必填）"
+                    ),
+                },
                 "limit": {"type": "integer", "default": 30, "minimum": 1, "maximum": 80, "description": "最多读取的消息条数（1..80，默认 30）"},
                 "offset": {"type": "integer", "default": 0, "minimum": 0, "description": "分页偏移量（from_end=true 时表示跳过末尾多少条）"},
                 "from_end": {"type": "boolean", "default": True, "description": "true=从末尾最新消息倒数读取（默认），false=从头顺读"},
@@ -697,6 +711,34 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
             requires_permission=False,
             parallel_safe=True,
             activity_description="读取历史会话详情",
+            side_effect_scope="none",
+        ),
+        ToolSpec(
+            name="read_session_by_id",
+            description=(
+                "按会话 UUID 读取另一个会话的背景摘要与对话消息（只读）。"
+                "session_uuid 必须是完整 36 位会话 UUID"
+                "（形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx），不接受会话名或模糊匹配。"
+                "用户在会话列表右键「复制会话 ID」得到该值，把它贴到当前对话即可让本工具读取那个会话。"
+                "默认从会话末尾倒推读取最新 limit 条消息，支持 offset 分页回看更早对话。"
+                "读取结果已剔除系统运行后缀并对敏感信息脱敏。"
+            ),
+            input_schema=_schema({
+                "session_uuid": {
+                    "type": "string",
+                    "description": "目标会话的完整 UUID（36 位，形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx）（必填）",
+                },
+                "limit": {"type": "integer", "default": 30, "minimum": 1, "maximum": 80, "description": "最多读取的消息条数（1..80，默认 30）"},
+                "offset": {"type": "integer", "default": 0, "minimum": 0, "description": "分页偏移量（from_end=true 时表示跳过末尾多少条）"},
+                "from_end": {"type": "boolean", "default": True, "description": "true=从末尾最新消息倒数读取（默认），false=从头顺读"},
+                "include_summary": {"type": "boolean", "default": True, "description": "是否返回该会话的压缩记忆摘要与代次索引"},
+                "include_tool_calls": {"type": "boolean", "default": True, "description": "是否保留工具调用名与精简工具输出"},
+            }, ["session_uuid"]),
+            execute=tools.read_session_by_id,
+            read_only=True,
+            requires_permission=False,
+            parallel_safe=True,
+            activity_description="按会话 ID 读取会话",
             side_effect_scope="none",
         ),
         ToolSpec(
