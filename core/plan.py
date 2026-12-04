@@ -894,6 +894,112 @@ def plan_retry(item_id: str, force: bool = False) -> str:
     )
 
 
+def plan_cancel_all(
+    reason: str = "用户取消了计划",
+    *,
+    clear_after: bool = True,
+    event_callback: PlanEventCallback | None = None,
+) -> str:
+    """取消整份计划，正在执行的任务一并结束（计划/Plan 的「关闭入口」）。
+
+    为什么不能只调 ``scheduler.cancel_all()``：
+    1. 计划门禁（core/harness/tool_pipeline.py 的 has_pending_plan）的判定是
+       ``any(item.get("status") != "completed" for item in plan.snapshot())``，
+       被标记为 cancelled 的项依然满足这个条件。所以「只把状态改成 cancelled」
+       并不解除锁死：模型仍被要求携带 plan_item_id，写类工具全部被拒，
+       连 plan_write 重建计划也会被「不能重建已有执行记录」挡住。
+       因此 clear_after=True 时必须真正清空计划项，门禁才会随之解除。
+    2. cancel_all 只回写 status，execution_mode / takeover_turn_id /
+       takeover_required / takeover_sequence / handoff_task_id /
+       handoff_reason / owner 这些执行租约字段会残留；残留的
+       takeover_required=True 会让 plan_resume_takeover 仍把该项当作可恢复
+       接管项，等于计划没真正结束。因此这里在取消后逐个清空租约字段。
+
+    Args:
+        reason: 取消原因，会写入每个被取消项的 error 字段。
+        clear_after: True（默认）取消后清空计划项，彻底解除门禁；False 只把项
+            标记为 cancelled 并保留历史记录（门禁仍生效，仅用于审计/回看）。
+        event_callback: 计划事件回调，非空时补发 plan_updated 让 GUI 面板刷新。
+    """
+    from core.task_scheduler import get_default_scheduler
+
+    scheduler = get_default_scheduler()
+    plan = scheduler.plan
+    session_id = str(plan.session_id or get_bound_plan_session() or "")
+    snapshot = plan.snapshot()
+    if not snapshot:
+        return "当前没有计划项，无需取消。"
+
+    active_ids = [
+        str(item["id"])
+        for item in snapshot
+        if item.get("status") in {"pending", "in_progress", "blocked"}
+    ]
+    # 租约清理范围不能只取 active_ids：release_takeover_for_turn(cancelled=True)
+    # 会写出 status=cancelled 且 takeover_required=True 的项（见 task_scheduler），
+    # 这类项不在 active_ids 里，若不清理，plan_resume_takeover 仍能把它恢复，
+    # 等于「取消后又活了」。因此凡是残留租约字段的项都要一并清空。
+    lease_ids = [
+        str(item["id"])
+        for item in snapshot
+        if item.get("takeover_required")
+        or str(item.get("execution_mode") or "")
+        or str(item.get("takeover_turn_id") or "")
+        or str(item.get("handoff_task_id") or "")
+        or str(item.get("owner") or "")
+    ]
+    cancelled = scheduler.cancel_all(reason)
+    # cancel_all 只改 status；租约字段必须显式清空，否则 takeover_required=True
+    # 残留会让 plan_resume_takeover 继续把该项当成可恢复接管项。
+    # 返回 None 表示 CAS 未命中（该项已被并发改写），属正常情况，不视为错误。
+    for item_id in dict.fromkeys(active_ids + lease_ids):
+        plan.transition_execution(
+            item_id,
+            execution_mode="",
+            takeover_turn_id="",
+            takeover_required=False,
+            takeover_sequence=0,
+            handoff_task_id="",
+            handoff_reason="",
+            owner="",
+        )
+    if session_id:
+        suppress_plan_auto_continue(session_id)
+
+    if clear_after:
+        plan.clear()
+    if event_callback is not None:
+        event_callback("plan_updated", {
+            "items": plan.snapshot(),
+            "live_only": True,
+        })
+
+    if clear_after:
+        head = (
+            f"整份计划已取消：{cancelled} 项未完成任务已停止并标记为 cancelled。"
+            if cancelled
+            else "整份计划已取消：当前没有正在执行或待执行的任务。"
+        )
+        return (
+            f"{head}计划已清空，后续对话不再受计划约束，可以重新规划。"
+        )
+
+    remaining = len(plan.snapshot())
+    kept = [
+        item for item in plan.snapshot() if item.get("status") != "completed"
+    ]
+    tail = (
+        f"保留了 {remaining} 项历史记录，可用 plan_read 回看。"
+        f"注意：仍有 {len(kept)} 项非 completed 项留在计划中，计划门禁依然生效；"
+        "如需彻底解除，请再次调用 plan_cancel_all(clear_after=True)。"
+        if kept
+        else f"保留了 {remaining} 项历史记录（全部为 completed），计划门禁已不再生效。"
+    )
+    return (
+        f"已取消 {cancelled} 项未完成任务并清空其执行租约；{tail}"
+    )
+
+
 def plan_resume_takeover(
     item_id: str,
     *,
