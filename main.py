@@ -1130,8 +1130,7 @@ def _command_shell_options_for_completion(ttl: float = 5.0):
 
 def _cancel_active_turn() -> None:
     from core.tools import subagent_manager
-    from core.task_scheduler import get_default_scheduler
-    from core.plan import suppress_plan_auto_continue
+    from core.plan import plan_cancel_all
 
     if active_cancel_event is not None:
         active_cancel_event.set()
@@ -1140,10 +1139,12 @@ def _cancel_active_turn() -> None:
     if active_turn_id is not None:
         permission_broker.cancel_turn(active_turn_id)
         subagent_manager.cancel_foreground(current_session, active_turn_id)
-    get_default_scheduler().cancel_all()
-    # 用户主动取消：抑制计划续推 nudge，否则下一个回合收尾时
-    # “计划尚未执行完毕”会把刚取消的任务复活
-    suppress_plan_auto_continue(current_session)
+    # 走 plan_cancel_all 而不是裸调 scheduler.cancel_all()：后者只把项标成
+    # cancelled，而计划门禁的判定是「存在 status != completed 的项」，
+    # cancelled 同样满足 → 取消后仍会被要求带 plan_item_id、写类工具全被拒、
+    # plan_write 重建也被挡。plan_cancel_all 会清空计划并抑制续推 nudge，
+    # 否则下一回合收尾时「计划尚未执行完毕」还会把刚取消的任务复活。
+    plan_cancel_all("用户取消了计划")
 
 
 def post_ui_event(event):
@@ -4562,8 +4563,13 @@ def handle_slash_command(command_text):
                 else:
                     print_formatted_text(HTML(f"<style fg='{t['err']}'>❌ 计划项 {_esc(item_id)} 当前不可重试。</style>"))
             elif action == "cancel":
-                count = scheduler.cancel_all()
-                print_formatted_text(HTML(f"<style fg='{t['warn']}'>⏹ 已取消 {count} 个未完成计划项。</style>"))
+                # 必须走 plan_cancel_all：只调 scheduler.cancel_all() 会把项标成
+                # cancelled，但计划门禁按「status != completed」判定，取消项依旧
+                # 满足条件，用户感知就是「取消了还是锁死、也开不了新计划」。
+                from core.plan import plan_cancel_all
+
+                message = plan_cancel_all("用户取消了计划")
+                print_formatted_text(HTML(f"<style fg='{t['warn']}'>⏹ {_esc(message)}</style>"))
             else:
                 print_formatted_text(HTML(f"<style fg='{t['err']}'>❌ 用法：/plan、/plan pause、/plan resume、/plan retry &lt;id&gt;、/plan cancel</style>"))
 

@@ -1930,6 +1930,15 @@ export interface PyWebViewAPI {
   edit_user_message(sessionName: string, msgId: number, newText: string, interrupt?: boolean): Promise<{ ok: boolean; msg?: string; removed?: number; session_name?: string }>;
   post_notice(message: string, sessionName?: string, kind?: 'notice' | 'error'): Promise<any>;
   stop_current_turn(sessionName?: string): Promise<any>;
+  // 取消整份计划（星链面板「取消计划」）：stopRunning 为 true 时先中止在飞回合再清空计划项
+  cancel_plan(sessionName?: string, stopRunning?: boolean): Promise<{
+    ok: boolean;
+    cancelled?: number;
+    cleared?: boolean;
+    stopped_turn?: boolean;
+    idle?: boolean;
+    msg?: string;
+  }>;
   get_message_queue(sessionName?: string): Promise<{ ok: boolean; session_name: string; queue: QueuedMessage[] }>;
   cancel_queued_message(sessionName: string, messageId: string): Promise<any>;
   jump_queue(sessionName: string, messageId: string): Promise<any>;

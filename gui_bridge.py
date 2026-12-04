@@ -9615,6 +9615,88 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         except Exception as e:
             return {"ok": False, "msg": str(e)}
 
+    def cancel_plan(self, session_name: str = "", stop_running: bool = True) -> Dict[str, Any]:
+        """取消整份计划（星链「取消计划」入口，前端可直接调用）。
+
+        顺序不可颠倒：必须先中止在飞回合，再取消计划。回合仍在跑时只改计划
+        状态，模型会在中止过程中继续推进/重建计划项（同一回合里 plan_advance
+        与 plan_write 仍然有效），等于计划被“取消”后又被复活。
+        停止动作直接复用 stop_current_turn，避免两条停止链路各自演进出行为
+        差异（set cancel_event → abort_inflight_streams → 抑制后台汇总/计划
+        续推 nudge → permission_broker.cancel_owner → 取消前台子代理）。
+
+        计划路由：js_api 方法运行在 pywebview 的独立线程，TLS 计划路由未绑定，
+        裸调 plan_cancel_all 会落到进程级单例（可能属于别的会话）。这里先按
+        session_id 从注册表取本会话 PlanManager 统计未完成项，再临时绑定计划
+        路由，使 plan_cancel_all 内部的 get_default_scheduler 命中本会话的
+        scheduler/plan，结束后在 finally 还原原路由。
+        """
+        target = str(session_name or "").strip() or self._current_session
+        try:
+            stopped_turn = False
+            idle = True
+            stop_note = ""
+            if stop_running:
+                stop_result = self.stop_current_turn(target) or {}
+                stopped_turn = bool(stop_result.get("ok", False))
+                idle = bool(stop_result.get("idle", True))
+                if not stopped_turn:
+                    stop_note = (
+                        f"（中止当前回合失败：{stop_result.get('msg') or '未知原因'}）"
+                    )
+
+            from core.plan import (
+                get_plan_manager_for,
+                get_plan_route,
+                plan_cancel_all,
+                set_current_plan_session,
+            )
+
+            manager = get_plan_manager_for(target)
+            active_statuses = {"pending", "in_progress", "blocked"}
+            cancelled = sum(
+                1
+                for item in manager.snapshot()
+                if str(item.get("status", "")) in active_statuses
+            )
+
+            def _forward_plan_event(kind: str, data: Dict[str, Any]) -> None:
+                # 与 _consume_turn_events 的 plan_updated 分支保持同一载荷形状，
+                # 前端计划面板据此清空/刷新。
+                payload = dict(data or {})
+                payload.setdefault("title", "当前任务计划")
+                payload.setdefault("session_name", target)
+                try:
+                    self.emit_event(kind, payload)
+                except Exception:
+                    logger.debug("取消计划后推送计划刷新事件失败", exc_info=True)
+
+            prev_session, prev_storage = get_plan_route()
+            set_current_plan_session(target, storage_dir=prev_storage)
+            try:
+                msg = plan_cancel_all(
+                    "用户取消了计划",
+                    clear_after=True,
+                    event_callback=_forward_plan_event,
+                )
+            finally:
+                set_current_plan_session(prev_session, storage_dir=prev_storage)
+
+            # cleared 以实际快照为准：clear_after=True 已彻底清空计划项，
+            # 计划门禁（has_pending_plan）随之解除。
+            cleared = not manager.snapshot()
+            return {
+                "ok": True,
+                "cancelled": cancelled,
+                "cleared": cleared,
+                "stopped_turn": stopped_turn,
+                "idle": idle,
+                "msg": f"{msg}{stop_note}",
+            }
+        except Exception as e:
+            logger.exception("取消计划失败")
+            return {"ok": False, "msg": f"取消计划失败：{e}"}
+
     def get_message_queue(self, session_name: str = "") -> Dict[str, Any]:
         """查询指定会话当前排队中的用户消息（前端会话切换/重载时拉取）。"""
         target = session_name or self._current_session

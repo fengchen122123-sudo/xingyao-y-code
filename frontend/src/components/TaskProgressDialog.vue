@@ -251,6 +251,16 @@
         </button>
         <button
           type="button"
+          class="pop-btn pop-btn-secondary"
+          data-test="task-pop-cancel-plan"
+          :disabled="canceling"
+          @click="cancelPlan"
+        >
+          <AppIcon name="ban" :size="12" :stroke-width="2" />
+          <span>{{ canceling ? '取消中…' : '取消计划' }}</span>
+        </button>
+        <button
+          type="button"
           class="pop-btn pop-btn-accent"
           data-test="task-pop-copy"
           @click="copyPlanMarkdown"
@@ -280,6 +290,8 @@ const statusFilter = ref<StatusFilter>('all');
 const expandedIds = ref<Record<string, boolean>>({});
 const copyState = ref<'idle' | 'copied'>('idle');
 let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
+// 取消计划请求在飞期间禁用按钮，避免连点触发多次取消（后端幂等但会刷出多条提示）
+const canceling = ref(false);
 
 const planTitle = computed(() => store.planData?.title || '当前任务计划');
 const planItems = computed<PlanTaskItem[]>(() => store.planData?.items ?? []);
@@ -543,6 +555,22 @@ function depStatus(depId: string): string {
 function openSubagent(taskId?: string) {
   if (!taskId) return;
   store.openSubagentDetail(taskId);
+}
+
+// 取消计划：二次确认后才动手，文案区分「有任务在跑」与「只有待办」
+async function cancelPlan() {
+  if (canceling.value) return;
+  const message = inProgressCount.value > 0
+    ? '将取消全部未完成计划项，并立即结束正在执行的任务。'
+    : '将取消全部未完成计划项并清空计划。';
+  const ok = await store.askConfirm('取消计划', '星链', message, '取消计划', { tone: 'warning' });
+  if (!ok) return;
+  canceling.value = true;
+  try {
+    await store.cancelPlan({ stopRunning: true });
+  } finally {
+    canceling.value = false;
+  }
 }
 
 async function copyPlanMarkdown() {
@@ -1281,6 +1309,14 @@ onUnmounted(() => {
 .pop-btn-secondary:hover {
   background: var(--xy-hover, var(--bg3));
   color: var(--xy-text, var(--text));
+}
+.pop-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.pop-btn:disabled:hover {
+  background: var(--xy-card, var(--bg3));
+  color: var(--xy-text-2, var(--text-dim));
 }
 .pop-btn-accent {
   border: 1px solid color-mix(in srgb, var(--xy-accent, var(--accent)) 30%, transparent);

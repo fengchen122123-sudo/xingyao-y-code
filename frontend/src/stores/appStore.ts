@@ -5107,6 +5107,48 @@ navItems: [] as Array<{ id: number; preview: string }>,
       }
     },
 
+    // 取消整份计划（星链面板「取消计划」入口）。
+    // 为什么必须走后端 cancel_plan 而不是本地清空 planData：计划门禁
+    // （has_pending_plan）在后端，只清前端面板等于「面板空了、后端还锁着」，
+    // 下一轮对话依旧被要求携带 plan_item_id 且 plan_write 被拒。后端会先中止
+    // 在飞回合、再取消并清空计划项，最后广播 plan_updated(items=[])。
+    // stopRunning 默认 true：执行中取消则直接结束当前任务。
+    async cancelPlan(options: { stopRunning?: boolean } = {}): Promise<boolean> {
+      const sessionName = this.currentSessionName;
+      const api = this._api();
+      if (!api) return false;
+      const stopRunning = options.stopRunning !== false;
+      try {
+        const res = await api.cancel_plan(sessionName, stopRunning);
+        if (!res || !res.ok) {
+          this.broadcastChatNotice(
+            '取消计划失败: ' + (res && res.msg ? res.msg : '未知错误'),
+            'error',
+            sessionName,
+          );
+          return false;
+        }
+        const cancelled = Number(res.cancelled || 0);
+        // 本地立即清空：后端的 plan_updated 事件会异步到达并二次校准，但事件
+        // 丢失/跨会话过滤时不能靠它，否则面板一直挂着已取消的计划项。
+        this.planData = { title: '', items: [], progress: 0 };
+        this._captureCurrentRuntime();
+        // 自愈运行态：stopRunning 时后端已中止在飞回合，本地运行标记若还留着，
+        // 停止按钮不消失、后续发送被误判成排队，只能等 10s 兜底定时器解锁。
+        if (stopRunning) this._setSessionRunning(sessionName, false);
+        const fallback = cancelled > 0
+          ? `已取消计划：${cancelled} 项未完成任务`
+          : '已取消计划';
+        const msg = String(res.msg || '').trim();
+        this.notifyChat(msg || fallback);
+        return true;
+      } catch (err) {
+        this.connected = false;
+        this.broadcastChatNotice('取消计划失败: ' + err, 'error', sessionName);
+        return false;
+      }
+    },
+
     async cancelQueuedMessage(sessionName: string, messageId: string) {
       const api = this._api();
       if (!api) return;

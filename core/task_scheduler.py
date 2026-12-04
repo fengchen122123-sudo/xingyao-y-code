@@ -768,15 +768,28 @@ class TaskScheduler:
         ]
         return (max(sequences) if sequences else 0) + 1
 
-    def cancel_all(self) -> int:
-        cancelled = 0
+    def cancel_all(self, reason: str = "任务计划已取消") -> int:
+        """取消所有未结束的计划项（pending / in_progress / blocked）。
+
+        reason 透传给 ``cancel()`` 并写入每个项的 error 字段；默认值保持历史
+        行为不变，CLI 的 ``/plan cancel`` 直接调用 ``scheduler.cancel_all()``。
+        返回真正取消成功的项数（int），CLI 依赖该计数。
+        已取消项的条目回调在此统一摘除，并把暂停标记复位，避免取消后计划仍
+        停留在「已暂停」状态。
+        """
+        cancel_reason = str(reason or "").strip() or "任务计划已取消"
+        cancelled_ids: list[str] = []
         for item in self.plan.snapshot():
-            if item["status"] in {"pending", "in_progress", "blocked"} and self.cancel(
-                item["id"],
-                "任务计划已取消",
-            ):
-                cancelled += 1
-        return cancelled
+            if item["status"] not in {"pending", "in_progress", "blocked"}:
+                continue
+            if self.cancel(str(item["id"]), cancel_reason):
+                cancelled_ids.append(str(item["id"]))
+        with self._lock:
+            for item_id in cancelled_ids:
+                self._item_callbacks.pop(item_id, None)
+            if cancelled_ids:
+                self._paused = False
+        return len(cancelled_ids)
 
     def shutdown(self) -> None:
         with self._lock:
