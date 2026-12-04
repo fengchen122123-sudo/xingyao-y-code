@@ -239,7 +239,10 @@ _PATH_TOKEN_RE = re.compile(
     (?:
         "[a-z]:[^"]*"                                  # "C:\Program Files\..."
       | '[a-z]:[^']*'                                  # 'C:\Program Files\...'
+      | "\\\\\?\\[a-z]:[^"]*"                        # "\\\\?\D:\..."
       | "[\\\\]{2}[^"]*"                          # "\\\\server\\share\\..."
+      | \\\\\?\\[a-z]:[\\/][^"'|&<>;,]*             # \\\\?\D:\... （裸写）
+      | \\\\\?\\UNC\\[^\s"'|&<>();,]+               # \\\\?\UNC\server\share\...
       | [a-z]:[\\/][^"'|&<>;,]*                      # C:\... （裸写；允许括号，C:\Program Files (x86)\... 需要）
       | \\\\[^\s"'|&<>();,]+                     # \\\\server\\share （裸写）
     )
@@ -251,10 +254,57 @@ _WILDCARD_CHARS = ("*", "?")
 
 def _normalize_command_path(raw: str) -> str:
     text = str(raw or "").strip().strip("\"'")
+    extended_drive = re.match(r"^[\\/]{2}\?[\\/][a-z]:", text, re.IGNORECASE)
+    extended_unc = re.match(r"^[\\/]{2}\?[\\/]UNC[\\/]", text, re.IGNORECASE)
+    if extended_unc:
+        # \\?\UNC\server\share -> \\server\share
+        text = "\\\\" + text[8:]
+    elif extended_drive:
+        # \\?\D:\app -> D:\app
+        text = text[4:]
     text = text.replace("\\\\", "\\").replace("\\", "/")
+    if extended_unc:
+        # 上述双反斜杠折叠会消耗一个前导斜杠，恢复 UNC 的双前导斜杠。
+        text = "/" + text
     while "//" in text and not text.startswith("//"):
         text = text.replace("//", "/")
     return text.rstrip("/")
+
+
+def _looks_like_short_name(segment: str) -> bool:
+    """路径段是否以 8.3 短名的 ``~N`` 结尾（N 为一到两位数字）。"""
+    return re.search(r"~\d{1,2}$", str(segment or "")) is not None
+
+
+def _expand_short_names_in_command_path(normalized: str, root_norm: str) -> str | None:
+    """逐段展开命令路径中的 8.3 短名；无法确认时按安装根失败关闭。
+
+    每次只展开到当前短名段，因此即使后面的目标文件不存在，已存在的父目录
+    仍可由 ``GetLongPathNameW`` 还原。返回 None 表示路径中没有需要处理的短名。
+    """
+    candidate = _normalize_command_path(normalized).lower()
+    root = _normalize_command_path(root_norm).lower()
+    root_parts = root.split("/")
+    expanded_parts: list[str] = []
+    found_short_name = False
+    for index, segment in enumerate(candidate.split("/")):
+        if not _looks_like_short_name(segment):
+            expanded_parts.append(segment)
+            continue
+        found_short_name = True
+        # 安装根本身若也只能表示为短名，同位置短名可直接参与后续相对路径
+        # 判定；不要再依赖不存在的目标文件来完成系统展开。
+        if index < len(root_parts) and _looks_like_short_name(root_parts[index]):
+            expanded_parts.append(segment)
+            continue
+        current = "/".join(expanded_parts + [segment])
+        expanded = _normalize_command_path(_win32_long_path(current)).lower()
+        if expanded == current:
+            return root
+        expanded_parts = expanded.split("/")
+    if not found_short_name:
+        return None
+    return "/".join(expanded_parts).rstrip("/")
 
 
 def _split_wildcard_prefix(normalized: str) -> str:
@@ -321,6 +371,15 @@ def _path_mentions_install_root(raw_token: str, root_norm: str) -> bool:
         prefix = _split_wildcard_prefix(normalized).rstrip("/")
         if not prefix:
             return False
+        # 通配符与短名同时出现时，只展开通配符之前的静态路径，不能把 * / ?
+        # 传给 GetLongPathNameW 或吞掉后面的通配符语义。
+        static_prefix = _split_wildcard_prefix(normalized).rstrip("/")
+        expanded_prefix = _expand_short_names_in_command_path(static_prefix, root_norm)
+        if expanded_prefix is not None:
+            if expanded_prefix == root_norm and static_prefix != root_norm:
+                return True
+            normalized = expanded_prefix + normalized[len(static_prefix):]
+            prefix = _split_wildcard_prefix(normalized).rstrip("/")
         parent = root_norm.rsplit("/", 1)[0] if "/" in root_norm else ""
         # 通配符截断在安装目录名中间（``D:/app/Yco*`` 的前缀是 ``d:/app/yco``，
         # 不是完整路径段）→ 能匹配到安装目录本身，拦。
@@ -340,6 +399,11 @@ def _path_mentions_install_root(raw_token: str, root_norm: str) -> bool:
         if relative is None:
             return False
         return _wildcard_hits_protected(relative)
+    expanded = _expand_short_names_in_command_path(normalized, root_norm)
+    if expanded is not None:
+        if expanded == root_norm and normalized != root_norm:
+            return True
+        normalized = expanded
     relative = _rel_from_root_prefix(normalized, root_norm)
     if relative is None:
         return False
@@ -390,6 +454,33 @@ def extract_command_paths(command) -> tuple[str, ...]:
             continue
         result.extend(_split_embedded_paths(token))
     return tuple(result)
+
+
+# 相对路径至少要包含一个目录分隔符，避免把 git、pytest 等纯命令名当路径。
+# 起始边界排除盘符路径与 URL；开头的 /、\ 不属于相对路径。
+_RELATIVE_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:/\\-])"
+    r"(?:[A-Za-z_][^\s\"'|&<>();,:]*|(?<![A-Za-z0-9_:/\\-])\.{1,2})"
+    r"(?:[\\/][^\s\"'|&<>();,:]+)+"
+)
+
+
+def _extract_relative_paths(command: str) -> tuple[str, ...]:
+    """提取命令中的裸相对路径，不匹配绝对路径、URL、参数或纯文件名。"""
+    text = "" if command is None else str(command)
+    paths = []
+    for match in _RELATIVE_PATH_RE.finditer(text):
+        path = match.group(0).rstrip(" .")
+        if not path or "://" in path:
+            continue
+        if path not in paths:
+            paths.append(path)
+    return tuple(paths)
+
+
+def _expand_relative_paths(command: str) -> tuple[str, ...]:
+    """返回待按当前工作目录展开的相对路径片段。"""
+    return _extract_relative_paths(command)
 
 
 def cwd_blocked_reason(cwd) -> str | None:
@@ -447,6 +538,31 @@ def blocked_command_reason(command) -> str | None:
     if len(root_norm.rstrip("/")) <= 2:
         return None
     for token in extract_command_paths(text):
+        normalized = _normalize_command_path(token).lower()
+        expanded = _expand_short_names_in_command_path(normalized, root_norm)
+        if expanded is not None:
+            if expanded == root_norm and normalized != root_norm:
+                return SELF_PROTECT_COMMAND_MESSAGE
+            token = expanded
         if _path_mentions_install_root(token, root_norm):
+            return SELF_PROTECT_COMMAND_MESSAGE
+    for relative_path in _expand_relative_paths(text):
+        expanded = os.path.normpath(os.path.join(os.getcwd(), relative_path))
+        if _path_mentions_install_root(expanded, root_norm):
+            return SELF_PROTECT_COMMAND_MESSAGE
+    # ``cd _internal`` 没有目录分隔符，但仍能直接进入受保护目录。
+    # 只识别显式目录切换参数，不把所有纯文件名都当成路径，避免误拦正常命令。
+    for match in re.finditer(
+        r"(?:^|[|&;])\s*cd(?:\.exe)?\s+(?:/d\s+)?([^\s\"'|&;]+)",
+        text,
+        re.IGNORECASE,
+    ):
+        target = match.group(1).strip("\"'")
+        if not target or os.path.isabs(target) or re.match(r"^[A-Za-z]:", target):
+            continue
+        if target.startswith(("/", "\\", "-")):
+            continue
+        expanded = os.path.join(os.getcwd(), target)
+        if _path_mentions_install_root(expanded, root_norm):
             return SELF_PROTECT_COMMAND_MESSAGE
     return None
