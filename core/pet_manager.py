@@ -20,7 +20,11 @@ _PROC: Optional[subprocess.Popen] = None
 # 还会再调一次 get_status 取最新状态）。
 _LOCK = threading.RLock()
 
-_START_WAIT = 1.2
+# 进程起来后给它多久来自报「窗口已就绪」。只盯 1.2s 会被 Electron 冷启动蒙过去：
+# 沙箱/ACL 拦杀发生在建窗口之前，进程这时往往还没退，于是状态页长期误报「运行中」
+# 而桌面一片空白（2026-11-29 就踩过这个）。
+_READY_WAIT = 8.0
+_READY_POLL = 0.1
 _STOP_WAIT = 4.0
 
 # Windows 下不弹控制台窗口；非 Windows 该常量不存在，取 0。
@@ -248,6 +252,132 @@ def _clear_pid_record() -> None:
         logger.debug("清理桌宠 pid 记录失败: %s", path, exc_info=True)
 
 
+def _pet_data_dir() -> Path:
+    """桌宠 Electron 的 userData 目录，必须与 pets/xingyao_pet/src/main.js 同口径。"""
+    return Path.home() / ".ycode" / "xingyao-pet-data"
+
+
+def _health_path() -> Path:
+    return _pet_data_dir() / "pet-health.json"
+
+
+def _gate_log_path() -> Path:
+    return _pet_data_dir() / ".gate.log"
+
+
+def _read_health() -> Optional[dict]:
+    try:
+        data = json.loads(_health_path().read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _pet_log_dir() -> Path:
+    base = None
+    try:
+        base = _config_value("YCODE_DIR", None)
+    except Exception:
+        base = None
+    root = Path(base) if base else (Path.home() / ".ycode")
+    return root / "logs"
+
+
+def _open_pet_stream(name: str):
+    """桌宠 stdout/stderr 落盘：Electron 的 FATAL（沙箱/ACL/缺库）只出现在这里。"""
+    try:
+        d = _pet_log_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        # 每次启动都覆盖，避免把上一次的崩溃信息当成这一次的
+        return open(d / name, "wb")
+    except Exception:
+        logger.debug("打开桌宠日志失败: %s", name, exc_info=True)
+        return None
+
+
+def _tail_text(path: Path, limit: int = 400) -> str:
+    try:
+        size = path.stat().st_size
+        if size <= 0:
+            return ""
+        with path.open("rb") as fh:
+            fh.seek(max(0, size - 8192))
+            raw = fh.read()
+    except Exception:
+        return ""
+    text = raw.decode("utf-8", "replace").strip()
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    # Electron 的 FATAL 是一整行长文本，取最后两行足够定位；再多只会糊满前端提示
+    return " | ".join(lines[-2:])[-limit:]
+
+
+def _gate_log_has_ready_since(offset: int) -> bool:
+    """兼容不写 pet-health.json 的旧版桌宠：只看本次启动后是否新增 G1 PASS。"""
+    path = _gate_log_path()
+    try:
+        size = path.stat().st_size
+        if size <= offset:
+            return False
+        start = max(offset, size - 64 * 1024)
+        with path.open("rb") as fh:
+            fh.seek(start)
+            chunk = fh.read(size - start)
+    except Exception:
+        return False
+    return b"G1 PASS" in chunk
+
+
+def _await_pet_ready(proc: subprocess.Popen) -> tuple:
+    """确认桌宠真的把窗口画出来了，而不是「进程还活着」。
+
+    返回 (是否就绪, 依据/失败原因)。判定顺序：
+      1) 进程退出 → 失败（stderr 里有 Electron 的 FATAL 线索）
+      2) pet-health.json 出现 state=ready、pid 匹配、时间戳不早于本次启动 → 成功
+      3) 旧版桌宠不写 health 时，回退看 .gate.log 本次是否新增 G1 PASS → 成功
+      4) 超时仍无证据 → 失败
+    """
+    pid = int(getattr(proc, "pid", 0) or 0)
+    started = time.time()
+    try:
+        gate_offset = _gate_log_path().stat().st_size
+    except Exception:
+        gate_offset = 0
+    deadline = started + _READY_WAIT
+    while time.time() < deadline:
+        try:
+            returncode = proc.poll()
+        except Exception:
+            returncode = None
+        if returncode is not None:
+            return False, f"启动后立即退出（returncode={returncode}）"
+
+        health = _read_health()
+        if health is not None:
+            try:
+                health_pid = int(health.get("pid") or 0)
+            except (TypeError, ValueError):
+                health_pid = 0
+            try:
+                ts = float(health.get("ts") or 0) / 1000.0
+            except (TypeError, ValueError):
+                ts = 0.0
+            if (
+                health_pid == pid
+                and str(health.get("state") or "") == "ready"
+                and ts >= started - 1.0
+            ):
+                return True, "health"
+
+        if _gate_log_has_ready_since(gate_offset):
+            return True, "gate-log"
+
+        time.sleep(_READY_POLL)
+
+    return False, "timeout"
+
+
 def _pid_alive(pid: int) -> bool:
     try:
         pid = int(pid)
@@ -402,41 +532,73 @@ def _start_locked(electron_path: str) -> dict:
     if config_path:
         env["YCODE_PET_CONFIG"] = config_path
 
-    proc = subprocess.Popen(
-        [str(electron), str(pet)],
-        cwd=str(pet),
-        env=env,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=_NO_WINDOW,
-    )
+    out_log = _open_pet_stream("pet-stdout.log")
+    err_log = _open_pet_stream("pet-stderr.log")
+    try:
+        proc = subprocess.Popen(
+            [str(electron), str(pet)],
+            cwd=str(pet),
+            env=env,
+            stdin=subprocess.PIPE,
+            # 必须落盘：Electron 的 FATAL（沙箱/ACL/缺库）只会出现在 stderr，
+            # 丢掉就等于把唯一的线索扔掉。
+            stdout=out_log if out_log is not None else subprocess.DEVNULL,
+            stderr=err_log if err_log is not None else subprocess.DEVNULL,
+            creationflags=_NO_WINDOW,
+        )
+    finally:
+        # 句柄已随 CreateProcess 复制给子进程，父进程这侧可以立即关闭
+        for handle in (out_log, err_log):
+            try:
+                if handle is not None:
+                    handle.close()
+            except Exception:
+                pass
+
     _PROC = proc
     _write_pid_record(proc.pid)
 
-    time.sleep(_START_WAIT)
-    returncode = proc.poll()
-    if returncode is None:
-        logger.info("桌宠已启动 pid=%s electron=%s", proc.pid, electron)
+    ready, reason = _await_pet_ready(proc)
+    if ready:
+        logger.info("桌宠已启动 pid=%s electron=%s ready=%s", proc.pid, electron, reason)
         return {
             "ok": True,
             "msg": f"桌宠已启动（pid {proc.pid}）",
             "status": _safe_status(),
         }
 
+    # 没拿到「窗口已就绪」的证据就一律收尾：留着只会占住单实例锁，
+    # 让用户下一次点击继续静默失败。
     _PROC = None
     _clear_pid_record()
-    logger.warning("桌宠启动后立即退出 returncode=%s", returncode)
-    return {
-        "ok": False,
-        "msg": (
-            f"桌宠启动后立即退出（returncode={returncode}）。常见原因：已有另一个桌宠实例"
-            "占着单实例锁，或 Electron 运行时缺少依赖（资源目录/运行库不完整）。"
-            "可先关闭其它桌宠实例后重试；仍失败请手动运行 "
-            f"{electron} 查看报错。"
-        ),
-        "status": _safe_status(),
-    }
+    try:
+        if proc.poll() is None:
+            if os.name == "nt":
+                _taskkill(proc.pid, force=True, tree=True)
+            else:
+                proc.kill()
+    except Exception:
+        logger.debug("清理启动失败的桌宠进程失败 pid=%s", proc.pid, exc_info=True)
+
+    detail = _tail_text(_pet_log_dir() / "pet-stderr.log")
+    logger.warning("桌宠未能就绪 pid=%s reason=%s detail=%s", proc.pid, reason, detail)
+
+    if reason.startswith("启动后立即退出"):
+        head = f"桌宠{reason}"
+    else:
+        head = (
+            f"桌宠进程已启动但 {_READY_WAIT:.0f} 秒内没有完成窗口自检，"
+            f"已自动结束（pid {proc.pid}）"
+        )
+    msg = head + "。详情见 ~/.ycode/logs/pet-stderr.log"
+    if "install_dir_access" in detail or "ALL APPLICATION PACKAGES" in detail:
+        msg += (
+            "；Electron 安装目录的 ACL 缺少 ALL APPLICATION PACKAGES，可执行："
+            f'icacls "{Path(electron).parent}" /grant "*S-1-15-2-1:(OI)(CI)(RX)"'
+        )
+    elif detail:
+        msg += f"；底层报错：{detail}"
+    return {"ok": False, "msg": msg, "status": _safe_status()}
 
 
 def _taskkill(pid: int, force: bool = False, tree: bool = False) -> bool:

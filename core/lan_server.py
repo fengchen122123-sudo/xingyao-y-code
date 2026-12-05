@@ -38,16 +38,53 @@ REPLAYABLE_EVENT_TYPES = frozenset({
     "plan_updated", "plan_item_handoff", "turn_undo_updated",
     "background_task_finished", "background_subagent_terminal",
     "automation_tasks_changed", "automation_run_updated",
+    "tr_auth_changed",
 })
 
 _REPLAY_BUFFER_MAX = 128
 
 _MOBILE_SHIM_FALLBACK_JS = """(function () {
-  if (window.pywebview) return;
+  if (
+    window.pywebview &&
+    window.pywebview.api &&
+    typeof window.pywebview.api.get_initial_state === 'function'
+  ) {
+    return;
+  }
+
+  var hostPywebview =
+    window.pywebview && window.pywebview.api && !window.pywebview.__ycShim
+      ? window.pywebview
+      : null;
+  var hostApi = hostPywebview ? hostPywebview.api : null;
+  if (hostApi) {
+    try {
+      delete window.pywebview;
+    } catch (_) {
+      window.pywebview = undefined;
+    }
+  }
+
+  var HOST_WINDOW_METHODS = {
+    window_minimize: true,
+    window_toggle_maximize: true,
+    window_native_maximize: true,
+    window_close: true,
+    window_confirm_close: true,
+    window_is_maximized: true,
+    window_begin_drag: true,
+    window_begin_resize: true,
+    set_titlebar_theme: true,
+  };
+  var wsReady = false;
 
   var STORAGE_KEY = 'yc-pair-token';
-  var urlToken = new URLSearchParams(window.location.search).get('token') || '';
+  var REMOTE_PEER_KEY = 'yc-remote-peer';
+  var searchParams = new URLSearchParams(window.location.search);
+  var urlToken = searchParams.get('token') || '';
+  var urlRemotePeer = searchParams.get('remote_peer') || '';
   var token = urlToken;
+  var remotePeerName = urlRemotePeer;
   try {
     if (urlToken) {
       window.localStorage.setItem(STORAGE_KEY, urlToken);
@@ -57,16 +94,111 @@ _MOBILE_SHIM_FALLBACK_JS = """(function () {
   } catch (_) {
     // localStorage 不可用（隐私模式等）：仅本次 URL token 生效
   }
-  // 地址栏清理：token 已写入 localStorage（或仅本次内存）后立即去掉 URL 上的
-  // ?token=，避免残留在浏览器历史、截图与分享链接中；保留 path 与 hash。
-  // 独立于上面的 try：隐私模式下 localStorage 抛错时 URL 同样要清理。
-  if (urlToken) {
+  try {
+    if (urlRemotePeer) {
+      window.sessionStorage.setItem(REMOTE_PEER_KEY, urlRemotePeer);
+    } else {
+      remotePeerName = window.sessionStorage.getItem(REMOTE_PEER_KEY) || '';
+    }
+  } catch (_) {}
+  if (remotePeerName) {
+    window.__ycRemotePeerName = remotePeerName;
+  }
+  if (remotePeerName || hostApi) {
+    window.__ycRemoteBridge = true;
+  }
+  // 地址栏清理：token / remote_peer 已写入存储后立即去掉 URL 参数，
+  // 避免残留在浏览器历史、截图与分享链接中；保留 path 与 hash。
+  if (urlToken || urlRemotePeer) {
     try {
       if (window.history && window.history.replaceState) {
-        window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+        searchParams.delete('token');
+        searchParams.delete('remote_peer');
+        var restQuery = searchParams.toString();
+        var cleanUrl =
+          window.location.pathname +
+          (restQuery ? '?' + restQuery : '') +
+          window.location.hash;
+        window.history.replaceState(null, '', cleanUrl);
       }
     } catch (_) {}
   }
+
+  var shimReadyDispatched = false;
+  function dispatchShimReady() {
+    shimReadyDispatched = true;
+    var ev;
+    try {
+      ev = new Event('pywebviewready');
+    } catch (_) {
+      ev = document.createEvent('Event');
+      ev.initEvent('pywebviewready', false, false);
+    }
+    ev.__ycShim = true;
+    window.dispatchEvent(ev);
+  }
+
+  function installHybridPywebview() {
+    var apiProxy = new Proxy(
+      {},
+      {
+        get: function (_target, prop) {
+          if (typeof prop !== 'string') return undefined;
+          if (
+            HOST_WINDOW_METHODS[prop] &&
+            hostApi &&
+            typeof hostApi[prop] === 'function'
+          ) {
+            return function () {
+              return hostApi[prop].apply(hostApi, arguments);
+            };
+          }
+          return function () {
+            return rpc(prop, Array.prototype.slice.call(arguments));
+          };
+        },
+      }
+    );
+    if (hostPywebview) {
+      hostPywebview.api = apiProxy;
+      hostPywebview.__ycShim = true;
+      window.pywebview = hostPywebview;
+    } else {
+      window.pywebview = { api: apiProxy, __ycShim: true };
+    }
+  }
+
+  window.addEventListener(
+    'pywebviewready',
+    function (ev) {
+      if (ev && ev.__ycShim) return;
+      var pw = window.pywebview;
+      if (pw && pw.api && typeof pw.api.get_initial_state === 'function') {
+        return;
+      }
+      if (pw && pw.api && !pw.__ycShim) {
+        hostPywebview = pw;
+        hostApi = pw.api;
+        window.__ycRemoteBridge = true;
+      }
+      if (!wsReady) {
+        if (ev && typeof ev.stopImmediatePropagation === 'function') {
+          ev.stopImmediatePropagation();
+        }
+        try {
+          delete window.pywebview;
+        } catch (_) {
+          window.pywebview = undefined;
+        }
+        return;
+      }
+      installHybridPywebview();
+      if (shimReadyDispatched && ev && typeof ev.stopImmediatePropagation === 'function') {
+        ev.stopImmediatePropagation();
+      }
+    },
+    true
+  );
   var usedToken = token;
   // 云中转的完整桌面 UI / 独立移动端：服务器注入 __ycRelayDevice，直接连网关 relay。
   // 注入值有一个坑：SPA 子路由刷新时服务端会把路由名当设备号注入（/m/convo）。
@@ -268,19 +400,11 @@ _MOBILE_SHIM_FALLBACK_JS = """(function () {
         auth.last_seq = lastSeq;
       }
       hadConnection = true;
+      wsReady = true;
       ws.send(JSON.stringify(auth));
       // 就绪后才注入 api，并触发前端等待的 pywebviewready 事件
-      window.pywebview = {
-        api: new Proxy({}, {
-          get: function (_target, prop) {
-            if (typeof prop !== 'string') return undefined;
-            return function () {
-              return rpc(prop, Array.prototype.slice.call(arguments));
-            };
-          },
-        }),
-      };
-      window.dispatchEvent(new Event('pywebviewready'));
+      installHybridPywebview();
+      dispatchShimReady();
     };
     ws.onmessage = function (event) {
       var msg;
@@ -418,7 +542,7 @@ class LanServer:
         "window_begin_resize", "window_confirm_close", "set_titlebar_theme",
         "select_workspace_folder", "open_folder_in_explorer", "open_path",
         "preview_office_doc",
-        "pick_files", "report_dropped_files", "save_clipboard_image",
+        "pick_files", "report_dropped_files",
         "download_update", "cancel_download_update", "launch_installer", "check_update",
         # 电脑操控权限扩张（Task 15，设计 18：LAN 只放行 status/stop）
         "set_browser_control_enabled", "set_computer_control_enabled",
@@ -445,6 +569,9 @@ class LanServer:
         "remove_mcp_server", "open_external_url", "get_remote_bind_qr",
         "delete_skill", "delete_plugin",
         "save_pdf_edits",
+        "get_lan_peers", "save_lan_peer", "delete_lan_peer",
+        "test_lan_peer", "get_lan_peer_local_info",
+        "open_lan_peer_window",
     })
 
     MESSAGE_ENTRY_METHODS = frozenset({"send_user_message"})
@@ -1007,6 +1134,8 @@ class LanServer:
                 ensure_ascii=False,
             )
             return self._http_response(200, body, "application/json; charset=utf-8")
+        if path == "/.well-known/agent.json":
+            return self._serve_agent_card()
         if path == "/metrics":
             return self._serve_metrics(request)
         if path.startswith("/computer-preview/"):
@@ -1072,6 +1201,27 @@ class LanServer:
     def _serve_theme(self) -> Response:
         return self._http_response(
             200, json.dumps({"ok": True, "theme": {}}), "application/json; charset=utf-8"
+        )
+
+    def _serve_agent_card(self) -> Response:
+        from core.a2a_bridge import A2ABridge
+
+        mcp_srv = getattr(self.bridge, "_mcp_server", None) if self.bridge is not None else None
+        a2a_port = getattr(mcp_srv, "port", 0) if mcp_srv is not None else 0
+        host_ip = self.lan_ip or "127.0.0.1"
+        base_url = f"http://{host_ip}:{a2a_port}" if a2a_port else ""
+        ws_url = f"ws://{host_ip}:{self.port}/" if self.port else ""
+        bridge_a2a = getattr(mcp_srv, "a2a", None) if mcp_srv is not None else None
+        card = (
+            bridge_a2a.build_agent_card(base_url, ws_url=ws_url)
+            if bridge_a2a is not None
+            else A2ABridge(bridge=self.bridge).build_agent_card(base_url, ws_url=ws_url)
+        )
+        return self._http_response(
+            200,
+            json.dumps(card, ensure_ascii=False),
+            "application/json; charset=utf-8",
+            cache_control="no-store",
         )
 
     def _serve_static(self, path: str) -> Response:

@@ -16,6 +16,14 @@ dist/
 *.egg-info/
 .eggs/
 
+# 系统提示词混淆容器：构建期由 build_release.py::step0c_build_prompt_pack 从
+# 仓库根三份 system_prompt*.md 现场生成，属派生产物不入库。
+# 源码环境（core/prompt_loader.load_prompt）刻意只读 .md、不回退容器，因此本地
+# 开发完全不依赖此文件；把它提交反而会留下与源文件不一致的过期二进制风险。
+packaging/prompts.bin
+packaging/wizard_banner.bmp
+packaging/wizard_small.bmp
+
 # PyInstaller (auto-generated, never commit)
 # 注意：ycode.spec / ycode_setup.spec / ycode_uninstall.spec 是项目自定义配置，
 # 已纳入版本控制；其他自动生成的 .spec（例如 build_release.py 用 --onefile

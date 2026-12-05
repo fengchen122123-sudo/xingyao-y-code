@@ -4,6 +4,7 @@ import datetime
 import logging
 import os
 import re
+import sys
 import threading
 from typing import Callable, Optional
 
@@ -139,13 +140,27 @@ def _load_plain_system_prompt(is_gui: bool = False) -> str:
     """
     system_prompt = ""
     try:
+        # 统一走 core.prompt_loader：打包环境从混淆容器 prompts.bin 解到内存，
+        # 源码环境读仓库根同名 .md（安装目录里不再有明文提示词）。
+        from core.prompt_loader import load_prompt
+
         filename = "system_prompt_gui.md" if is_gui else "system_prompt.md"
-        prompt_path = os.path.join(_repo_root(), filename)
-        if os.path.exists(prompt_path):
-            with open(prompt_path, "r", encoding="utf-8") as f:
-                system_prompt = f.read().strip()
-            if system_prompt:
-                return system_prompt
+        system_prompt = load_prompt(filename, source_dir=_repo_root()).strip()
+        if system_prompt:
+            return system_prompt
+    except FileNotFoundError:
+        # 文件缺失回落兜底。打包环境（frozen）下这属于异常：安装包本应带
+        # prompts.bin，缺失意味着人设/技能说明/工具约定全部丢失，星瑶会退化成
+        # 一句"你是编程助手"却没有明显报错。必须大声告警，否则新用户只会觉得
+        # "星瑶变蠢了"而无从排查。源码环境读不到 md 是正常开发场景，不告警。
+        if getattr(sys, "frozen", False):
+            logging.error(
+                "提示词容器缺失：打包版未能加载 %s，已降级为兜底提示词。"
+                "这通常意味着安装包漏带了 _internal/prompts.bin（需用 build_release.py 打包），"
+                "人设与技能说明不会生效。请重新安装完整安装包。",
+                filename,
+            )
+        system_prompt = ""
     except Exception as e:
         logging.warning("读取 system prompt 失败: %s", e)
         system_prompt = ""
@@ -196,15 +211,27 @@ def _load_secretary_system_prompt(is_gui: bool, session_name) -> str:
         secretary_name = "秘书"
         persona_block = ""
     try:
-        prompt_path = os.path.join(_repo_root(), SECRETARY_PROMPT_FILENAME)
-        if os.path.exists(prompt_path):
-            with open(prompt_path, "r", encoding="utf-8") as f:
-                secretary_prompt = f.read().strip()
-            if secretary_prompt:
-                text = secretary_prompt.replace(
-                    SECRETARY_NAME_PLACEHOLDER, secretary_name
-                )
-                return _prepend_persona_block(text, persona_block)
+        # 与 _load_plain_system_prompt 同源：秘书提示词也从混淆容器 / 源码 md 读取
+        from core.prompt_loader import load_prompt
+
+        secretary_prompt = load_prompt(
+            SECRETARY_PROMPT_FILENAME, source_dir=_repo_root()
+        ).strip()
+        if secretary_prompt:
+            text = secretary_prompt.replace(
+                SECRETARY_NAME_PLACEHOLDER, secretary_name
+            )
+            return _prepend_persona_block(text, persona_block)
+    except FileNotFoundError:
+        # 源码环境缺失秘书提示词可回落普通提示词；打包环境缺失需明确告警。
+        if getattr(sys, "frozen", False):
+            logging.warning(
+                "秘书提示词容器缺失：打包版未能加载 %s，已回落为普通提示词。"
+                "这通常意味着安装包漏带了 _internal/prompts.bin（需用 build_release.py 打包），"
+                "秘书人设与技能说明不会生效。请重新安装完整安装包。",
+                SECRETARY_PROMPT_FILENAME,
+            )
+        pass
     except Exception as e:
         logging.warning("读取秘书 system prompt 失败: %s", e)
     text = _replace_default_agent_name(_load_plain_system_prompt(is_gui), secretary_name)
@@ -518,13 +545,21 @@ def _append_context_suffix_to_last_user(
             break
     if last_user_idx is None:
         return False
+    suffix_parts = [p for p in (dynamic_prompt, ref_block, summary_msg, time_note) if p]
+    if not suffix_parts:
+        return False
+    # 若该 user 消息之后已存在 assistant / tool 回复，绝不能回头改写历史 user 消息——
+    # 回写会让之后整段对话前缀缓存失效；改为尾部追加运行上下文块，保持严格追加。
+    if any(
+        isinstance(m, dict) and m.get("role") in ("assistant", "tool")
+        for m in history[last_user_idx + 1:]
+    ):
+        history.append({"role": "user", "content": "\n\n".join(suffix_parts)})
+        return True
     original_content = history[last_user_idx].get("content", "")
     if not isinstance(original_content, str):
         return False
     cleaned = strip_context_suffix(original_content)
-    suffix_parts = [p for p in (dynamic_prompt, ref_block, summary_msg, time_note) if p]
-    if not suffix_parts:
-        return False
     new_content = cleaned + "\n\n" + "\n\n".join(suffix_parts)
     history[last_user_idx]["content"] = new_content
     try:
@@ -1116,9 +1151,14 @@ def prepare_turn_messages(
         if estimated_tokens > window and not _cancelled():
             _notify("compress", "<ansired>⚠️ 当前上下文单条消息本身已超过模型窗口，本轮请求可能被 provider 拒绝；建议精简输入或开启新会话。</ansired>")
 
-    # 更新最新 Token 数供界面显示（与 UI 线程并发读写，必须持锁）
-    with token_usage_lock:
-        session_token_usage["latest_total"] = estimated_tokens
+    # 更新最新 Token 数供界面显示（按会话隔离写入；同时同步全局字典以兼容 CLI/旧路径）
+    import sys as _sys
+    _set_win = getattr(_sys.modules.get("core.llm"), "set_session_window_usage", None)
+    if callable(_set_win):
+        _set_win(session_name, latest_total=estimated_tokens)
+    else:
+        with token_usage_lock:
+            session_token_usage["latest_total"] = estimated_tokens
 
     history = _drop_legacy_context_systems(history)
 
@@ -1236,7 +1276,7 @@ def prepare_turn_messages(
             {"source": "system_prompt", "chars": system_prompt_chars},
             {"source": "skills", "chars": skills_len},
             {"source": "runtime_context", "chars": runtime_context_chars},
-        ])
+        ], session_id=session_name)
     except Exception:
         logger.debug("上下文来源占比统计失败（旁路，已忽略）", exc_info=True)
 

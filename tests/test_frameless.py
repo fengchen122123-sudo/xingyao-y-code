@@ -610,3 +610,101 @@ def test_getminmaxinfo_clamps_maximize_to_monitor_work_area(monkeypatch):
     assert (mmi.ptMaxPosition.x, mmi.ptMaxPosition.y) == (0, 0)
     assert (mmi.ptMaxSize.x, mmi.ptMaxSize.y) == (1920, 1040)
     user32.MonitorFromWindow.assert_called_once_with(123, 2)
+
+
+def test_periodic_install_supports_multiple_windows_independently(monkeypatch):
+    created_timers = []
+
+    class _FakeHook:
+        def __iadd__(self, fn):
+            return self
+
+    class _FakeTimer:
+        def __init__(self):
+            self.Interval = 0
+            self.Tick = _FakeHook()
+            self.started = False
+            created_timers.append(self)
+
+        def Start(self):
+            self.started = True
+
+        def Stop(self):
+            self.started = False
+
+        def Dispose(self):
+            pass
+
+    user32 = SimpleNamespace(
+        GetWindowLongW=Mock(return_value=0),
+        SetWindowLongW=Mock(return_value=0),
+        SetWindowLongPtrW=Mock(return_value=99),
+        CallWindowProcW=Mock(return_value=frameless.HTCLIENT),
+    )
+    monkeypatch.setattr(frameless, "_u32", user32)
+    monkeypatch.setattr(frameless, "_SUBCLASSED", {})
+    monkeypatch.setattr(frameless, "_PERIODIC_TIMERS", {})
+    monkeypatch.setattr(frameless, "_periodic_started", False)
+    monkeypatch.setattr(frameless, "find_webview_child_hwnds", lambda hwnd: [hwnd * 10])
+    monkeypatch.setitem(
+        sys.modules,
+        "System.Windows",
+        SimpleNamespace(
+            Forms=SimpleNamespace(
+                MethodInvoker=lambda callback: callback,
+                Timer=_FakeTimer,
+            )
+        ),
+    )
+
+    form1 = SimpleNamespace(
+        Handle=SimpleNamespace(ToInt32=lambda: 101),
+        Invoke=lambda callback: callback(),
+    )
+    form2 = SimpleNamespace(
+        Handle=SimpleNamespace(ToInt32=lambda: 202),
+        Invoke=lambda callback: callback(),
+    )
+
+    assert frameless.enable_native_window_behaviors(form1) is True
+    assert frameless.enable_native_window_behaviors(form2) is True
+    # 同一窗口重复调用不重复建表
+    assert frameless.enable_native_window_behaviors(form1) is True
+
+    assert set(frameless._PERIODIC_TIMERS.keys()) == {101, 202}
+    assert len(created_timers) == 2
+    assert all(t.started for t in created_timers)
+
+    # _periodic_started=True 仍可禁用定时器创建（供单测隔离）
+    monkeypatch.setattr(frameless, "_periodic_started", True)
+    form3 = SimpleNamespace(
+        Handle=SimpleNamespace(ToInt32=lambda: 303),
+        Invoke=lambda callback: callback(),
+    )
+    assert frameless.enable_native_window_behaviors(form3) is True
+    assert 303 not in frameless._PERIODIC_TIMERS
+    assert len(created_timers) == 2
+
+
+def test_handle_to_int_prefers_64bit_and_falls_back_to_32bit():
+    big_handle = (1 << 40) + 0x1234
+    h64 = SimpleNamespace(
+        ToInt64=lambda: big_handle,
+        ToInt32=lambda: (_ for _ in ()).throw(AssertionError("should prefer ToInt64")),
+    )
+    h32 = SimpleNamespace(ToInt32=lambda: 456)
+
+    assert frameless._handle_to_int(h64) == big_handle
+    assert frameless._handle_to_int(h32) == 456
+    assert frameless._handle_to_int(None) == 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows EnumChildWindows signature")
+def test_enum_child_windows_signature_declared():
+    assert frameless._u32 is not None
+    assert frameless._u32.EnumChildWindows.argtypes == [
+        frameless._HWND,
+        frameless._ENUM_WINDOWS_PROC,
+        frameless._LPARAM,
+    ]
+    assert frameless._u32.EnumChildWindows.restype is frameless._BOOL

@@ -23,7 +23,15 @@
         @keydown.enter.prevent="store.toggleSidebar()"
         @keydown.space.prevent="store.toggleSidebar()"
       >
-      <div><span class="name">星瑶Code</span></div>
+      <div style="display:flex;align-items:center;gap:6px">
+        <span class="name">星瑶Code</span>
+        <span
+          v-if="store.isRemoteBridgeClient()"
+          data-test="remote-peer-badge"
+          title="当前窗口已直连远程节点"
+          style="font-size:11px;padding:1px 7px;border-radius:999px;background:var(--accent-soft,rgba(59,130,246,0.14));color:var(--accent,#2563eb);font-weight:600;white-space:nowrap"
+        >远程 · {{ store.remotePeerName() || '节点' }}</span>
+      </div>
     </div>
 
     <div

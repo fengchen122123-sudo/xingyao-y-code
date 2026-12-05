@@ -12,6 +12,7 @@ import winreg
 
 
 DESKTOP_SHORTCUT_NAME = "星瑶code.lnk"
+START_MENU_SHORTCUT_NAME = "星瑶code.lnk"
 
 
 from installer_common import (
@@ -85,6 +86,18 @@ def normalize_browsed_install_dir(chosen):
 def _ps_single_quote(value):
     """转义 PowerShell 单引号字符串字面量。"""
     return str(value).replace("'", "''")
+
+
+def get_start_menu_programs_dir():
+    """当前用户的开始菜单 Programs 目录。"""
+    appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+    return os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs")
+
+
+def get_common_start_menu_programs_dir():
+    """所有用户共享的开始菜单 Programs 目录（机器级安装用）。"""
+    programdata = os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
+    return os.path.join(programdata, "Microsoft", "Windows", "Start Menu", "Programs")
 
 
 def create_shortcut(shortcut_path, target_path, working_dir, startupinfo):
@@ -1185,6 +1198,7 @@ def run_install(mode, bundle_dir, options, startupinfo, log=print, progress=lamb
 
     installed_cli = False
     desktop_shortcut = False
+    start_menu_shortcut = False
 
     if mode == "full":
         installed_cli = bool(options.install_cli)
@@ -1233,6 +1247,30 @@ def run_install(mode, bundle_dir, options, startupinfo, log=print, progress=lamb
         else:
             refresh_icon_cache((gui_exe_path,))
             log("ℹ 按您的选择，未创建桌面快捷方式。")
+
+        # 开始菜单是 Windows 查找软件的基本入口，不受桌面快捷方式选项控制，
+        # 即使用户选择不创建桌面快捷方式，也必须保留可被开始菜单搜索到的入口。
+        try:
+            start_menu_dir = (
+                get_common_start_menu_programs_dir()
+                if scope == "machine" else get_start_menu_programs_dir()
+            )
+            os.makedirs(start_menu_dir, exist_ok=True)
+            for legacy_name in ("Y-code.lnk", "Y-code CLI.lnk"):
+                legacy_lnk = os.path.join(start_menu_dir, legacy_name)
+                if os.path.exists(legacy_lnk):
+                    try:
+                        os.remove(legacy_lnk)
+                        log(f"ℹ 已移除旧版遗留的开始菜单快捷方式: {legacy_lnk}")
+                    except Exception as e:
+                        log(f"⚠️ 清理旧版开始菜单快捷方式失败（不影响安装）: {e}")
+            start_menu_path = os.path.join(start_menu_dir, START_MENU_SHORTCUT_NAME)
+            create_shortcut(start_menu_path, gui_exe_path, install_dir, startupinfo)
+            refresh_icon_cache((start_menu_path,))
+            start_menu_shortcut = True
+            log(f"✔ 开始菜单快捷方式创建成功: {start_menu_path}（可在开始菜单搜索「星瑶」）")
+        except Exception as e:
+            log(f"⚠️ 创建开始菜单快捷方式失败: {e}")
         progress(93.0)
 
         dest_uninst = os.path.join(install_dir, "Y-code-uninstall.exe")
@@ -1327,6 +1365,7 @@ def run_install(mode, bundle_dir, options, startupinfo, log=print, progress=lamb
         "install_dir": install_dir,
         "installed_cli": installed_cli,
         "desktop_shortcut": desktop_shortcut,
+        "start_menu_shortcut": start_menu_shortcut,
         "merging_into_full": merging_into_full,
     }
 
@@ -1808,13 +1847,19 @@ class SetupWizard(tk.Tk):
         page = self._page("options")
         self._label(page, "安装位置:", FONT_TEXT).place(x=40, y=52)
         locked = bool(self.previous_install)
-        self._dir_entry = ttk.Entry(page, textvariable=self.var_dir,
+        # 用 pack 而不是 place 绝对定位：place 在高 DPI 缩放下不会自适应，
+        # 浏览按钮会被挤出窗口右缘（实测 125% 缩放可复现）。这里把「输入框 +
+        # 浏览按钮」放进一个独立行容器，pack 让 Tk 自己分配宽度，任何缩放下
+        # 按钮都完整可见。
+        dir_row = tk.Frame(page, bg=COLOR_CONTENT)
+        dir_row.place(x=40, y=78, width=540, height=30)
+        self._dir_entry = ttk.Entry(dir_row, textvariable=self.var_dir,
                                     state="disabled" if locked else "normal")
-        self._dir_entry.place(x=40, y=78, width=430, height=30)
-        self._btn_browse = ttk.Button(page, text="浏览...", style="Ghost.TButton",
+        self._dir_entry.pack(side="left", fill="both", expand=True)
+        self._btn_browse = ttk.Button(dir_row, text="浏览...", style="Ghost.TButton",
                                       command=self._browse_dir,
                                       state="disabled" if locked else "normal")
-        self._btn_browse.place(x=470, y=78, width=120, height=30)
+        self._btn_browse.pack(side="left", padx=(8, 0))
         if locked:
             self._label(page, "检测到已安装的 星瑶Code，将覆盖安装到原位置。",
                         FONT_PAGE_SUB, "#8a6d1a").place(x=40, y=108)

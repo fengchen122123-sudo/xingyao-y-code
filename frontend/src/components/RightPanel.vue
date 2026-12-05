@@ -81,9 +81,25 @@
 
       <template v-else>
       <div v-show="visualTab === 'files'" class="rpane active">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding-bottom:6px;border-bottom:1px solid var(--border)">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding-bottom:6px;border-bottom:1px solid var(--border);gap:6px;flex-wrap:wrap">
           <span style="font-size:12px;color:var(--text-dim);font-weight:600">项目文件</span>
-          <span style="display:flex;gap:6px">
+          <span style="display:flex;gap:6px;flex-wrap:wrap">
+            <button
+              v-if="store.workdir"
+              class="chip-btn"
+              style="font-size:11.5px;padding:3px 9px"
+              data-test="rp-new-file"
+              title="在当前项目目录新建文件"
+              @click="startRightPaneCreate('file')"
+            >+ 新建文件</button>
+            <button
+              v-if="store.workdir"
+              class="chip-btn"
+              style="font-size:11.5px;padding:3px 9px"
+              data-test="rp-new-folder"
+              title="在当前项目目录新建文件夹"
+              @click="startRightPaneCreate('folder')"
+            >+ 新建文件夹</button>
             <button
               class="chip-btn"
               style="font-size:11.5px;padding:3px 9px"
@@ -94,6 +110,36 @@
             <button class="chip-btn" style="font-size:11.5px;padding:3px 9px" title="引入新的项目文件夹" @click="store.openWorkspaceFolder()">引入新文件夹</button>
           </span>
         </div>
+        <div
+          v-if="rpCreateMode"
+          style="display:flex;align-items:center;gap:6px;margin-bottom:8px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--bg2,rgba(0,0,0,0.03))"
+          data-test="rp-create-bar"
+        >
+          <input
+            ref="rpCreateInputRef"
+            v-model="rpCreateName"
+            type="text"
+            :placeholder="rpCreateMode === 'folder' ? '输入新文件夹名，回车创建' : '输入新文件名（如 notes.md），回车创建'"
+            style="flex:1;min-width:0;font-size:12px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg1,#fff);color:var(--text)"
+            data-test="rp-create-input"
+            @keydown.enter.prevent="submitRightPaneCreate"
+            @keydown.escape.prevent="cancelRightPaneCreate"
+          />
+          <button
+            class="chip-btn"
+            style="font-size:11.5px;padding:3px 9px"
+            :disabled="rpCreateBusy || !rpCreateName.trim()"
+            data-test="rp-create-submit"
+            @click="submitRightPaneCreate"
+          >{{ rpCreateBusy ? '创建中…' : '创建' }}</button>
+          <button
+            class="chip-btn"
+            style="font-size:11.5px;padding:3px 8px"
+            :disabled="rpCreateBusy"
+            @click="cancelRightPaneCreate"
+          >取消</button>
+        </div>
+        <div v-if="rpCreateError" style="font-size:11.5px;color:var(--xy-rose,#d33);margin-bottom:6px" data-test="rp-create-error">{{ rpCreateError }}</div>
 
         <div v-if="!store.fileTree || store.fileTree.length === 0" style="padding:20px 10px;text-align:center;color:var(--text-faint);font-size:12px">
           {{ store.workdir ? '当前项目文件夹为空' : '当前为通用自由对话，暂未引入项目文件夹' }}
@@ -221,6 +267,51 @@ const store = useAppStore();
 const rightbarRef = ref<HTMLElement | null>(null);
 const snipSnapshot = ref('');
 const snipBusy = ref(false);
+
+const rpCreateMode = ref<'' | 'file' | 'folder'>('');
+const rpCreateName = ref('');
+const rpCreateBusy = ref(false);
+const rpCreateError = ref('');
+const rpCreateInputRef = ref<HTMLInputElement | null>(null);
+
+async function startRightPaneCreate(mode: 'file' | 'folder') {
+  rpCreateMode.value = mode;
+  rpCreateName.value = '';
+  rpCreateError.value = '';
+  await nextTick();
+  rpCreateInputRef.value?.focus();
+}
+
+function cancelRightPaneCreate() {
+  rpCreateMode.value = '';
+  rpCreateName.value = '';
+  rpCreateError.value = '';
+}
+
+async function submitRightPaneCreate() {
+  const mode = rpCreateMode.value;
+  const name = rpCreateName.value.trim();
+  const parentPath = store.workdir || '';
+  if (!mode || !name || !parentPath || rpCreateBusy.value) return;
+  rpCreateBusy.value = true;
+  rpCreateError.value = '';
+  try {
+    const res =
+      mode === 'folder'
+        ? await store.createRemoteFolder(parentPath, name)
+        : await store.createRemoteFile(parentPath, name, '');
+    if (res?.ok) {
+      cancelRightPaneCreate();
+      if (mode === 'file' && res.path) {
+        await store.openFilePreview(res.path);
+      }
+    } else {
+      rpCreateError.value = res?.msg || '创建失败';
+    }
+  } finally {
+    rpCreateBusy.value = false;
+  }
+}
 
 async function enterSnipMode() {
   if (store.rightPanelSnipActive || snipBusy.value) return;

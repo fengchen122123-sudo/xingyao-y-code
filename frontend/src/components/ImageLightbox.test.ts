@@ -135,3 +135,60 @@ describe('ImageLightbox 缩放与拖动', () => {
     wrapper.unmount();
   });
 });
+
+describe('ImageLightbox 复制原图', () => {
+  it('位图灯箱显示复制按钮，点击把当前图片地址交给桥接', async () => {
+    const calls: string[] = [];
+    (window as any).pywebview = {
+      api: {
+        copy_image_to_clipboard: async (src: string) => {
+          calls.push(src);
+          return { ok: true };
+        },
+      },
+    };
+    const store = useAppStore();
+    store.openLightbox(['http://127.0.0.1:9/media/a.png'], 0);
+    const wrapper = mount(ImageLightbox);
+
+    const btn = wrapper.get('.lb-copy');
+    expect(btn.attributes('title')).toBe('复制原图');
+    await btn.trigger('click');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(calls).toEqual(['http://127.0.0.1:9/media/a.png']);
+    expect(wrapper.get('.lb-copy').classes()).toContain('done');
+
+    wrapper.unmount();
+    delete (window as any).pywebview;
+  });
+
+  it('桥接返回失败时按钮进入失败态', async () => {
+    (window as any).pywebview = {
+      api: { copy_image_to_clipboard: async () => ({ ok: false, msg: '写入剪贴板失败' }) },
+    };
+    const store = useAppStore();
+    store.openLightbox(['http://127.0.0.1:9/media/b.png'], 0);
+    const wrapper = mount(ImageLightbox);
+
+    await wrapper.get('.lb-copy').trigger('click');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(wrapper.get('.lb-copy').classes()).toContain('failed');
+    wrapper.unmount();
+    delete (window as any).pywebview;
+  });
+
+  it('SVG 灯箱不显示复制按钮（没有可复制的位图源）', () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10"><text>x</text></svg>';
+    const store = useAppStore();
+    store.openLightbox([svg], 0);
+    const wrapper = mount(ImageLightbox);
+
+    expect(wrapper.find('.lb-svg').exists()).toBe(true);
+    expect(wrapper.find('.lb-copy').exists()).toBe(false);
+    wrapper.unmount();
+  });
+});

@@ -24,6 +24,7 @@
         <div class="nav-section">集成与数据</div>
         <button data-test="feishu-nav" class="nav-item" :class="{ active: activeSection === 'feishu' }" @click="activeSection = 'feishu'"><span class="nav-ico"><AppIcon name="message-square-plus" :size="14" /></span>飞书集成</button>
         <button data-test="cloud-relay-nav" class="nav-item" :class="{ active: activeSection === 'cloud-relay' }" @click="activeSection = 'cloud-relay'"><span class="nav-ico"><AppIcon name="message-square-plus" :size="14" /></span>云中转</button>
+        <button data-test="lan-peers-nav" class="nav-item" :class="{ active: activeSection === 'lan-peers' }" @click="activeSection = 'lan-peers'"><span class="nav-ico"><AppIcon name="layers" :size="14" /></span>局域网协作</button>
         <button data-test="session-archive-nav" class="nav-item" :class="{ active: activeSection === 'session-archive' }" @click="activeSection = 'session-archive'"><span class="nav-ico"><AppIcon name="box" :size="14" /></span>会话归档</button>
         <button data-test="token-statistics-nav" class="nav-item" :class="{ active: activeSection === 'tokens' }" @click="activeSection = 'tokens'"><span class="nav-ico"><AppIcon name="chart" :size="14" /></span>Token 统计</button>
         <button data-test="token-statistics-legacy-nav" class="nav-item" :class="{ active: activeSection === 'tokens-legacy' }" @click="activeSection = 'tokens-legacy'"><span class="nav-ico"><AppIcon name="chart" :size="14" /></span>Token 统计旧版</button>
@@ -663,6 +664,14 @@
                 <div v-if="!archiveBatchMode" class="archive-actions">
                   <button
                     class="secondary-button compact"
+                    data-test="session-archive-copy-id"
+                    :title="s.session_uuid
+                      ? '复制此会话 ID，可贴到其它对话让 Agent 按 ID 读取'
+                      : '该会话暂无会话 ID'"
+                    @click="copyArchivedSessionId(s)"
+                  >{{ copiedArchiveId === s.name ? '已复制' : '复制 ID' }}</button>
+                  <button
+                    class="secondary-button compact"
                     data-test="session-archive-restore-btn"
                     title="取消归档，恢复到会话列表"
                     @click="restoreArchivedSession(s.name)"
@@ -708,6 +717,7 @@
       <DecisionSettings v-else-if="activeSection === 'decision'" />
       <FeishuSettings v-else-if="activeSection === 'feishu'" />
       <CloudRelaySettings v-else-if="activeSection === 'cloud-relay'" />
+      <LanPeersSettings v-else-if="activeSection === 'lan-peers'" />
       <PetSettings v-else-if="activeSection === 'pet'" />
       <BackgroundConvert v-else-if="activeSection === 'bg-convert'" />
 
@@ -741,12 +751,16 @@
         <button type="button" class="secondary-button" data-test="fetch-models" :disabled="fetchingModels" @click="fetchRemoteModels">
           {{ fetchingModels ? '获取中…' : (remoteModels && remoteModels.length ? `重新获取（${remoteModels.length} 个）` : '获取模型列表') }}
         </button>
-        <select v-if="remoteModels && remoteModels.length" class="text-field" data-test="remote-model-select" @change="pickRemoteModel">
-          <option value="">共 {{ remoteModels.length }} 个模型，点选自动填充</option>
-          <option v-for="entry in remoteModels" :key="entry.id" :value="entry.id">
-            {{ entry.id }}{{ entry.model_type ? `（${entry.model_type}）` : '' }}
-          </option>
-        </select>
+        <SearchableSelect
+          v-if="remoteModels && remoteModels.length"
+          :model-value="modelModal.name"
+          :options="remoteModelOptions"
+          :placeholder="`共 ${remoteModels.length} 个模型，点选自动填充`"
+          search-placeholder="搜索模型 ID…"
+          empty-hint="没有匹配的模型"
+          data-test="remote-model-select"
+          @select="applyRemoteModel"
+        />
         <div class="modal-field-row">
           <div class="modal-field">
             <label class="field-label">上下文窗口</label>
@@ -817,6 +831,7 @@ import type { ChangelogEntry, ComputerProtocolChoice, ModelInfo } from '../types
 import TokenUsageSettings from './TokenUsageSettings.vue';
 import TokenUsageSettingsLegacy from './TokenUsageSettingsLegacy.vue';
 import GuiThemeSettings from './GuiThemeSettings.vue';
+import SearchableSelect from './SearchableSelect.vue';
 import BackgroundConvert from './BackgroundConvert.vue';
 import AppGlassCard from './AppGlassCard.vue';
 import ChatLayoutWidthCard from './ChatLayoutWidthCard.vue';
@@ -826,6 +841,7 @@ import GrowthSettings from './GrowthSettings.vue';
 import DecisionSettings from './DecisionSettings.vue';
 import FeishuSettings from './FeishuSettings.vue';
 import CloudRelaySettings from './CloudRelaySettings.vue';
+import LanPeersSettings from './LanPeersSettings.vue';
 import PetSettings from './PetSettings.vue';
 import PluginsSettings from './PluginsSettings.vue';
 import PluginSettingsPanel from './PluginSettingsPanel.vue';
@@ -841,7 +857,7 @@ import {
 import { parseModelTestError, type ParsedModelError } from '../utils/errorParser';
 
 const store = useAppStore();
-const activeSection = ref<'models' | 'tokens' | 'tokens-legacy' | 'permissions' | 'hooks' | 'appearance' | 'pet' | 'bg-convert' | 'system' | 'persona' | 'growth' | 'decision' | 'feishu' | 'cloud-relay' | 'session-archive' | 'plugins' | 'about' | 'contact' | 'disclaimer' | `plugin:${string}`>(store.settingsSection);
+const activeSection = ref<'models' | 'tokens' | 'tokens-legacy' | 'permissions' | 'hooks' | 'appearance' | 'pet' | 'bg-convert' | 'system' | 'persona' | 'growth' | 'decision' | 'feishu' | 'cloud-relay' | 'lan-peers' | 'session-archive' | 'plugins' | 'about' | 'contact' | 'disclaimer' | `plugin:${string}`>(store.settingsSection);
 watch(() => store.settingsSection, (section) => { activeSection.value = section; });
 
 const PLUGIN_SECTION_PREFIX = 'plugin:';
@@ -936,9 +952,44 @@ function restoreArchivedSession(name: string) {
   void store.unarchiveSession(name);
 }
 
+/** 复制归档会话的 UUID：贴到其它对话里即可让 Agent 按 ID 读取该会话。 */
+async function copyArchivedSessionId(s: { name: string; session_uuid?: string }) {
+  const uuid = (s.session_uuid || '').trim();
+  if (!uuid) {
+    store.notifyModal('复制会话 ID', '该会话暂无会话 ID，请重启应用后再试。');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(uuid);
+  } catch {
+    // 剪贴板不可用时降级：回退到 execCommand（旧内核兼容）
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = uuid;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch {
+      store.notifyModal('复制会话 ID', '剪贴板不可用，请手动复制：' + uuid);
+      return;
+    }
+  }
+  copiedArchiveId.value = s.name;
+  if (archiveCopyTimer) clearTimeout(archiveCopyTimer);
+  archiveCopyTimer = setTimeout(() => {
+    if (copiedArchiveId.value === s.name) copiedArchiveId.value = '';
+  }, 2000);
+}
+
 const archiveBatchMode = ref(false);
 const archiveSelected = ref<string[]>([]);
 const archiveBusy = ref(false);
+// 归档行「已复制 ID」的短暂反馈（2 秒后自动消失，复用按钮文案切换）
+const copiedArchiveId = ref('');
+let archiveCopyTimer: ReturnType<typeof setTimeout> | null = null;
 
 const archiveAllSelected = computed(() => {
   const total = orderedArchivedSessions.value.length;
@@ -1088,6 +1139,12 @@ const modelModal = reactive({
 });
 const remoteModels = ref<{ id: string; model_type?: string; context_window?: number | null; supports_vision?: boolean | null; max_tokens?: number | null }[] | null>(null);
 const fetchingModels = ref(false);
+// 厂商返回的模型清单直接喂给可搜索下拉：43+ 条用原生 select 会把弹出列表拉出窗口
+const remoteModelOptions = computed(() => (remoteModels.value || []).map((entry) => ({
+  value: entry.id,
+  label: entry.id,
+  hint: entry.model_type || '',
+})));
 
 // 与后端 model_manager._validate_computer_combination 同一校验原因（Task 12，
 // 2026-09-05 修订：工具调用未声明视为支持，显式关闭才是拒绝理由）
@@ -1308,8 +1365,7 @@ async function fetchRemoteModels() {
   }
 }
 
-function pickRemoteModel(event: Event) {
-  const value = (event.target as HTMLSelectElement).value;
+function applyRemoteModel(value: string) {
   if (!value) return;
   modelModal.name = value;
   const entry = (remoteModels.value || []).find((m) => m.id === value);

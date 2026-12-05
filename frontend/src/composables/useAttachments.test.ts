@@ -246,3 +246,68 @@ describe('useAttachments 图片附件缩略图', () => {
     expect(attachments.value[0].thumb).toBeUndefined();
   });
 });
+
+describe('useAttachments 远程粘贴与拖拽文件上传', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it('粘贴非图片文件走 uploadFile 并写回发起粘贴的会话', async () => {
+    const store = useAppStore();
+    store.currentSessionName = 'session-a';
+    let release!: (path: string) => void;
+    const upload = vi.spyOn(store, 'uploadFile').mockImplementation(() =>
+      new Promise(resolve => { release = resolve; }));
+    vi.spyOn(store, 'getFilesInfo').mockImplementation(async paths =>
+      paths.map(path => ({ path, name: 'spec.pdf', ext: 'pdf', size: 12, ok: true })));
+    const { handlePaste, attachments } = useAttachments();
+    const doc = new File(['hello-pdf'], 'spec.pdf', { type: 'application/pdf' });
+    const event = {
+      preventDefault: vi.fn(),
+      clipboardData: {
+        items: [{ kind: 'file', type: 'application/pdf', getAsFile: () => doc }],
+      },
+    } as unknown as ClipboardEvent;
+
+    handlePaste(event);
+    expect((event as any).preventDefault).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+    expect(upload.mock.calls[0][0]).toBe('spec.pdf');
+
+    store.currentSessionName = 'session-b';
+    release('C:/remote_tmp/spec.pdf');
+    await flushPromises();
+
+    expect(attachments.value).toEqual([]);
+    store.currentSessionName = 'session-a';
+    expect(attachments.value.map(a => a.path)).toEqual(['C:/remote_tmp/spec.pdf']);
+  });
+
+  it('远程桥接模式下拖拽文件直接走 uploadFile 并清理 loading 占位，不走 report_dropped_files', async () => {
+    const report = vi.fn();
+    (window as any).pywebview = { api: { report_dropped_files: report } };
+    (window as any).__ycRemoteBridge = true;
+    try {
+      const store = useAppStore();
+      store.currentSessionName = 'session-remote';
+      const upload = vi.spyOn(store, 'uploadFile').mockResolvedValue('C:/remote_tmp/report.txt');
+      vi.spyOn(store, 'getFilesInfo').mockImplementation(async paths =>
+        paths.map(path => ({ path, name: 'report.txt', ext: 'txt', size: 4, ok: true })));
+      const box = document.createElement('div');
+      const { bindDrop, unbindDrop, attachments } = useAttachments();
+      bindDrop(box);
+
+      dispatchDrop(box, makeFile('report.txt', 4));
+      await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+      await flushPromises();
+
+      expect(report).not.toHaveBeenCalled();
+      expect(attachments.value).toHaveLength(1);
+      expect(attachments.value[0].path).toBe('C:/remote_tmp/report.txt');
+      expect(attachments.value[0].loading).toBeUndefined();
+      unbindDrop();
+    } finally {
+      delete (window as any).__ycRemoteBridge;
+    }
+  });
+});

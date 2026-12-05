@@ -154,6 +154,37 @@ export interface FeishuSettingsSnapshot {
   };
 }
 
+export interface LanPeerInfo {
+  id: string;
+  name: string;
+  url: string;
+  protocol: string;
+  has_token: boolean;
+  token_plaintext: boolean;
+  default_session: string;
+  default_workdir: string;
+  description: string;
+  enabled: boolean;
+  last_status: string;
+  last_agent_name: string;
+  last_checked_at: string;
+  last_error: string;
+}
+
+export interface LanPeerLocalInfo {
+  ok: boolean;
+  running: boolean;
+  lan_ip?: string;
+  lan_port?: number;
+  a2a_port?: number;
+  a2a_url?: string;
+  agent_card_url?: string;
+  ws_url?: string;
+  token?: string;
+  import_json?: string;
+  msg?: string;
+}
+
 export interface DecisionSettingsSnapshot {
   version: number;
   enabled: boolean;
@@ -646,6 +677,9 @@ export interface SessionInfo {
   name: string;
   // 不可变主键 sessions.id（按回合撤销的稳定归属标识；旧后端缺省为 undefined）
   session_id?: number;
+  // 会话 UUID（session_uuid 列，36 位 uuid4 字符串）：跨会话引用的稳定标识，
+  // 与整数主键 session_id 用途不同，不随会话重命名/迁移变化
+  session_uuid?: string;
   display_name: string;
   count: number;
   workdir: string;
@@ -1809,6 +1843,28 @@ export interface PyWebViewAPI {
   // AI 生成内容目录：不可用路径显式拒绝（ok=false + msg），不做静默降级
   set_ai_output_dir(path: string): Promise<{ ok: boolean; settings: SystemSettingsSnapshot; msg?: string }>;
   set_remote_token_ttl(seconds: number): Promise<{ ok: boolean; settings: SystemSettingsSnapshot; msg?: string }>;
+  get_lan_peers(): Promise<{ ok: boolean; peers: LanPeerInfo[]; msg?: string }>;
+  save_lan_peer(payload: {
+    id?: string;
+    name: string;
+    url: string;
+    protocol?: string;
+    token?: string;
+    default_session?: string;
+    default_workdir?: string;
+    description?: string;
+    enabled?: boolean;
+  }): Promise<{ ok: boolean; peer?: LanPeerInfo; peers?: LanPeerInfo[]; msg?: string }>;
+  delete_lan_peer(peerId: string): Promise<{ ok: boolean; peers?: LanPeerInfo[]; msg?: string }>;
+  test_lan_peer(peerId: string): Promise<{
+    ok: boolean;
+    online: boolean;
+    protocol?: string;
+    agent_name?: string;
+    msg?: string;
+    peers?: LanPeerInfo[];
+  }>;
+  get_lan_peer_local_info(ensureStarted?: boolean): Promise<LanPeerLocalInfo>;
   // 子代理开关：关闭后不派发子代理，计划编排工具一并不可用
   set_subagent_enabled(value: boolean): Promise<{ ok: boolean; settings: SystemSettingsSnapshot; msg?: string }>;
   get_feishu_settings(): Promise<{ ok: boolean; settings?: FeishuSettingsSnapshot; msg?: string }>;
@@ -1874,6 +1930,15 @@ export interface PyWebViewAPI {
   edit_user_message(sessionName: string, msgId: number, newText: string, interrupt?: boolean): Promise<{ ok: boolean; msg?: string; removed?: number; session_name?: string }>;
   post_notice(message: string, sessionName?: string, kind?: 'notice' | 'error'): Promise<any>;
   stop_current_turn(sessionName?: string): Promise<any>;
+  // 取消整份计划（星链面板「取消计划」）：stopRunning 为 true 时先中止在飞回合再清空计划项
+  cancel_plan(sessionName?: string, stopRunning?: boolean): Promise<{
+    ok: boolean;
+    cancelled?: number;
+    cleared?: boolean;
+    stopped_turn?: boolean;
+    idle?: boolean;
+    msg?: string;
+  }>;
   get_message_queue(sessionName?: string): Promise<{ ok: boolean; session_name: string; queue: QueuedMessage[] }>;
   cancel_queued_message(sessionName: string, messageId: string): Promise<any>;
   jump_queue(sessionName: string, messageId: string): Promise<any>;

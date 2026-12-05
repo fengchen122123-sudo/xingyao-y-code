@@ -1,4 +1,5 @@
 import hashlib
+import sys
 import threading
 import time
 from pathlib import Path
@@ -44,6 +45,46 @@ def test_selected_browser_failure_does_not_fallback(tmp_path):
         backend.start()
     assert raised.value.code == "computer_browser_unavailable"
     assert runtime.requested_channels == ["msedge"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 进程名与路径归一化")
+def test_resolve_browser_pid_scans_descendants_only_for_matching_processes(tmp_path, monkeypatch):
+    import psutil
+
+    class _Proc:
+        def __init__(self, pid, name, cmdline):
+            self.pid = pid
+            self._name = name
+            self._cmdline = cmdline
+            self.cmdline_calls = 0
+
+        def name(self):
+            return self._name
+
+        def cmdline(self):
+            self.cmdline_calls += 1
+            return self._cmdline
+
+    class _RootProcess:
+        def children(self, recursive=False):
+            assert recursive is True
+            return [other, target]
+
+    profile_dir = tmp_path / "edge-profile"
+    profile_dir.mkdir()
+    other = _Proc(101, "notepad.exe", ["notepad.exe"])
+    target = _Proc(
+        202,
+        "msedge.exe",
+        ["msedge.exe", f"--user-data-dir={profile_dir.resolve()}"],
+    )
+
+    monkeypatch.setattr(psutil, "Process", _RootProcess)
+    backend = BrowserComputerBackend("edge", profile_dir, playwright_factory=lambda: None)
+
+    assert backend._resolve_browser_pid() == 202
+    assert other.cmdline_calls == 0
+    assert target.cmdline_calls == 1
 
 
 def test_closed_active_page_fails_instead_of_reopening(backend):
@@ -312,7 +353,7 @@ def test_observe_returns_png_sha256_and_fixed_viewport(backend):
     assert observation.ok is True
     assert Path(observation.png_path).read_bytes() == png
     assert backend.active_page.screenshot_calls == [
-        {"type": "png", "timeout": _SCREENSHOT_TIMEOUT_MS}
+        {"type": "jpeg", "quality": 78, "timeout": _SCREENSHOT_TIMEOUT_MS}
     ]
 
 
@@ -1260,3 +1301,26 @@ def test_remote_call_checks_admission_atomically_inside_transport_send(tmp_path)
         )
     assert raised.value.code == "computer_cancelled"
     assert sent_ops == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows JobObject API")
+def test_job_kernel32_declares_64bit_safe_signatures_and_creates_job():
+    import ctypes
+    from ctypes import wintypes
+
+    from core.computer.browser_backend import (
+        _close_job_handle,
+        _create_kill_on_close_job,
+        _job_kernel32,
+    )
+
+    kernel32 = _job_kernel32()
+    assert kernel32.CreateJobObjectW.restype is wintypes.HANDLE
+    assert kernel32.CreateJobObjectW.argtypes == [ctypes.c_void_p, wintypes.LPCWSTR]
+    assert kernel32.AssignProcessToJobObject.argtypes == [wintypes.HANDLE, wintypes.HANDLE]
+    assert kernel32.TerminateJobObject.argtypes == [wintypes.HANDLE, wintypes.UINT]
+    assert kernel32.CloseHandle.argtypes == [wintypes.HANDLE]
+
+    job = _create_kill_on_close_job()
+    assert job
+    _close_job_handle(job)

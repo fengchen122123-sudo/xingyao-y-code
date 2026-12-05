@@ -191,20 +191,51 @@ def test_run_subagent_build_stage_maps_to_implement(monkeypatch):
     assert captured["timeout_seconds"] == 900
 
 
-def test_plan_stage_permission_is_capped_to_confirm(monkeypatch):
-    # accept_edits/full 下 execute_command 的普通写命令只判 NORMAL_MUTATION，
-    # 不降档就会让 plan 阶段子代理绕过「build 才能改文件」的计划门禁。
-    for wide_mode in ("accept_edits", "full"):
-        captured = _run_delegated(monkeypatch, stage="plan", permission_mode=wide_mode)
-        assert captured["permission_mode"] == "confirm"
+def test_plan_stage_subagent_inherits_parent_permission_mode(monkeypatch):
+    for stage in ("plan", "build", "review"):
+        for mode in ("plan", "confirm", "accept_edits", "auto_decision", "full"):
+            captured = _run_delegated(monkeypatch, stage=stage, permission_mode=mode)
+            assert captured.get("permission_mode") is None
 
 
-def test_plan_stage_permission_is_never_relaxed(monkeypatch):
-    for strict_mode in ("plan", "confirm"):
-        captured = _run_delegated(monkeypatch, stage="plan", permission_mode=strict_mode)
-        assert captured["permission_mode"] is None
-    captured = _run_delegated(monkeypatch, stage="build", permission_mode="full")
-    assert captured["permission_mode"] is None
+def test_plan_stage_subagent_runtime_follows_parent_mode(monkeypatch):
+    from core import app_context
+    from core import tools as tools_module
+
+    app_context.set_thread_permission_mode(None)
+    app_context.set_permission_mode("confirm")
+    try:
+        for mode in ("full", "accept_edits"):
+            plan = PlanManager()
+            plan.replace([{"id": "P1", "subject": "查工时", "stage": "plan"}])
+            scheduler = TaskScheduler(plan)
+            monkeypatch.setattr("core.task_scheduler.get_default_scheduler", lambda: scheduler)
+            monkeypatch.setattr(
+                "core.subagent_settings.orchestration_allowed", lambda *args, **kwargs: True
+            )
+
+            seen = {}
+
+            def runner(_task):
+                seen["mode"] = app_context.get_permission_mode()
+                return "完成"
+
+            manager = tools_module.SubagentManager(runner=runner)
+            monkeypatch.setattr(tools_module, "subagent_manager", manager)
+
+            with app_context.permission_mode_scope(mode):
+                tools_module.run_subagent(
+                    "查工时数据",
+                    plan_item_id="P1",
+                    parent_session="s-plan-runtime",
+                    parent_turn_id="t-plan-runtime",
+                    timeout_seconds=30,
+                )
+
+            assert seen["mode"] == mode
+    finally:
+        app_context.set_thread_permission_mode(None)
+        app_context.set_permission_mode("confirm")
 
 
 def test_plan_stage_explicit_timeout_is_not_capped(monkeypatch):

@@ -43,8 +43,8 @@ def test_subagent_routing_sends_commands_to_operate():
         assert "stage=plan 派 operate" in text
         # 计划内 general（含 MCP）的唯一出口，缺了这条规则就没法在计划里用 MCP
         assert "force_general=true" in text
-        # plan 阶段权限封顶：写命令/删除/提交必须当场批准
-        assert "必须用户当场批准" in text
+        # plan 阶段子代理沿用主会话权限档位
+        assert "子代理沿用主会话权限档位" in text
 
 
 def test_clauses_land_in_expected_sections():

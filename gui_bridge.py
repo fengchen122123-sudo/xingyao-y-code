@@ -25,6 +25,7 @@ from core.agent_service import strip_context_suffix
 from core.injection_markers import (
     BG_COMMAND_SUMMARY_INJECTION_PREFIX,
     BG_SUMMARY_INJECTION_PREFIX,
+    LAN_PEER_SUMMARY_INJECTION_PREFIX,
     is_system_injected_user_text,
 )
 from core.turn_renderer import sanitize_protocol_text, sanitize_stream_text
@@ -107,6 +108,35 @@ def _force_finish_reason(idle_seconds: float, stop_requested: bool) -> Optional[
     if idle_seconds >= _STALL_TIMEOUT_SECONDS:
         return "stall"
     return None
+
+
+def _stall_turn_error_message(
+    reason: str, idle_seconds: float, pending_permission: str = ""
+) -> str:
+    """看门狗强制收尾时给用户看的文案。
+
+    pending_permission 非空说明本回合其实卡在"等用户点授权"上（权限卡片/飞书卡片
+    挂着没人确认）：这不是程序故障，提示必须直说是审批没点，否则用户会以为代码坏了。
+    """
+    if reason == "stop":
+        return (
+            f"已请求停止，但回合 {int(_STOP_WATCHDOG_SECONDS)} 秒内没有任何进展，"
+            "判定为卡在不可中断的同步调用上，已强制结束并解锁会话。"
+            "完整线程栈已写入运行日志。"
+        )
+    minutes = max(1, int(idle_seconds // 60))
+    if pending_permission:
+        return (
+            f"本回合在等你审批「{pending_permission}」已经 {minutes} 分钟，"
+            "一直没有收到确认，已强制结束并解锁会话。"
+            "这不是程序故障：重新发起该操作，并在弹出的授权卡片里点确认即可。"
+        )
+    return (
+        f"本回合已连续 {int(_STALL_TIMEOUT_SECONDS // 60)} 分钟没有任何进展，"
+        "判定为卡死，已强制结束并解锁会话。"
+        "常见原因是工具阻塞在系统弹窗或不可中断的同步调用上，"
+        "完整线程栈已写入运行日志。"
+    )
 
 
 # CLI 的 prompt_toolkit 着色标记（<ansiyellow> 等）：GUI 不渲染，桥接层统一剥离，
@@ -369,6 +399,7 @@ _BG_COMMAND_SUMMARY_PROMPT = (
 _BG_SUMMARY_DISPLAY_TEXT = "📦 所有后台子代理任务已结束，正在自动汇总结果…"
 _BG_COMMAND_SUMMARY_DISPLAY_TEXT = "📦 后台任务已完成，正在总结结果…"
 _SECRETARY_DISPATCH_SUMMARY_DISPLAY_TEXT = "📋 派发任务已产生结果，秘书正在整理汇报…"
+_LAN_PEER_SUMMARY_DISPLAY_TEXT = "🌐 远程节点任务已返回结果，正在整理…"
 
 
 def _resolve_real_path(path: str) -> str:
@@ -1662,6 +1693,12 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         except Exception:
             logger.warning("注册后台命令任务完成回调失败", exc_info=True)
 
+        try:
+            from core.lan_peers import lan_peer_manager
+            lan_peer_manager.set_task_callback(self._on_lan_peer_task_update)
+        except Exception:
+            logger.warning("注册局域网节点后台回传回调失败", exc_info=True)
+
         from core.automation.engine import AutomationEngine
         from core.automation.storage import AutomationStorage
         self._automation_storage = AutomationStorage(self._memory)
@@ -2006,9 +2043,17 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         try:
             if self._window is None:
                 return {"ok": False, "error": "窗口未就绪"}
+            has_running = self.has_active_turns()
+            tray_available = self._tray_available()
+            # 退出审计锚点：事后区分"用户点关闭"与"进程异常消失"的唯一硬证据。
+            # 没有这行时，日志在 webview.start 返回处戛然而止，看起来与崩溃无异。
+            logger.info(
+                "窗口关闭请求已受理（前端标题栏按钮）：has_running_work=%s tray_available=%s",
+                has_running, tray_available,
+            )
             self.emit_event("close_requested", {
-                "has_running_work": self.has_active_turns(),
-                "tray_available": self._tray_available(),
+                "has_running_work": has_running,
+                "tray_available": tray_available,
             })
             return {"ok": True}
         except Exception as error:  # noqa: BLE001
@@ -2054,6 +2099,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             if self._shutting_down:
                 return
             self._shutting_down = True
+
+        # 退出审计锚点：正常退出此前全程零日志，导致「日志戛然而止」与
+        # 崩溃完全无法区分（用户侧误判为闪退的根源）。
+        logger.info("GUI 退出收尾：ApiBridge.shutdown 开始（幂等，仅首次执行）")
 
         try:
             self._automation_engine.stop()
@@ -2148,6 +2197,12 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 self._mcp_server.stop()
         except Exception:
             logger.exception("退出时停止局域网 MCP 服务失败")
+
+        try:
+            from core.lan_peers import lan_peer_manager
+            lan_peer_manager.shutdown()
+        except Exception:
+            logger.debug("退出时停止局域网节点监听失败", exc_info=True)
 
         try:
             if getattr(self, "_feishu_service", None) is not None:
@@ -3287,6 +3342,15 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         except Exception:
             pass
         finally:
+            logger.info("安装包已唤起，本进程按更新流程立即退出（os._exit，跳过常规收尾）")
+            # os._exit 会跳过 gui_main 的 finally，必须在这里清掉实例标记，
+            # 否则下次启动会被误判为「上次未正常退出」。
+            try:
+                from gui_main import _remove_instance_info
+
+                _remove_instance_info()
+            except Exception:
+                logger.debug("清理实例信息文件失败（不影响退出）", exc_info=True)
             os._exit(0)
 
     def _sync_active_model_context(self, session_name: str | None = None):
@@ -3322,6 +3386,46 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         with lock:
             last = activity.get(session_name)
         return time.monotonic() - last if last else 0.0
+
+    def _pending_permission_summary(self, turn_id: str) -> str:
+        """本回合未决权限请求的单行可读摘要；无未决请求或不属于本回合时返回空串。
+
+        权限确认是无限等待的（见 _activate_permission_request），等待期间事件流静默、
+        活动时间戳不更新，看门狗光看 idle 分不清"真卡死"和"在等用户点确认"。
+        """
+        if not turn_id:
+            return ""
+        try:
+            from core.permission_broker import permission_broker
+
+            request = permission_broker.active_request()
+            if request is None:
+                return ""
+            owner = str(getattr(request, "owner_id", "") or "")
+            parent_turn = str(getattr(request, "parent_turn_id", "") or "")
+            if str(turn_id) not in (owner, parent_turn):
+                # 子代理发起的权限请求 owner 是子代理 task_id，按父回合归属再核对一次
+                from core.tools import subagent_manager
+
+                if not any(
+                    str(getattr(task, "task_id", "")) == owner
+                    and str(getattr(task, "parent_turn_id", "")) == str(turn_id)
+                    for task in subagent_manager.snapshot()
+                ):
+                    return ""
+            from core.tool_presenter import describe_permission_request
+
+            # 多行命令压成单行限长摘要：提示框里只留一眼能认出是哪条操作的量
+            summary = " ".join(
+                describe_permission_request(
+                    str(getattr(request, "function_name", "") or ""),
+                    dict(getattr(request, "arguments", {}) or {}),
+                ).split()
+            )
+            return summary[:120]
+        except Exception:
+            logger.debug("看门狗查询未决权限请求失败", exc_info=True)
+            return ""
 
     def _is_turn_active(self, session_name: str) -> bool:
         # getattr 兜底：测试里的裸实例（__new__ 构造）不经过 __init__
@@ -3364,6 +3468,12 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         relay = getattr(self, "_cloud_relay_service", None)
         if relay is not None:
             relay.on_event(event_type, data)
+        mcp_srv = getattr(self, "_mcp_server", None)
+        if mcp_srv is not None:
+            try:
+                mcp_srv.on_event(event_type, data)
+            except Exception:
+                pass
 
     def _queue_js_payload(self, payload: str) -> None:
         self._ensure_js_dispatcher()
@@ -3534,13 +3644,18 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             final_text = ""
             final_reasoning = ""
             final_media: list = []
+            final_model_name = ""
+            final_model_id = ""
             for msg in reversed(history):
                 if msg.get("role") == "assistant":
                     content = msg.get("content")
                     reasoning = msg.get("reasoning_content")
                     final_text = content if isinstance(content, str) else ""
                     final_reasoning = reasoning if isinstance(reasoning, str) else ""
-                    final_media = self._media_items_for_frontend(msg.get("_display"))
+                    disp = msg.get("_display") or {}
+                    final_media = self._media_items_for_frontend(disp)
+                    final_model_name = str(disp.get("model_name") or "").strip()
+                    final_model_id = str(disp.get("model_id") or "").strip()
                     break
             final_text = sanitize_protocol_text(final_text)
             if final_text or final_reasoning or final_media:
@@ -3551,6 +3666,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 }
                 if final_media:
                     payload["media"] = final_media
+                if final_model_name:
+                    payload["model_name"] = final_model_name
+                if final_model_id:
+                    payload["model_id"] = final_model_id
                 self.emit_event("message_final", payload)
         except Exception:
             logger.debug("补发 message_final 失败", exc_info=True)
@@ -4390,7 +4509,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.exception("run_novel_audit_fix 失败")
             return {"ok": False, "error": str(e)}
 
-    def browse_remote_dirs(self, path: str = "") -> Dict[str, Any]:
+    def browse_remote_dirs(self, path: str = "", include_files: bool = False) -> Dict[str, Any]:
         try:
             target = str(path or "").strip()
             if not target:
@@ -4401,30 +4520,113 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                         drive = f"{letter}:\\"
                         if os.path.exists(drive):
                             drives.append({"name": drive, "path": drive})
-                    return {"ok": True, "is_root": True, "current": "", "dirs": drives}
+                    out: Dict[str, Any] = {"ok": True, "is_root": True, "current": "", "dirs": drives}
+                    if include_files:
+                        out["files"] = []
+                    return out
                 home = os.path.expanduser("~")
-                return self.browse_remote_dirs(home)
+                return self.browse_remote_dirs(home, include_files=include_files)
             real = _resolve_real_path(target)
             if not real or not os.path.isdir(real):
-                return {"ok": False, "dirs": [], "msg": "目录不存在"}
+                res_err: Dict[str, Any] = {"ok": False, "dirs": [], "msg": "目录不存在"}
+                if include_files:
+                    res_err["files"] = []
+                return res_err
             dirs = []
+            files = []
             try:
                 for entry in os.scandir(real):
                     try:
-                        if entry.is_dir(follow_symlinks=False) and not entry.name.startswith("."):
+                        if entry.name.startswith("."):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
                             dirs.append({
                                 "name": entry.name,
                                 "path": os.path.normpath(os.path.join(real, entry.name)),
+                            })
+                        elif include_files and entry.is_file(follow_symlinks=False):
+                            try:
+                                size = entry.stat(follow_symlinks=False).st_size
+                            except OSError:
+                                size = None
+                            ext = os.path.splitext(entry.name)[1].lstrip(".").lower()
+                            files.append({
+                                "name": entry.name,
+                                "path": os.path.normpath(os.path.join(real, entry.name)),
+                                "size": size,
+                                "ext": ext,
                             })
                     except OSError:
                         continue
             except PermissionError:
                 pass
             dirs.sort(key=lambda d: d["name"].lower())
-            return {"ok": True, "is_root": False, "current": real, "dirs": dirs}
+            out = {"ok": True, "is_root": False, "current": real, "dirs": dirs}
+            if include_files:
+                files.sort(key=lambda f: f["name"].lower())
+                out["files"] = files
+            return out
         except Exception as e:
             logger.exception("browse_remote_dirs 失败")
-            return {"ok": False, "dirs": [], "msg": str(e)}
+            res_ex: Dict[str, Any] = {"ok": False, "dirs": [], "msg": str(e)}
+            if include_files:
+                res_ex["files"] = []
+            return res_ex
+
+    @staticmethod
+    def _validate_remote_entry_name(name: str) -> str:
+        clean = str(name or "").strip()
+        if not clean or clean in (".", ".."):
+            raise ValueError("名称不能为空或使用 . / ..")
+        if any(ch in clean for ch in ('/', '\\', '\x00', '<', '>', ':', '"', '|', '?', '*')):
+            raise ValueError("名称包含非法字符")
+        if clean.endswith((".", " ")):
+            raise ValueError("名称不能以空格或点结尾")
+        return clean
+
+    def create_remote_folder(self, parent_path: str, name: str) -> Dict[str, Any]:
+        """在指定父目录下创建新文件夹（供远程操作窗口及文件面板使用）。"""
+        try:
+            parent_real = _resolve_real_path(str(parent_path or ""))
+            if not parent_real or not os.path.isdir(parent_real):
+                return {"ok": False, "msg": "父目录不存在"}
+            clean_name = self._validate_remote_entry_name(name)
+            target = os.path.normpath(os.path.join(parent_real, clean_name))
+            if os.path.exists(target):
+                return {"ok": False, "msg": f"目标已存在: {clean_name}"}
+            os.mkdir(target)
+            return {"ok": True, "path": target, "name": clean_name}
+        except ValueError as e:
+            return {"ok": False, "msg": str(e)}
+        except Exception as e:
+            logger.exception("create_remote_folder 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def create_remote_file(self, parent_path: str, name: str, content: str = "") -> Dict[str, Any]:
+        """在指定父目录下创建新文件（不覆盖已有文件）。"""
+        try:
+            parent_real = _resolve_real_path(str(parent_path or ""))
+            if not parent_real or not os.path.isdir(parent_real):
+                return {"ok": False, "msg": "父目录不存在"}
+            clean_name = self._validate_remote_entry_name(name)
+            target = os.path.normpath(os.path.join(parent_real, clean_name))
+            if os.path.exists(target):
+                return {"ok": False, "msg": f"文件已存在: {clean_name}"}
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            fd = os.open(target, flags, 0o666)
+            try:
+                if content:
+                    os.write(fd, str(content).encode("utf-8"))
+            finally:
+                os.close(fd)
+            return {"ok": True, "path": target, "name": clean_name}
+        except FileExistsError:
+            return {"ok": False, "msg": f"文件已存在: {name}"}
+        except ValueError as e:
+            return {"ok": False, "msg": str(e)}
+        except Exception as e:
+            logger.exception("create_remote_file 失败")
+            return {"ok": False, "msg": str(e)}
 
     def select_workspace_by_path(self, path: str) -> Dict[str, Any]:
         try:
@@ -4508,6 +4710,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     def _async_recalc_token_usage(self, session_name: str):
         try:
             self._recalc_token_usage(session_name)
+            if not self._is_current_ui_session(session_name):
+                return
             usage = self.get_token_usage()
             self._emit_raw("token_usage_updated", usage)
             logger.info("异步 token 用量重算完成: %s", session_name)
@@ -4629,6 +4833,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     secretary_group["sessions"].append({
                         "name": name,
                         "session_id": s.get("id"),
+                        "session_uuid": s.get("uid") or "",
                         "display_name": sec_name,
                         "secretary_name": sec_name,
                         "secretary_persona": secretary.get_secretary_persona(name),
@@ -4649,6 +4854,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     global_group["sessions"].append({
                         "name": name,
                         "session_id": s.get("id"),
+                        "session_uuid": s.get("uid") or "",
                         "display_name": display,
                         "count": msg_count,
                         "workdir": "GLOBAL",
@@ -4661,6 +4867,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 s_info = {
                     "name": name,
                     "session_id": s.get("id"),
+                    "session_uuid": s.get("uid") or "",
                     "display_name": display,
                     "count": msg_count,
                     "workdir": wdir_norm,
@@ -4718,6 +4925,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 entry = {
                     "name": name,
                     "session_id": s.get("id"),
+                    "session_uuid": s.get("uid") or "",
                     "display_name": display_name,
                     "count": s.get("count", 0),
                     "workdir": "GLOBAL" if is_global else _resolve_real_path(wdir),
@@ -4935,6 +5143,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     def _migrate_session_aux_state(
         self, old_name: str, final_name: str, *, holds_turn_start_lock: bool = False
     ) -> None:
+        if not old_name or not final_name or old_name == final_name:
+            return
         try:
             secretary.invalidate_secretary_cache(old_name)
             secretary.invalidate_secretary_cache(final_name)
@@ -4989,6 +5199,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             )
             if not success:
                 return {"ok": False, "msg": "重命名失败（可能目标名称已存在）", "name": old_name}
+            if final_name == old_name:
+                return {"ok": True, "name": final_name, "sessions": self.get_sessions()}
             if self._current_session == old_name:
                 self._set_current_session(final_name)
             self._migrate_session_aux_state(old_name, final_name)
@@ -5319,14 +5531,22 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 }
             self._clear_session_last_error(target)
             deleted = self._memory.clear_session_messages(target)
-            from core.llm import session_token_usage, token_usage_lock
+            from core.llm import (
+                clear_session_window_usage,
+                session_token_usage,
+                token_usage_lock,
+            )
             from core.context_breakdown import clear_breakdown
-            with token_usage_lock:
-                session_token_usage["latest_total"] = 0
-                session_token_usage["latest_prompt"] = 0
-                session_token_usage["latest_cached"] = 0
-            clear_breakdown()
-            self._emit_token_usage()
+            is_current = self._is_current_ui_session(target)
+            clear_session_window_usage(target)
+            if is_current:
+                with token_usage_lock:
+                    session_token_usage["latest_total"] = 0
+                    session_token_usage["latest_prompt"] = 0
+                    session_token_usage["latest_cached"] = 0
+            clear_breakdown(session_id=target, clear_global=is_current)
+            if is_current:
+                self._emit_token_usage()
             return {"ok": True, "deleted": int(deleted), "msg": f"已清空 {deleted} 条历史记录"}
         except Exception as e:
             logger.exception("clear_session_history 失败")
@@ -5359,7 +5579,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             # latest_total 还是旧值（可能属于别的会话），必须先按当前会话
             # 历史重算 used，否则前端会算出 600K/256K=243% 这类虚假占比
             self._recalc_token_usage(session_name)
-            self._emit_token_usage()
+            if self._is_current_ui_session(session_name):
+                self._emit_token_usage()
             self._ensure_fits_active_window(session_name)
             # 广播模型变更到所有端（桌面 JS 桥 + 局域网手机）：任一端切换模型后，
             # 其他端的模型芯片/状态栏/轮次标签实时跟随，避免两端显示与真实不符
@@ -7298,6 +7519,119 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.exception("set_remote_token_ttl 失败")
             return {"ok": False, "msg": str(e)}
 
+    def get_lan_peers(self) -> Dict[str, Any]:
+        """返回已配置的局域网协作节点列表（绝不含令牌明文）。"""
+        try:
+            from core.lan_peers import list_peers
+            return {"ok": True, "peers": list_peers()}
+        except Exception as e:
+            logger.exception("get_lan_peers 失败")
+            return {"ok": False, "peers": [], "msg": str(e)}
+
+    def save_lan_peer(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """新增或更新局域网协作节点（令牌加密落盘，返回脱敏列表）。"""
+        try:
+            from core.lan_peers import list_peers, save_peer
+            peer = save_peer(payload)
+            return {"ok": True, "peer": peer, "peers": list_peers()}
+        except ValueError as e:
+            return {"ok": False, "msg": str(e)}
+        except Exception as e:
+            logger.exception("save_lan_peer 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def delete_lan_peer(self, peer_id: str) -> Dict[str, Any]:
+        """删除指定的局域网协作节点。"""
+        try:
+            from core.lan_peers import delete_peer, list_peers
+            removed = delete_peer(peer_id)
+            if not removed:
+                return {"ok": False, "msg": f"未找到节点: {peer_id}", "peers": list_peers()}
+            return {"ok": True, "peers": list_peers()}
+        except Exception as e:
+            logger.exception("delete_lan_peer 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def test_lan_peer(self, peer_id: str) -> Dict[str, Any]:
+        """探测指定局域网协作节点的连通性与对端 Agent 信息。"""
+        try:
+            from core.lan_peers import list_peers, probe_peer
+            res = probe_peer(peer_id)
+            res["peers"] = list_peers()
+            return res
+        except Exception as e:
+            logger.exception("test_lan_peer 失败")
+            return {"ok": False, "online": False, "msg": str(e)}
+
+    def open_lan_peer_window(self, peer_id: str) -> Dict[str, Any]:
+        """在本机新开一个独立星瑶无边框窗口，直接连接并操作远程节点界面与文件。"""
+        try:
+            from core.remote_window import open_remote_peer_window
+            return open_remote_peer_window(peer_id)
+        except Exception as e:
+            logger.exception("open_lan_peer_window 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def get_lan_peer_local_info(self, ensure_started: bool = False) -> Dict[str, Any]:
+        """返回本机可被局域网其他星瑶/A2A Agent 接入的连接信息。"""
+        try:
+            lan = self._ensure_lan_server() if ensure_started else getattr(self, "_lan_server", None)
+            mcp = self._ensure_mcp_server() if ensure_started else getattr(self, "_mcp_server", None)
+
+            lan_ip = getattr(lan, "lan_ip", "") if lan is not None else ""
+            if not lan_ip:
+                try:
+                    from core.lan_server import LanServer
+                    lan_ip = LanServer(bridge=None)._detect_lan_ip()
+                except Exception:
+                    lan_ip = "127.0.0.1"
+
+            lan_port = int(getattr(lan, "port", 0) or 0) if lan is not None else 0
+            a2a_port = int(getattr(mcp, "port", 0) or 0) if mcp is not None else 0
+
+            token = ""
+            if lan is not None:
+                raw_tok = getattr(lan, "_token", None)
+                if not raw_tok and ensure_started and callable(getattr(lan, "get_bind_info", None)):
+                    try:
+                        info = lan.get_bind_info()
+                        token = str(info.get("token") or "")
+                    except Exception:
+                        token = ""
+                elif isinstance(raw_tok, bytes):
+                    token = raw_tok.decode("utf-8", errors="ignore")
+                elif isinstance(raw_tok, str):
+                    token = raw_tok
+
+            a2a_url = f"http://{lan_ip}:{a2a_port}/a2a" if a2a_port else ""
+            agent_card_url = (
+                f"http://{lan_ip}:{a2a_port}/.well-known/agent.json"
+                if a2a_port
+                else (f"http://{lan_ip}:{lan_port}/.well-known/agent.json" if lan_port else "")
+            )
+            ws_url = f"ws://{lan_ip}:{lan_port}/" if lan_port else ""
+            import_payload = {
+                "name": f"星瑶 ({lan_ip})",
+                "url": a2a_url or ws_url,
+                "protocol": "a2a" if a2a_url else "lan_ws",
+                "token": token,
+            }
+            return {
+                "ok": True,
+                "running": bool(lan_port or a2a_port),
+                "lan_ip": lan_ip,
+                "lan_port": lan_port,
+                "a2a_port": a2a_port,
+                "a2a_url": a2a_url,
+                "agent_card_url": agent_card_url,
+                "ws_url": ws_url,
+                "token": token,
+                "import_json": json.dumps(import_payload, ensure_ascii=False, indent=2),
+            }
+        except Exception as e:
+            logger.exception("get_lan_peer_local_info 失败")
+            return {"ok": False, "msg": str(e)}
+
     def get_feishu_settings(self) -> Dict[str, Any]:
         """飞书集成设置快照。**不含 app_secret 明文**，只回 has_secret 布尔。"""
         try:
@@ -7456,6 +7790,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     return {"ok": False, "msg": "目标消息不存在"}
                 if self._message_queues.pop(target_session, None):
                     self._emit_message_queue_snapshot(target_session)
+                try:
+                    from core.llm_dialects import mark_deepseek_generation_rotation
+                    mark_deepseek_generation_rotation(target_session)
+                except Exception:
+                    logger.debug("标记 DeepSeek 账本轮换代失败（不影响编辑）", exc_info=True)
             return {
                 "ok": True,
                 "removed": rewound.get("removed", 0),
@@ -7467,20 +7806,26 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
     def list_slash_commands(self) -> Dict[str, Any]:
         try:
+            from core.slash_commands.peer_commands import build_peer_slash_specs
             from core.slash_commands.specs import register_builtin_commands
             from core.slash_commands.registry import all_specs
             register_builtin_commands()
+            commands = [
+                {
+                    "name": spec.name,
+                    "usage": spec.usage,
+                    "summary": spec.summary,
+                    "kind": spec.kind,
+                }
+                for spec in all_specs()
+            ]
+            existing_names = {str(c.get("name") or "").lower() for c in commands}
+            for peer_spec in build_peer_slash_specs():
+                if str(peer_spec.get("name") or "").lower() not in existing_names:
+                    commands.append(peer_spec)
             return {
                 "ok": True,
-                "commands": [
-                    {
-                        "name": spec.name,
-                        "usage": spec.usage,
-                        "summary": spec.summary,
-                        "kind": spec.kind,
-                    }
-                    for spec in all_specs()
-                ],
+                "commands": commands,
             }
         except Exception as exc:
             # 与桥内其他方法保持一致：异常不穿透，交给前端按 ok=False 降级
@@ -7556,7 +7901,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 model_id=model_id,
             )
         self.post_notice(result.notice, session_name)
-        return {"ok": True, "slash": True}
+        return {"ok": True, "slash": True, "notice": result.notice}
 
     def _run_slash_action(self, action, session_name, workdir="", turn_source="local", model_id=""):
         if isinstance(action.get("action"), dict):
@@ -7583,6 +7928,14 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             return self._goal_resume(session_name)
         if kind == "goal_confirm":
             return self._goal_confirm(session_name)
+        if kind == "open_lan_peer_window":
+            res = self.open_lan_peer_window(str(action.get("peer_id") or ""))
+            ok = bool(res.get("ok"))
+            msg = str(res.get("msg") or ("已打开远程窗口" if ok else "打开远程窗口失败"))
+            self.post_notice(msg, session_name, "notice" if ok else "error")
+            if ok:
+                return {"ok": True, "slash": True, "notice": msg}
+            return {"ok": False, "msg": msg, "slash": True}
         if kind == "goal_start":
             # workdir/turn_source/model_id 必须透传：草稿首条消息是 /goal 时靠前两者
             # 落库归组，靠 model_id 把用户当前选的模型继承到新会话（否则目标循环
@@ -8193,7 +8546,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     self._emit_message_queue_snapshot(target_session)
                     return {"ok": True, "queued": True}
 
-                if workdir and re.match(r"^session_[a-f0-9]{6}$", target_session or ""):
+                is_draft_session = bool(
+                    re.match(r"^session_[a-f0-9]{6}$", target_session or "")
+                )
+                if turn_source in ("local", "lan", "server") and workdir and is_draft_session:
                     # 标题派生前先净化 @{会话名} 标记：直接把标记原文截进名字会
                     # 产生「@{xxx」这类残缺标题，令该会话永远无法被 @ 引用命中
                     from core.input_parser import sanitize_session_title
@@ -8201,15 +8557,21 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     if base_title:
                         try:
                             self._memory.ensure_session(target_session, workdir=str(workdir), source="GUI")
-                            # 本处已持有 _turn_start_lock（send 临界区内）：
-                            # 随迁队列不得重入取锁（裸构造测试桥装的是普通 Lock）
-                            new_session = self._rename_session_to_title(
-                                target_session, base_title, holds_turn_start_lock=True
-                            )
-                            if new_session != target_session:
-                                target_session = new_session
+                            if turn_source == "local" or self._memory.get_session_title_source(target_session) in (None, "", "default"):
+                                # 本处已持有 _turn_start_lock（send 临界区内）：
+                                # 随迁队列不得重入取锁（裸构造测试桥装的是普通 Lock）；
+                                # 保持 title_source='default' 以便回合结束后仍可由 AI 总结最终标题
+                                new_session = self._rename_session_to_title(
+                                    target_session,
+                                    base_title,
+                                    holds_turn_start_lock=True,
+                                )
+                                if new_session != target_session:
+                                    target_session = new_session
                         except Exception:
                             logger.debug("落库即命名失败", exc_info=True)
+                if turn_source in ("lan", "server") and is_draft_session:
+                    self._mark_lan_auto_title_eligible(target_session)
                 # pending 草稿会话预选的模型随首条消息落库：草稿期不能调 set_model
                 # （_current_session 还指向上一个真实会话，会污染旧会话绑定）。
                 # 必须在 worker 线程读取模型前完成绑定，否则回合回退全局默认模型
@@ -9253,6 +9615,88 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         except Exception as e:
             return {"ok": False, "msg": str(e)}
 
+    def cancel_plan(self, session_name: str = "", stop_running: bool = True) -> Dict[str, Any]:
+        """取消整份计划（星链「取消计划」入口，前端可直接调用）。
+
+        顺序不可颠倒：必须先中止在飞回合，再取消计划。回合仍在跑时只改计划
+        状态，模型会在中止过程中继续推进/重建计划项（同一回合里 plan_advance
+        与 plan_write 仍然有效），等于计划被“取消”后又被复活。
+        停止动作直接复用 stop_current_turn，避免两条停止链路各自演进出行为
+        差异（set cancel_event → abort_inflight_streams → 抑制后台汇总/计划
+        续推 nudge → permission_broker.cancel_owner → 取消前台子代理）。
+
+        计划路由：js_api 方法运行在 pywebview 的独立线程，TLS 计划路由未绑定，
+        裸调 plan_cancel_all 会落到进程级单例（可能属于别的会话）。这里先按
+        session_id 从注册表取本会话 PlanManager 统计未完成项，再临时绑定计划
+        路由，使 plan_cancel_all 内部的 get_default_scheduler 命中本会话的
+        scheduler/plan，结束后在 finally 还原原路由。
+        """
+        target = str(session_name or "").strip() or self._current_session
+        try:
+            stopped_turn = False
+            idle = True
+            stop_note = ""
+            if stop_running:
+                stop_result = self.stop_current_turn(target) or {}
+                stopped_turn = bool(stop_result.get("ok", False))
+                idle = bool(stop_result.get("idle", True))
+                if not stopped_turn:
+                    stop_note = (
+                        f"（中止当前回合失败：{stop_result.get('msg') or '未知原因'}）"
+                    )
+
+            from core.plan import (
+                get_plan_manager_for,
+                get_plan_route,
+                plan_cancel_all,
+                set_current_plan_session,
+            )
+
+            manager = get_plan_manager_for(target)
+            active_statuses = {"pending", "in_progress", "blocked"}
+            cancelled = sum(
+                1
+                for item in manager.snapshot()
+                if str(item.get("status", "")) in active_statuses
+            )
+
+            def _forward_plan_event(kind: str, data: Dict[str, Any]) -> None:
+                # 与 _consume_turn_events 的 plan_updated 分支保持同一载荷形状，
+                # 前端计划面板据此清空/刷新。
+                payload = dict(data or {})
+                payload.setdefault("title", "当前任务计划")
+                payload.setdefault("session_name", target)
+                try:
+                    self.emit_event(kind, payload)
+                except Exception:
+                    logger.debug("取消计划后推送计划刷新事件失败", exc_info=True)
+
+            prev_session, prev_storage = get_plan_route()
+            set_current_plan_session(target, storage_dir=prev_storage)
+            try:
+                msg = plan_cancel_all(
+                    "用户取消了计划",
+                    clear_after=True,
+                    event_callback=_forward_plan_event,
+                )
+            finally:
+                set_current_plan_session(prev_session, storage_dir=prev_storage)
+
+            # cleared 以实际快照为准：clear_after=True 已彻底清空计划项，
+            # 计划门禁（has_pending_plan）随之解除。
+            cleared = not manager.snapshot()
+            return {
+                "ok": True,
+                "cancelled": cancelled,
+                "cleared": cleared,
+                "stopped_turn": stopped_turn,
+                "idle": idle,
+                "msg": f"{msg}{stop_note}",
+            }
+        except Exception as e:
+            logger.exception("取消计划失败")
+            return {"ok": False, "msg": f"取消计划失败：{e}"}
+
     def get_message_queue(self, session_name: str = "") -> Dict[str, Any]:
         """查询指定会话当前排队中的用户消息（前端会话切换/重载时拉取）。"""
         target = session_name or self._current_session
@@ -9455,11 +9899,23 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     reason = _force_finish_reason(idle, cancel_event.is_set())
                     if reason is None:
                         continue
-                    if reason == "stop":
+                    _stalled_by_stop = reason == "stop"
+                    # 探测必须早于取消动作：权限请求被取消后就查不到了，而"在等你审批"
+                    # 与"真卡死"的解释和给用户的文案完全不同
+                    _pending_permission = (
+                        "" if _stalled_by_stop else self._pending_permission_summary(turn_id)
+                    )
+                    if _stalled_by_stop:
                         # 用户已经点过停止：这条路径下更要快速收尾，不能再等 30 分钟
                         logger.warning(
                             "停止看门狗 [%s]：用户已请求停止，但 %.0f 秒无任何进展仍未退出，强制收尾",
                             session_name, idle,
+                        )
+                    elif _pending_permission:
+                        logger.warning(
+                            "回合无进展看门狗 [%s]：已 %.0f 秒无进展，但有未决权限请求「%s」，"
+                            "按等待用户审批超时收尾",
+                            session_name, idle, _pending_permission,
                         )
                     else:
                         logger.warning(
@@ -9485,18 +9941,9 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     except Exception:
                         logger.debug("看门狗取消在飞请求失败", exc_info=True)
                     try:
-                        _stalled_by_stop = reason == "stop"
                         self.emit_event("turn_error", {
-                            "message": (
-                                f"已请求停止，但回合 {int(_STOP_WATCHDOG_SECONDS)} 秒内没有任何进展，"
-                                "判定为卡在不可中断的同步调用上，已强制结束并解锁会话。"
-                                "完整线程栈已写入运行日志。"
-                                if _stalled_by_stop
-                                else
-                                f"本回合已连续 {int(_STALL_TIMEOUT_SECONDS // 60)} 分钟没有任何进展，"
-                                "判定为卡死，已强制结束并解锁会话。"
-                                "常见原因是工具阻塞在系统弹窗或不可中断的同步调用上，"
-                                "完整线程栈已写入运行日志。"
+                            "message": _stall_turn_error_message(
+                                reason, idle, _pending_permission
                             ),
                             "session_name": session_name,
                         })
@@ -9509,7 +9956,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                             _tu_service.finish_turn(
                                 undo_ctx,
                                 aborted=True,
-                                reason="回合长时间无进展，看门狗强制结束",
+                                reason=(
+                                    "回合在等待用户审批权限，看门狗按超时强制结束"
+                                    if _pending_permission
+                                    else "回合长时间无进展，看门狗强制结束"
+                                ),
                             )
                             undo_finished = True
                         except Exception:
@@ -9525,7 +9976,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                                     str(record.get("status")),
                                     "failed",
                                     int(time.time() * 1000),
-                                    error_code="TurnStalled",
+                                    error_code=(
+                                        "TurnAwaitingPermission"
+                                        if _pending_permission
+                                        else "TurnStalled"
+                                    ),
                                 )
                     except Exception:
                         logger.debug("看门狗回写 harness 回合终态失败", exc_info=True)
@@ -9564,6 +10019,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             elif internal_kind == "secretary_dispatch_summary":
                 turn_start_data["display_text"] = (
                     display_text or _SECRETARY_DISPATCH_SUMMARY_DISPLAY_TEXT
+                )
+            elif internal_kind == "lan_peer_summary":
+                turn_start_data["display_text"] = (
+                    display_text or _LAN_PEER_SUMMARY_DISPLAY_TEXT
                 )
             else:
                 turn_start_data["display_text"] = _BG_SUMMARY_DISPLAY_TEXT
@@ -9619,6 +10078,19 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             ctx_win = active_model.get("context_window", 128000)
             # 本回合实际发请求所用的模型 id（= 会话激活模型）。
             model_id = active_model.get("id")
+            turn_model_display = str(active_model.get("name") or model_name or "").strip()
+            turn_model_id = str(model_id or "").strip()
+            if turn_model_display:
+                turn_start_data["model_name"] = turn_model_display
+            if turn_model_id:
+                turn_start_data["model_id"] = turn_model_id
+            with self._active_turn_lock:
+                snap = self._active_turn_snapshots.get(session_name)
+                if snap is not None:
+                    if turn_model_display:
+                        snap["model_name"] = turn_model_display
+                    if turn_model_id:
+                        snap["model_id"] = turn_model_id
             # 首轮必须先创建会话再写模型绑定；后续模型未变化时不重复写库。
             session_workdir = pending_workdir or self._session_workdir(session_name)
             _ensure_session_model_binding(
@@ -9650,6 +10122,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             _workdir_scope.__enter__()
             self._memory.set_workdir(turn_workdir)
             app_context.set_thread_session(session_name)
+            app_context.set_thread_turn_source(turn_source)
             from core.plan import set_current_plan_session
             set_current_plan_session(session_name)
             # 权限档位进入鉴权路径：会话级档位此前只落在提示词文本与 DB 列，
@@ -9764,6 +10237,16 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     })
 
             from core.agent_service import prepare_turn_messages
+            base_notify = self._notice_emitter(session_name)
+            did_compress = False
+
+            def _turn_prepare_notify(kind: str, message: str) -> None:
+                nonlocal did_compress
+                if kind == "compress":
+                    did_compress = True
+                if base_notify is not None:
+                    base_notify(kind, message)
+
             history = prepare_turn_messages(
                 self._memory,
                 session_name,
@@ -9771,7 +10254,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 ctx_win,
                 permission_mode=automation_permission_mode or self._effective_permission_mode(session_name),
                 cancel_event=cancel_event,
-                notify=self._notice_emitter(session_name),
+                notify=_turn_prepare_notify,
                 api_key=api_key,
                 api_base=api_base,
                 is_gui=True,
@@ -9780,11 +10263,16 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             )
 
             # 按回合撤销检查点已在用户消息落库前创建（undo_ctx）；
-            # 历史压缩后重算窗口占用并推送，让上下文圆圈及时回落。
-            # 组装刚写入的来源占比快照必须保留（那是本轮最新数据，不是旧会话
-            # 残留）——否则下方推送的面板数据永远为空（2026-09-23 修复）。
-            self._recalc_token_usage(session_name, clear_breakdown_snapshot=False)
-            self._emit_token_usage()
+            # 仅当本轮实际发生了压缩，或当前尚无真实 prompt 基线时才重算（会清零 latest_prompt），
+            # 否则保留上一轮 API 返回的真实 prompt_tokens，避免非账本路由在回合起始
+            # 瞬间从真实用量（如 16%）跌回不含工具定义的本地估算（如 10%）。
+            # 组装刚写入的来源占比快照必须保留（clear_breakdown_snapshot=False）。
+            from core.llm import get_session_window_usage
+            existing_win = get_session_window_usage(session_name) or {}
+            if did_compress or not int(existing_win.get("latest_prompt") or 0):
+                self._recalc_token_usage(session_name, clear_breakdown_snapshot=False)
+            if self._is_current_ui_session(session_name):
+                self._emit_token_usage()
 
             poller_stop = threading.Event()
             poller = threading.Thread(
@@ -9835,6 +10323,14 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             _phase_mark("模型流结束、撤销检查点已封闭")
             if cancelled:
                 self.emit_event("turn_cancelled", {"session_name": session_name})
+            elif turn_source == "mcp" or (
+                turn_source in ("lan", "server")
+                and not self._consume_lan_auto_title_eligible(session_name)
+            ):
+                # 远程协作/外部投递回合保持主控端约定或选定的会话名，绝不异步 AI 改名导致失联重建；
+                # 交互式远程窗口/网页端新建的 session_xxxxxx 草稿会话已标记放行，正常触发 AI 命名。
+                event_session_name = session_name
+                drain_session_name = session_name
             else:
                 event_session_name = self._maybe_auto_rename(session_name) or session_name
                 drain_session_name = event_session_name
@@ -9863,6 +10359,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             except Exception:
                 pass
             app_context.set_thread_session(None)
+            app_context.set_thread_turn_source(None)
             if _workdir_scope is not None:
                 _workdir_scope.__exit__(None, None, None)
             if _permission_scope is not None:
@@ -10243,6 +10740,108 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             self._active_turns[sec] = worker
             worker.start()
 
+    def _on_lan_peer_task_update(self, record: Dict[str, Any]) -> None:
+        if getattr(self, "_shutting_down", False) or not isinstance(record, dict):
+            return
+        try:
+            self.emit_event("lan_peer_task_updated", {
+                "local_task_id": str(record.get("local_task_id") or ""),
+                "peer_id": str(record.get("peer_id") or ""),
+                "peer_name": str(record.get("peer_name") or ""),
+                "status": str(record.get("status") or ""),
+                "origin_session": str(record.get("origin_session") or ""),
+                "remote_session": str(record.get("remote_session") or ""),
+                "reply_preview": str(record.get("reply") or "")[:200],
+                "error": str(record.get("error") or "")[:200],
+            })
+        except Exception:
+            logger.debug("推送远程节点任务更新事件失败", exc_info=True)
+
+        session = str(record.get("origin_session") or "").strip()
+        if not session or session in getattr(self, "_user_cancelled_sessions", ()):
+            return
+        if not hasattr(self, "_turn_start_lock") or getattr(self, "_active_turns", None) is None:
+            return
+        threading.Thread(
+            target=self._start_lan_peer_summary,
+            args=(session, dict(record)),
+            daemon=True,
+            name="gui-lan-peer-summary",
+        ).start()
+
+    def _start_lan_peer_summary(self, session: str, record: Dict[str, Any]) -> None:
+        try:
+            deadline = time.monotonic() + 120.0
+            while time.monotonic() < deadline:
+                if getattr(self, "_shutting_down", False):
+                    return
+                if session in getattr(self, "_user_cancelled_sessions", ()):
+                    return
+                with self._turn_start_lock:
+                    if self._is_turn_active(session):
+                        pass
+                    else:
+                        if getattr(self, "_shutting_down", False):
+                            return
+                        if session in getattr(self, "_user_cancelled_sessions", ()):
+                            return
+                        peer_id = str(record.get("peer_id") or "")
+                        peer_name = str(record.get("peer_name") or peer_id or "远程节点")
+                        task_id = str(record.get("local_task_id") or "")
+                        status = str(record.get("status") or "")
+                        prompt_preview = str(record.get("prompt_preview") or "")
+                        reply = str(record.get("reply") or "").strip()
+                        error = str(record.get("error") or "").strip()
+                        perm = record.get("permission") if isinstance(record.get("permission"), dict) else {}
+
+                        if status == "completed":
+                            body = (
+                                f"{LAN_PEER_SUMMARY_INJECTION_PREFIX}（状态：已完成）。\n"
+                                f"- 节点：{peer_name} (peer_id={peer_id})\n"
+                                f"- 任务编号：{task_id}\n"
+                                f"- 原任务摘要：{prompt_preview}\n"
+                                f"- 对端执行返回内容：\n{reply[:12000] or '（无文本输出）'}\n\n"
+                                "请把上述对端执行结果清晰准确地整理汇报给用户，或据此继续推进后续步骤。"
+                            )
+                        elif status == "input-required":
+                            req_id = str(perm.get("request_id") or "")
+                            tool_name = str(perm.get("tool_name") or "未知工具")
+                            desc = str(perm.get("description") or "对端请求确认高危操作")
+                            body = (
+                                f"{LAN_PEER_SUMMARY_INJECTION_PREFIX}（状态：等待权限确认）。\n"
+                                f"- 节点：{peer_name} (peer_id={peer_id})\n"
+                                f"- 任务编号：{task_id}\n"
+                                f"- request_id：{req_id}\n"
+                                f"- 请求工具：{tool_name}\n"
+                                f"- 操作说明：{desc}\n\n"
+                                "请向用户转述上述操作请求并询问是否同意；拿到用户明确同意后再调用 lan_peer_approve 提交。"
+                            )
+                        else:
+                            status_zh = "已取消" if status == "canceled" else "执行失败"
+                            body = (
+                                f"{LAN_PEER_SUMMARY_INJECTION_PREFIX}（状态：{status_zh}）。\n"
+                                f"- 节点：{peer_name} (peer_id={peer_id})\n"
+                                f"- 任务编号：{task_id}\n"
+                                f"- 原因：{error or status_zh}\n\n"
+                                "请如实向用户说明原因（若已被用户取消，切勿擅自重试）。"
+                            )
+
+                        cancel_event = threading.Event()
+                        self._cancel_events[session] = cancel_event
+                        disp = f"🌐 {peer_name} 已返回任务结果，正在整理…"
+                        worker = threading.Thread(
+                            target=self._run_turn_worker_serialized,
+                            args=(body, session, "lan_peer_summary", disp),
+                            daemon=True,
+                            name=f"gui-lan-peer-summary-{session}",
+                        )
+                        self._active_turns[session] = worker
+                        worker.start()
+                        return
+                time.sleep(1.0)
+        except Exception:
+            logger.debug("远程节点任务汇总回合触发失败", exc_info=True)
+
     @staticmethod
     def _format_subagent_live_detail(snap: Any) -> str:
         stage = str(getattr(snap, "stage", "") or "")
@@ -10571,7 +11170,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 self._recalc_token_usage(session_name, clear_breakdown_snapshot=False)
             except Exception:
                 logger.debug("断点续跑 token 用量重算失败", exc_info=True)
-            self._emit_token_usage()
+            if self._is_current_ui_session(session_name):
+                self._emit_token_usage()
             self._clear_session_last_error(session_name)
 
         self._active_turns[session_name] = threading.current_thread()
@@ -10745,19 +11345,20 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 session_name, new_title, title_source=title_source
             )
         if success:
-            if self._current_session == session_name:
-                self._set_current_session(final_name)
-            self._migrate_session_aux_state(
-                session_name, final_name, holds_turn_start_lock=holds_turn_start_lock
-            )
-            self.emit_event("session_renamed", {
-                "old": session_name,
-                "new": final_name,
-                # 兼容旧字段名
-                "old_name": session_name,
-                "new_name": final_name,
-                "sessions": self.get_sessions(),
-            })
+            if final_name != session_name:
+                if self._current_session == session_name:
+                    self._set_current_session(final_name)
+                self._migrate_session_aux_state(
+                    session_name, final_name, holds_turn_start_lock=holds_turn_start_lock
+                )
+                self.emit_event("session_renamed", {
+                    "old": session_name,
+                    "new": final_name,
+                    # 兼容旧字段名
+                    "old_name": session_name,
+                    "new_name": final_name,
+                    "sessions": self.get_sessions(),
+                })
             return final_name
         return session_name
 
@@ -10780,6 +11381,29 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             return
         with lock:
             pending.discard(session_name)
+
+    def _mark_lan_auto_title_eligible(self, session_name: str) -> None:
+        if not session_name:
+            return
+        lock = getattr(self, "_lan_auto_title_lock", None)
+        eligible = getattr(self, "_lan_auto_title_sessions", None)
+        if lock is None or eligible is None:
+            self._lan_auto_title_lock = lock = threading.Lock()
+            self._lan_auto_title_sessions = eligible = set()
+        with lock:
+            eligible.add(session_name)
+
+    def _consume_lan_auto_title_eligible(self, session_name: str) -> bool:
+        if not session_name:
+            return False
+        lock = getattr(self, "_lan_auto_title_lock", None)
+        eligible = getattr(self, "_lan_auto_title_sessions", None)
+        if lock is not None and eligible is not None:
+            with lock:
+                if session_name in eligible:
+                    eligible.discard(session_name)
+                    return True
+        return bool(re.match(r"^session_[a-f0-9]{6}$", session_name))
 
     def _maybe_auto_rename(self, session_name: str) -> str:
         """首轮问答完成后异步把会话改成 AI 总结标题；立即返回原名。
@@ -11053,7 +11677,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 "cache_keepalive_session_pct": rounded(
                     (keepalive_usage.get("session_all") or {}).get("rate")
                 ),
-                "context_breakdown": get_breakdown(),
+                "context_breakdown": get_breakdown(session_id=getattr(self, "_current_session", None)),
             }
         except Exception:
             logger.debug("get_token_usage 失败", exc_info=True)
@@ -11104,6 +11728,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.debug("get_token_usage_overview 失败", exc_info=True)
             return {"ok": False, "msg": str(exc), "current": "", "totals": {}, "sessions": []}
 
+    def _is_current_ui_session(self, session_name: Optional[str]) -> bool:
+        current = getattr(self, "_current_session", None)
+        return (not current) or (not session_name) or (session_name == current)
+
     def _emit_token_usage(self):
         try:
             self.emit_event("token_usage", self.get_token_usage())
@@ -11140,17 +11768,21 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         """
         try:
             from core.context_breakdown import clear_breakdown
-            from core.llm import session_token_usage, token_usage_lock
+            from core.llm import set_session_window_usage
             # 按会话取模型：切模型后重算必须用该会话新绑定模型的窗口
             active = get_active_model(session_name) or {}
             total = self._session_token_baseline(
                 session_name, active, empty_is_zero=True
             )
-            with token_usage_lock:
-                session_token_usage["latest_total"] = total
-                session_token_usage["latest_prompt"] = 0
+            is_current = self._is_current_ui_session(session_name)
+            set_session_window_usage(
+                session_name,
+                latest_total=total,
+                latest_prompt=0,
+                update_global=is_current,
+            )
             if clear_breakdown_snapshot:
-                clear_breakdown()
+                clear_breakdown(session_id=session_name, clear_global=is_current)
         except Exception:
             logger.debug("重算 token 用量失败", exc_info=True)
 
@@ -11200,7 +11832,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                         is_gui=True,
                     )
                     self._recalc_token_usage(session_name)
-                    self._emit_token_usage()
+                    if self._is_current_ui_session(session_name):
+                        self._emit_token_usage()
                 except Exception:
                     logger.exception("切换模型后后台自动压缩失败")
 
@@ -13031,6 +13664,35 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             # 异常里的提示本来就是给用户看的中文，不能吞成空字符串
             return {"ok": False, "msg": str(e) or "验证码发送失败，请稍后重试"}
 
+    def _tr_emit_auth_changed(
+        self,
+        *,
+        logged_in: bool,
+        user: Any = None,
+        configured: Optional[bool] = None,
+        settings: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        if not hasattr(self, "_shutting_down"):
+            return
+        try:
+            payload: Dict[str, Any] = {
+                "logged_in": bool(logged_in),
+                "configured": (
+                    bool(configured)
+                    if configured is not None
+                    else self._tr_has_configured_provider()
+                ),
+            }
+            if isinstance(user, dict):
+                payload["user"] = user
+            elif not logged_in:
+                payload["user"] = None
+            if settings is not None:
+                payload["settings"] = settings
+            self.emit_event("tr_auth_changed", payload)
+        except Exception:
+            logger.debug("广播 tr_auth_changed 事件失败", exc_info=True)
+
     def _tr_finish_login(self, login_result: Dict[str, Any]) -> Dict[str, Any]:
         user = (login_result or {}).get("user") or {}
         try:
@@ -13077,14 +13739,23 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             bind_error = str(bind.get("error") or "自动绑定 API Key 失败")
             msg = f"登录成功，但自动绑定 API Key 失败：{bind_error}"
 
+        settings_snapshot = self._tr_settings_snapshot()
+        user_payload = user if isinstance(user, dict) else {}
+        self._tr_emit_auth_changed(
+            logged_in=True,
+            user=user_payload,
+            configured=bool(bind.get("ok")) or self._tr_has_configured_provider(),
+            settings=settings_snapshot,
+        )
+
         return {
             "ok": True,
-            "user": user if isinstance(user, dict) else {},
+            "user": user_payload,
             "bind": bind,
             "bind_ok": bool(bind.get("ok")),
             "bind_error": bind_error,
             "models": models,
-            "settings": self._tr_settings_snapshot(),
+            "settings": settings_snapshot,
             "msg": msg,
         }
 
@@ -13100,6 +13771,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             except Exception:
                 logger.warning("同步模型后刷新激活模型上下文失败", exc_info=True)
             result["settings"] = self._tr_settings_snapshot()
+            self._tr_emit_auth_changed(logged_in=True, settings=result["settings"])
             return result
         except Exception as e:
             logger.exception("tr_auth_sync_models 失败")
@@ -13152,6 +13824,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 msg = "已退出基元律动账号，模型配置已移除"
             else:
                 msg = "已退出基元律动账号"
+            self._tr_emit_auth_changed(
+                logged_in=False,
+                user=None,
+                settings=self._tr_settings_snapshot(),
+            )
             return {
                 "ok": True,
                 "msg": msg,

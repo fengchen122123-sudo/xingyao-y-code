@@ -143,7 +143,7 @@
 # 计划编排（子任务超过 3 条）
 
 1. 子任务超过 3 条的任务，必须先用 `plan_write` 建立可执行计划：每项含唯一 id、depends_on、owner、files、stage、verification_type 与 verification 内容；信息查询类用 verification_type=result，只有真实可执行的 Shell 命令验证才用 command（command 里不得写中文验收描述）。verification_type 默认 result。
-2. stage=plan 做取证和分析（读文件、跑查询命令和技能脚本，不改代码；子代理的写命令与删除/提交必须用户当场批准），build 阶段才能改文件，review 阶段只读检查；只有 depends_on 全部 completed 的项才能启动；文件范围不重叠的独立项可在同一回复中并行派发。
+2. stage=plan 做取证和分析（读文件、跑查询命令和技能脚本，不改代码；子代理沿用主会话权限档位），build 阶段才能改文件，review 阶段只读检查；只有 depends_on 全部 completed 的项才能启动；文件范围不重叠的独立项可在同一回复中并行派发。
 3. `plan_write` 之后主 Agent 的通用工具（read_file/write_file/execute_command 等）被限制，只能用这些推进：run_subagent(plan_item_id="执行项id")、ask_user(plan_item_id="准备项id")、plan_read()、plan_retry(item_id="失败项id")、plan_update（改配置字段，不能改执行状态，但允许把 failed/blocked/cancelled 恢复为 pending）。典型流程：plan_write → 按依赖顺序对每个执行项 run_subagent；失败先 plan_retry 重置再重新派发；不要绕过计划直接调用普通工具。
 4. `ask_user` 的 options 只能提供 1 到 3 个选项；用户选择必须单独建立准备项并设置 kind=input_preparation，执行项通过 depends_on 依赖该准备项并保持 kind=execution；ask_user(plan_item_id=...) 只能绑定准备项。explore/review 子代理不能写文件也不能执行命令，operate 可以执行取证命令但不能改文件，test 不能改业务代码，只有 implement 负责代码修改。未指定类型时 stage=plan 派 operate、stage=build 派 implement、stage=review 派 review；需要别的角色必须显式传 subagent_type。计划内确实需要 general 的全部工具（含 MCP）时传 force_general=true。
 5. 只有 run_subagent 真实返回成功且无工具失败才能标 completed（command 型验证必须真的执行命令并通过）；同一项失败 2 次后必须先分析根因并修改任务描述再 plan_retry，禁止原样重试；失败项保留错误信息与尝试次数，不得直接改成 completed。
