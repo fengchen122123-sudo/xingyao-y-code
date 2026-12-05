@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
@@ -75,9 +76,96 @@ _NO_PROGRESS_EXEMPT_KINDS = frozenset(
         "request_user_takeover",
         "list_surfaces",
         "observe_region",
+        "read_page",
+        "list_tabs",
+        "eval_js",
     }
 )
 _NO_PROGRESS_LIMIT = 3
+
+_BROWSER_NO_INITIAL_OBSERVE_KINDS = frozenset(
+    {
+        "navigate",
+        "read_page",
+        "dom_click",
+        "dom_fill",
+        "select_option",
+        "list_tabs",
+        "switch_tab",
+        "close_tab",
+        "eval_js",
+    }
+)
+_BROWSER_DOM_FIRST_KINDS = frozenset(
+    {
+        "read_page",
+        "dom_click",
+        "dom_fill",
+        "select_option",
+        "list_tabs",
+        "switch_tab",
+        "close_tab",
+        "eval_js",
+    }
+)
+
+
+def _allows_without_initial_observe(action) -> bool:
+    if getattr(action, "target", "") != "browser":
+        return False
+    kind = getattr(action, "kind", "")
+    if kind in _BROWSER_NO_INITIAL_OBSERVE_KINDS:
+        return True
+    if kind == "sequence":
+        steps = getattr(action, "steps", ()) or ()
+        return bool(
+            steps
+            and getattr(steps[0], "kind", "") in _BROWSER_NO_INITIAL_OBSERVE_KINDS
+            and not _action_uses_coordinates(action)
+        )
+    return False
+
+
+def _should_skip_screenshot(action) -> bool:
+    if getattr(action, "target", "") != "browser":
+        return False
+    kind = getattr(action, "kind", "")
+    if kind in ("observe", "observe_region", "click", "double_click", "drag"):
+        return False
+    inc = getattr(action, "include_screenshot", None)
+    if inc is True:
+        return False
+    if inc is False:
+        return True
+    if kind in _BROWSER_DOM_FIRST_KINDS:
+        return True
+    if kind == "sequence":
+        steps = getattr(action, "steps", ()) or ()
+        return bool(steps) and all(
+            getattr(s, "kind", "") in (_BROWSER_DOM_FIRST_KINDS | {"navigate", "wait", "wait_for"})
+            for s in steps
+        )
+    return False
+
+
+def _observation_progress_key(
+    observation: ComputerObservation, after_fingerprint: str
+) -> tuple[str, str]:
+    if observation.screen_sha256 or observation.target != "browser":
+        return (observation.screen_sha256, after_fingerprint)
+    hasher = hashlib.sha256()
+    hasher.update(str(getattr(observation, "page_text", "") or "").encode("utf-8", "replace"))
+    hasher.update(b"\x00")
+    hasher.update(str(getattr(observation, "ui_note", "") or "").encode("utf-8", "replace"))
+    hasher.update(b"\x00")
+    for el in (getattr(observation, "elements", ()) or ())[:50]:
+        if isinstance(el, dict):
+            hasher.update(
+                f"{el.get('ref','')}|{el.get('name','')}|{bool(el.get('enabled', True))}\n".encode(
+                    "utf-8", "replace"
+                )
+            )
+    return (f"dom:{hasher.hexdigest()[:16]}", after_fingerprint)
 
 # R5：受控画面身份错误——出现后旧坐标作废，必须重新 observe 才能继续输入。
 _SURFACE_ERROR_CODES = frozenset(
@@ -512,11 +600,12 @@ class ComputerControlService:
                 "computer_cancelled", "owner Turn 已取消，拒绝执行电脑动作"
             )
         if run.require_observe and action.kind != "observe":
-            prefix = "首次操控或" if run.action_count == 0 else ""
-            raise ComputerControlError(
-                "computer_invalid_action",
-                f"{prefix}暂停/接管恢复后旧坐标已作废，必须先观察（observe）刷新画面",
-            )
+            if not (run.action_count == 0 and _allows_without_initial_observe(action)):
+                prefix = "首次操控或" if run.action_count == 0 else ""
+                raise ComputerControlError(
+                    "computer_invalid_action",
+                    f"{prefix}暂停/接管恢复后旧坐标已作废，必须先观察（observe）刷新画面",
+                )
         if (
             _action_uses_coordinates(action)
             and run.current_frame is not None
@@ -871,7 +960,7 @@ class ComputerControlService:
             with self._lock:
                 backend = run.backend
                 if backend is None:
-                    if action.kind != "observe":
+                    if action.kind != "observe" and not _allows_without_initial_observe(action):
                         raise ComputerControlError(
                             "computer_invalid_action",
                             "尚未建立观察基线，必须先观察（observe）后再执行其他动作",
@@ -966,6 +1055,11 @@ class ComputerControlService:
                         steps = action.steps if action.kind == "sequence" else (action,)
                         completed_steps = 0
                         step_submitted = False
+                        is_sequence = action.kind == "sequence"
+                        begin_seq = getattr(backend, "begin_sequence", None) if is_sequence else None
+                        end_seq = getattr(backend, "end_sequence", None) if is_sequence else None
+                        if callable(begin_seq):
+                            begin_seq(run_id)
                         try:
                             for step_idx, step in enumerate(steps):
                                 step_submitted = False
@@ -987,6 +1081,9 @@ class ComputerControlService:
                                     submitted_before_call=step_submitted,
                                 ) from seq_error
                             raise
+                        finally:
+                            if callable(end_seq):
+                                end_seq(run_id)
                     finally:
                         elapsed_ms = round((time.perf_counter() - input_started) * 1000, 3)
                         if action.kind == "wait":
@@ -1004,8 +1101,15 @@ class ComputerControlService:
                 with self._lock:
                     self._raise_if_action_aborted_locked(run)
                 observe_started = time.perf_counter()
+                skip_shot = _should_skip_screenshot(action)
                 try:
-                    observation = backend.observe(run_id)
+                    if skip_shot:
+                        try:
+                            observation = backend.observe(run_id, skip_screenshot=True)
+                        except TypeError:
+                            observation = backend.observe(run_id)
+                    else:
+                        observation = backend.observe(run_id)
                 except ComputerControlError as obs_error:
                     if action.kind == "sequence":
                         details = dict(obs_error.details) if obs_error.details else {}
@@ -1066,7 +1170,11 @@ class ComputerControlService:
 
             after_fingerprint = _surface_fingerprint(observation)
             cur_frame_identity = _observation_frame_identity(observation)
-            has_screenshot = bool(observation.png_path or (not observation.frame_id and not observation.screenshot_error))
+            has_screenshot = bool(
+                observation.png_path
+                or (not observation.frame_id and not observation.screenshot_error)
+                or (skip_shot and not observation.screenshot_error)
+            )
             initial_frame = (
                 frame_from_observation(
                     observation,
@@ -1135,7 +1243,7 @@ class ComputerControlService:
                         not observation.ok
                         or observation.error_code in _SURFACE_ERROR_CODES
                     )
-                    key = (observation.screen_sha256, after_fingerprint)
+                    key = _observation_progress_key(observation, after_fingerprint)
                     run.last_progress_key, run.no_progress_count = next_progress_state(
                         run.last_progress_key, key, run.no_progress_count, action.kind
                     )

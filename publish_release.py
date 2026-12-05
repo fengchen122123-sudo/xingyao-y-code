@@ -49,10 +49,14 @@ def resolve_token():
 def _api_request(path, token, method="GET", params=None, data=None,
                  headers=None, timeout=60):
     url = f"{API_BASE}{path}"
-    if method == "GET":
+    if method in ("GET", "DELETE"):
+        # Gitee 的 DELETE 同样从 query 读取 access_token；此前只给 GET 拼
+        # token，导致 --cleanup 删除旧 Release 一律 401。
         merged = dict(params or {})
         merged["access_token"] = token
         url += "?" + urlencode(merged)
+    elif params:
+        url += "?" + urlencode(params)
     hdrs = {"User-Agent": "ycode-publisher"}
     if headers:
         hdrs.update(headers)
@@ -64,7 +68,12 @@ def _api_request(path, token, method="GET", params=None, data=None,
         hdrs.setdefault("Content-Type", "application/x-www-form-urlencoded")
     req = urllib.request.Request(url, data=body, method=method, headers=hdrs)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read()
+        # DELETE 等接口成功时返回 204 空响应；按空对象处理，避免把
+        # 已成功的删除误报成 JSON 解析失败。
+        if not raw:
+            return {}
+        return json.loads(raw.decode("utf-8"))
 
 
 class MultipartBody:

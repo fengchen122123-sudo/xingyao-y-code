@@ -845,15 +845,19 @@ navItems: [] as Array<{ id: number; preview: string }>,
     closeConfirm: { show: false, trayAvailable: false } as { show: boolean; trayAvailable: boolean },
     remoteDirBrowser: {
       show: false,
+      mode: 'folder' as 'folder' | 'files',
       loading: false,
       error: '',
       current: '',
       isRoot: true,
       selected: '',
       dirs: [] as Array<{ name: string; path: string }>,
+      files: [] as Array<{ name: string; path: string; size?: number | null; ext?: string }>,
+      selectedFiles: [] as string[],
       plainPick: null as null | ((path: string) => void),
+      filePickResolve: null as null | ((paths: string[]) => void),
     },
-    settingsSection: 'models' as 'models' | 'tokens' | 'tokens-legacy' | 'permissions' | 'hooks' | 'appearance' | 'pet' | 'bg-convert' | 'system' | 'persona' | 'growth' | 'decision' | 'feishu' | 'cloud-relay' | 'session-archive' | 'plugins' | 'about' | 'contact' | 'disclaimer',
+    settingsSection: 'models' as 'models' | 'tokens' | 'tokens-legacy' | 'permissions' | 'hooks' | 'appearance' | 'pet' | 'bg-convert' | 'system' | 'persona' | 'growth' | 'decision' | 'feishu' | 'cloud-relay' | 'lan-peers' | 'session-archive' | 'plugins' | 'about' | 'contact' | 'disclaimer',
     decisionEnabled: false,
     decisionUnread: 0,
     decisionEventTick: 0,
@@ -1348,6 +1352,23 @@ navItems: [] as Array<{ id: number; preview: string }>,
       return (window.pywebview && window.pywebview.api) || null;
     },
 
+    _currentTurnModelMeta(this: any): { model_id: string; model_name: string } {
+      for (let i = this.messages.length - 1; i >= 0; i -= 1) {
+        const m = this.messages[i] as ChatMessage;
+        if (m.role === 'user') break;
+        if (m.role === 'assistant' && m.model_name) {
+          return {
+            model_id: String(m.model_id || ''),
+            model_name: String(m.model_name),
+          };
+        }
+      }
+      return {
+        model_id: String(this.activeModelId || ''),
+        model_name: String(this.activeModelName || ''),
+      };
+    },
+
     // 回合级事件（tool_start / tool_finish / diff_ready）必须落在当前助手消息上；
     // 缺失时：若当前会话处于运行态（如中途扫码接入），自愈补齐 running 占位卡片避免崩溃；
     // 若非运行态到达则严格抛出契约错误。
@@ -1364,6 +1385,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
             tool_calls: [],
             legacy_diffs: [],
             execution_state: 'running',
+            ...this._currentTurnModelMeta(),
           };
           this.messages.push(placeholder);
           last = placeholder;
@@ -1416,6 +1438,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
           }))
         : [];
 
+      const snapModelName = String(snap.model_name || '').trim() || runtime.modelName || this.activeModelName || '';
+      const snapModelId = String(snap.model_id || '').trim() || runtime.modelId || this.activeModelId || '';
+
       if (!runningMsg) {
         assistantMsg = {
           role: 'assistant',
@@ -1424,11 +1449,19 @@ navItems: [] as Array<{ id: number; preview: string }>,
           tool_calls: toolCalls,
           legacy_diffs: [],
           execution_state: 'running',
+          model_id: snapModelId,
+          model_name: snapModelName,
         };
         msgs.push(assistantMsg);
       } else {
         assistantMsg = runningMsg;
         assistantMsg.execution_state = 'running';
+        if (snap.model_name || !assistantMsg.model_name) {
+          if (snapModelName) assistantMsg.model_name = snapModelName;
+        }
+        if (snap.model_id || !assistantMsg.model_id) {
+          if (snapModelId) assistantMsg.model_id = snapModelId;
+        }
         if (streamingText && (!assistantMsg.content || streamingText.length > assistantMsg.content.length)) {
           assistantMsg.content = streamingText;
         }
@@ -2364,7 +2397,15 @@ navItems: [] as Array<{ id: number; preview: string }>,
         msgs = runtime.messages;
       }
       const last = msgs[msgs.length - 1];
-      if (kind === 'notice' && last && last.role === 'assistant' && last.execution_state === 'running') {
+      const insertAtTailRunning = Boolean(
+        kind === 'notice' && last && last.role === 'assistant' && last.execution_state === 'running',
+      );
+      const prevIdx = insertAtTailRunning ? msgs.length - 2 : msgs.length - 1;
+      const prevMsg = prevIdx >= 0 ? msgs[prevIdx] : undefined;
+      if (prevMsg && prevMsg.role === kind && prevMsg.content === msg) {
+        return;
+      }
+      if (insertAtTailRunning) {
         msgs.splice(msgs.length - 1, 0, { role: 'notice', content: msg });
       } else {
         msgs.push({ role: kind, content: msg });
@@ -4037,6 +4078,8 @@ navItems: [] as Array<{ id: number; preview: string }>,
               tool_calls: [],
               legacy_diffs: [],
               execution_state: 'running',
+              model_id: runtime.modelId || this.activeModelId || '',
+              model_name: runtime.modelName || this.activeModelName || '',
             });
           }
         }
@@ -4271,6 +4314,10 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.pendingWorkdir = 'GLOBAL';
       this.currentSessionName = '';
       this.currentSessionDisplayName = '新对话';
+      // 决策入口只属于具体会话：草稿会话还没开始，必须复位上一个会话的点亮态，
+      // 否则空白新对话上会挂着上一个会话遗留的「决策」按钮
+      this.decisionHasRecords = false;
+      this.decisionUnread = 0;
       // 草稿会话没有目标：清掉上一个会话的状态条，避免新对话里挂着旧目标
       this.goalState = null;
       this._bindSessionRuntime('');
@@ -4315,6 +4362,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.pendingWorkdir = targetWorkdir;
       this.currentSessionName = '';
       this.currentSessionDisplayName = '新会话';
+      // 同上：分组里的草稿会话也未开始，入口随会话切换一并复位
+      this.decisionHasRecords = false;
+      this.decisionUnread = 0;
       this.goalState = null;
       this._bindSessionRuntime('');
       const runtime = this._getSessionRuntime('');
@@ -4383,6 +4433,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.pendingWorkdir = null;
         this.permRequest.show = false;
         this.currentSessionName = res.session_name;
+        // 新建的秘书会话尚无任何决策：入口初始必须是熄灭状态
+        this.decisionHasRecords = false;
+        this.decisionUnread = 0;
         this.currentSessionDisplayName = String(res.secretary_name || res.display_name || normalized);
         this._bindSessionRuntime(res.session_name);
         this.messages = [];
@@ -4773,10 +4826,18 @@ navItems: [] as Array<{ id: number; preview: string }>,
       }
     },
 
+    isRemoteBridgeClient(): boolean {
+      return typeof window !== 'undefined' && Boolean((window as any).__ycRemoteBridge);
+    },
+
     async openWorkspaceFolder() {
       const api = this._api();
       if (!api) return;
-      if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      if (
+        this.isRemoteBridgeClient() ||
+        (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+      ) {
+        this.remoteDirBrowser.plainPick = null;
         this.openRemoteDirBrowser();
         return;
       }
@@ -4796,13 +4857,45 @@ navItems: [] as Array<{ id: number; preview: string }>,
       }
     },
 
-    async openRemoteDirBrowser() {
+    remotePeerName(): string {
+      return typeof window !== 'undefined' ? String((window as any).__ycRemotePeerName || '') : '';
+    },
+
+    async openRemoteDirBrowser(initialPath = '') {
       this.remoteDirBrowser.show = true;
+      this.remoteDirBrowser.mode = 'folder';
       this.remoteDirBrowser.loading = true;
       this.remoteDirBrowser.error = '';
       this.remoteDirBrowser.dirs = [];
+      this.remoteDirBrowser.files = [];
       this.remoteDirBrowser.selected = '';
-      await this.browseRemoteDirs('');
+      this.remoteDirBrowser.selectedFiles = [];
+      this.remoteDirBrowser.filePickResolve = null;
+      await this.browseRemoteDirs(initialPath);
+    },
+
+    async openRemoteFileBrowser(initialPath?: string): Promise<string[]> {
+      if (this.remoteDirBrowser.filePickResolve) {
+        try {
+          this.remoteDirBrowser.filePickResolve([]);
+        } catch {
+          /* ignore */
+        }
+      }
+      return new Promise<string[]>((resolve) => {
+        this.remoteDirBrowser.show = true;
+        this.remoteDirBrowser.mode = 'files';
+        this.remoteDirBrowser.loading = true;
+        this.remoteDirBrowser.error = '';
+        this.remoteDirBrowser.dirs = [];
+        this.remoteDirBrowser.files = [];
+        this.remoteDirBrowser.selected = '';
+        this.remoteDirBrowser.selectedFiles = [];
+        this.remoteDirBrowser.plainPick = null;
+        this.remoteDirBrowser.filePickResolve = resolve;
+        const startPath = typeof initialPath === 'string' ? initialPath : (this.workdir || '');
+        void this.browseRemoteDirs(startPath);
+      });
     },
 
     async browseRemoteDirs(path: string) {
@@ -4811,11 +4904,13 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.remoteDirBrowser.loading = true;
       this.remoteDirBrowser.error = '';
       try {
-        const res = await (api as any).browse_remote_dirs(path);
+        const includeFiles = this.remoteDirBrowser.mode === 'files';
+        const res = await (api as any).browse_remote_dirs(path, includeFiles);
         if (res && res.ok) {
           this.remoteDirBrowser.current = res.current || '';
           this.remoteDirBrowser.isRoot = !!res.is_root;
           this.remoteDirBrowser.dirs = res.dirs || [];
+          this.remoteDirBrowser.files = includeFiles && Array.isArray(res.files) ? res.files : [];
         } else {
           this.remoteDirBrowser.error = (res && res.msg) || '目录读取失败';
         }
@@ -4827,14 +4922,82 @@ navItems: [] as Array<{ id: number; preview: string }>,
     },
 
     closeRemoteDirBrowser() {
+      const resolve = this.remoteDirBrowser.filePickResolve;
       this.remoteDirBrowser.show = false;
       this.remoteDirBrowser.plainPick = null;
+      this.remoteDirBrowser.filePickResolve = null;
+      this.remoteDirBrowser.selectedFiles = [];
+      if (resolve) resolve([]);
+    },
+
+    confirmRemoteFiles(paths?: string[]) {
+      const chosen = Array.isArray(paths)
+        ? paths
+        : [...this.remoteDirBrowser.selectedFiles];
+      const resolve = this.remoteDirBrowser.filePickResolve;
+      this.remoteDirBrowser.filePickResolve = null;
+      this.remoteDirBrowser.plainPick = null;
+      this.remoteDirBrowser.selectedFiles = [];
+      this.remoteDirBrowser.show = false;
+      if (resolve) resolve(chosen);
+    },
+
+    async createRemoteFolder(
+      parentPath: string,
+      name: string,
+    ): Promise<{ ok: boolean; path?: string; msg?: string }> {
+      const api = this._api();
+      if (!api || typeof (api as any).create_remote_folder !== 'function') {
+        return { ok: false, msg: '当前节点暂不支持远程新建文件夹，请升级节点端' };
+      }
+      try {
+        const res = await (api as any).create_remote_folder(parentPath, name);
+        if (res && res.ok) {
+          if (this.remoteDirBrowser.show) {
+            await this.browseRemoteDirs(this.remoteDirBrowser.current || parentPath);
+          }
+          if (this.workdir && typeof (this as any).refreshFileTree === 'function') {
+            await (this as any).refreshFileTree();
+          }
+        }
+        return res || { ok: false, msg: '新建文件夹失败' };
+      } catch (err) {
+        return { ok: false, msg: String(err) };
+      }
+    },
+
+    async createRemoteFile(
+      parentPath: string,
+      name: string,
+      content = '',
+    ): Promise<{ ok: boolean; path?: string; msg?: string }> {
+      const api = this._api();
+      if (!api || typeof (api as any).create_remote_file !== 'function') {
+        return { ok: false, msg: '当前节点暂不支持远程新建文件，请升级节点端' };
+      }
+      try {
+        const res = await (api as any).create_remote_file(parentPath, name, content);
+        if (res && res.ok) {
+          if (this.remoteDirBrowser.show) {
+            await this.browseRemoteDirs(this.remoteDirBrowser.current || parentPath);
+          }
+          if (this.workdir && typeof (this as any).refreshFileTree === 'function') {
+            await (this as any).refreshFileTree();
+          }
+        }
+        return res || { ok: false, msg: '新建文件失败' };
+      } catch (err) {
+        return { ok: false, msg: String(err) };
+      }
     },
 
     async pickFolderPlain(cb: (path: string) => void) {
       const api = this._api();
       if (!api) return;
-      if (!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) {
+      if (
+        !this.isRemoteBridgeClient() &&
+        !(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+      ) {
         try {
           const res = await (api as any).pick_folder_dialog();
           if (res && res.ok && res.path) {
@@ -4851,6 +5014,10 @@ navItems: [] as Array<{ id: number; preview: string }>,
     async confirmRemoteWorkspace(useCurrent = false) {
       const api = this._api();
       if (!api) return;
+      if (this.remoteDirBrowser.mode === 'files') {
+        this.confirmRemoteFiles();
+        return;
+      }
       const path = this.remoteDirBrowser.selected
         || (useCurrent ? this.remoteDirBrowser.current : '');
       if (this.remoteDirBrowser.plainPick) {
@@ -4937,6 +5104,48 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this._clearStopFallbackTimer(sessionName);
         this.connected = false;
         this.broadcastChatNotice('中断请求失败: ' + err, 'error', sessionName);
+      }
+    },
+
+    // 取消整份计划（星链面板「取消计划」入口）。
+    // 为什么必须走后端 cancel_plan 而不是本地清空 planData：计划门禁
+    // （has_pending_plan）在后端，只清前端面板等于「面板空了、后端还锁着」，
+    // 下一轮对话依旧被要求携带 plan_item_id 且 plan_write 被拒。后端会先中止
+    // 在飞回合、再取消并清空计划项，最后广播 plan_updated(items=[])。
+    // stopRunning 默认 true：执行中取消则直接结束当前任务。
+    async cancelPlan(options: { stopRunning?: boolean } = {}): Promise<boolean> {
+      const sessionName = this.currentSessionName;
+      const api = this._api();
+      if (!api) return false;
+      const stopRunning = options.stopRunning !== false;
+      try {
+        const res = await api.cancel_plan(sessionName, stopRunning);
+        if (!res || !res.ok) {
+          this.broadcastChatNotice(
+            '取消计划失败: ' + (res && res.msg ? res.msg : '未知错误'),
+            'error',
+            sessionName,
+          );
+          return false;
+        }
+        const cancelled = Number(res.cancelled || 0);
+        // 本地立即清空：后端的 plan_updated 事件会异步到达并二次校准，但事件
+        // 丢失/跨会话过滤时不能靠它，否则面板一直挂着已取消的计划项。
+        this.planData = { title: '', items: [], progress: 0 };
+        this._captureCurrentRuntime();
+        // 自愈运行态：stopRunning 时后端已中止在飞回合，本地运行标记若还留着，
+        // 停止按钮不消失、后续发送被误判成排队，只能等 10s 兜底定时器解锁。
+        if (stopRunning) this._setSessionRunning(sessionName, false);
+        const fallback = cancelled > 0
+          ? `已取消计划：${cancelled} 项未完成任务`
+          : '已取消计划';
+        const msg = String(res.msg || '').trim();
+        this.notifyChat(msg || fallback);
+        return true;
+      } catch (err) {
+        this.connected = false;
+        this.broadcastChatNotice('取消计划失败: ' + err, 'error', sessionName);
+        return false;
       }
     },
 
@@ -5030,6 +5239,8 @@ navItems: [] as Array<{ id: number; preview: string }>,
               tool_calls: [],
               legacy_diffs: [],
               execution_state: 'running',
+              model_id: this.activeModelId || '',
+              model_name: this.activeModelName || '',
             });
             if (this.currentSessionName === sessionName) {
               this._bindSessionRuntime(sessionName);
@@ -5044,11 +5255,41 @@ navItems: [] as Array<{ id: number; preview: string }>,
           pendingDir ? (this.draftModelId || undefined) : (this.activeModelId || undefined),
           this._getSessionRuntime(sessionName).permMode || undefined,
         );
+        const isSlashReply = Boolean(res && (res as any).slash);
+        if (isSlashReply && !willQueue) {
+          this._setSessionRunning(sessionName, false);
+          const targetRt = this._getSessionRuntime(sessionName);
+          const msgs = targetRt.messages;
+          for (let i = msgs.length - 1; i >= 0; i--) {
+            const m = msgs[i];
+            if (
+              m
+              && m.role === 'assistant'
+              && m.execution_state === 'running'
+              && !m.content
+              && !m.reasoning_content
+              && !(m.tool_calls && m.tool_calls.length)
+            ) {
+              msgs.splice(i, 1);
+              break;
+            }
+          }
+          if (res && res.ok && typeof (res as any).notice === 'string' && (res as any).notice.trim()) {
+            this.notifyChatLocal(String((res as any).notice).trim(), 'notice', sessionName);
+          } else if (res && !res.ok && typeof res.msg === 'string' && res.msg.trim()) {
+            this.notifyChatLocal(String(res.msg).trim(), 'error', sessionName);
+          }
+          if (this.currentSessionName === sessionName) {
+            this._bindSessionRuntime(sessionName);
+          }
+        }
         if (res && res.ok) {
           this.draftModelId = '';
           if (/^\/goal(\s|$)/i.test(text.trim())) void this.loadGoalState();
-          if (pendingDir) {
-          this.refreshSessions();
+          if (isSlashReply && pendingDir && !(res as any).session) {
+            revertGhostSession();
+          } else if (pendingDir) {
+            this.refreshSessions();
           }
         }
         if (!res || !res.ok) {
@@ -5070,9 +5311,13 @@ navItems: [] as Array<{ id: number; preview: string }>,
             // 先回退幽灵会话再广播：runtime 已迁回草稿 key，
             // notice 事件回环插入才能落到草稿视图（否则目标会话 runtime 为空被丢弃）
             revertGhostSession();
-            this.broadcastChatNotice('消息发送失败: ' + (res && res.msg ? res.msg : '未知错误'), 'error');
+            if (!isSlashReply) {
+              this.broadcastChatNotice('消息发送失败: ' + (res && res.msg ? res.msg : '未知错误'), 'error');
+            }
           } else {
-            this.broadcastChatNotice('消息发送失败: ' + (res && res.msg ? res.msg : '未知错误'), 'error', sessionName);
+            if (!isSlashReply) {
+              this.broadcastChatNotice('消息发送失败: ' + (res && res.msg ? res.msg : '未知错误'), 'error', sessionName);
+            }
             if (this.currentSessionName === sessionName) {
               this._bindSessionRuntime(sessionName);
             }
@@ -5141,6 +5386,10 @@ navItems: [] as Array<{ id: number; preview: string }>,
       if (this.currentSessionName !== sessionName) {
         this.broadcastChatNotice('会话已切换，编辑已保存但未重新生成', 'error', sessionName);
         return false;
+      }
+      if (this.runningSessions.includes(sessionName)
+          || (this.currentSessionName === sessionName && this.running)) {
+        this._setSessionRunning(sessionName, false);
       }
       // 编辑已落库（截断 + 新文本由本地历史承载），重发生成失败不能把它算成
       // 编辑失败：异常抛出去界面只会显示「编辑失败」，用户会以为改动丢了
@@ -5597,11 +5846,13 @@ navItems: [] as Array<{ id: number; preview: string }>,
         // 入口与徽章口径是「当前会话」：其他会话的决策只让面板按 tick 重拉，
         // 既不累加未读、也不点亮当前会话入口（否则切到 A 会话会看到 B 的决策）
         const decisionSession = String(data.session_id || '').trim();
-        if (decisionSession && decisionSession !== this.currentSessionName) {
-          this.decisionEventTick += 1;
+        this.decisionEventTick += 1;
+        // 归属不明（缺 session_id）的决策证明不了属于当前会话：后台线程与无会话
+        // 上下文里的决策都会落到空串，一律不点亮入口，避免空白新对话被别人的
+        // 决策挂出一个「决策」按钮
+        if (!decisionSession || decisionSession !== this.currentSessionName) {
           return;
         }
-        this.decisionEventTick += 1;
         // 探针（scene="probe"）只证明链路通了，不算真实决策：与后端
         // has_business_records 的口径保持一致。否则跑一次探针就会点亮入口，
         // 而下次启动探测又按 has_business_records=false 把它熄灭（入口闪烁）。
@@ -5681,6 +5932,8 @@ navItems: [] as Array<{ id: number; preview: string }>,
         }
         // 新回合已经开始：上一轮的停止请求必定已生效，兜底定时器不得再对该会话解锁
         this._clearStopFallbackTimer(turnSession);
+        // 上一轮的完成/待确认/报错提醒点作废，否则报错红点会一直留到用户切会话
+        if (turnSession) this._clearSessionStatusDot(turnSession);
         if (turnSession && !this.runningSessions.includes(turnSession)) {
           this.runningSessions.push(turnSession);
         }
@@ -5726,11 +5979,16 @@ navItems: [] as Array<{ id: number; preview: string }>,
             }
           }
         }
+        const turnModelName = String(data.model_name || '').trim() || this.activeModelName || '';
+        const turnModelId = String(data.model_id || '').trim() || this.activeModelId || '';
         const tail = this.messages[this.messages.length - 1];
         const tailIsRunningPlaceholder = tail && tail.role === 'assistant'
           && !tail.content && !tail.reasoning_content
           && (!tail.tool_calls || tail.tool_calls.length === 0);
-        if (!tailIsRunningPlaceholder) {
+        if (tailIsRunningPlaceholder) {
+          if (turnModelName) tail.model_name = turnModelName;
+          if (turnModelId) tail.model_id = turnModelId;
+        } else {
           this.messages.push({
             role: 'assistant',
             content: '',
@@ -5738,6 +5996,8 @@ navItems: [] as Array<{ id: number; preview: string }>,
             tool_calls: [],
             legacy_diffs: [],
             execution_state: 'running',
+            model_id: turnModelId,
+            model_name: turnModelName,
           });
         }
         if (data.internal === 'bg_summary') {
@@ -5781,6 +6041,8 @@ navItems: [] as Array<{ id: number; preview: string }>,
             tool_calls: [],
             legacy_diffs: [],
             execution_state: 'running',
+            model_id: last.model_id || this.activeModelId || '',
+            model_name: last.model_name || this.activeModelName || '',
           });
         }
       } else if (type === 'thinking_delta') {
@@ -5795,6 +6057,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
             tool_calls: [],
             legacy_diffs: [],
             execution_state: 'running',
+            ...this._currentTurnModelMeta(),
           };
           this.messages.push(placeholder);
           last = placeholder;
@@ -5813,6 +6076,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
             tool_calls: [],
             legacy_diffs: [],
             execution_state: 'running',
+            ...this._currentTurnModelMeta(),
           };
           this.messages.push(placeholder);
           last = placeholder;
@@ -5838,6 +6102,12 @@ navItems: [] as Array<{ id: number; preview: string }>,
           const finalMedia = (data as { media?: MediaItem[] }).media;
           if (finalMedia && finalMedia.length) {
             last.media = finalMedia;
+          }
+          if (data.model_name) {
+            last.model_name = String(data.model_name);
+          }
+          if (data.model_id) {
+            last.model_id = String(data.model_id);
           }
         }
       } else if (type === 'step_metrics') {
@@ -6141,8 +6411,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
           this.currentSessionDisplayName = data.new;
         }
         // 运行中回合的会话名同步迁移：否则 runningSessions 残留旧名，
-        // 后续 turn_finish(新名) 无法正确移除，会导致 running 状态卡死
-        if (data.old && data.new) {
+        // 后续 turn_finish(新名) 无法正确移除，会导致 running 状态卡死。
+        // 注意：仅在 old !== new 时才迁移并 delete(old)，否则同名重命名会自删状态点！
+        if (data.old && data.new && data.old !== data.new) {
           this.runningSessions = this.runningSessions.map(s => (s === data.old ? data.new : s));
           this.queuedSessions = this.queuedSessions.map(s => (s === data.old ? data.new : s));
           // 停止兜底定时器同样跟名字走：首轮自动重命名常发生在停止附近，
@@ -6161,14 +6432,18 @@ navItems: [] as Array<{ id: number; preview: string }>,
             this.permRequest.sessionName = data.new;
           }
         }
-        this.sessionGroups.forEach(g => {
-          (g.sessions || []).forEach(s => {
-            if (s.name === data.old) {
-              s.name = data.new;
-              s.display_name = data.new;
-            }
+        if (Array.isArray(data.sessions)) {
+          this.sessionGroups = data.sessions;
+        } else {
+          this.sessionGroups.forEach(g => {
+            (g.sessions || []).forEach(s => {
+              if (s.name === data.old) {
+                s.name = data.new;
+                s.display_name = data.new;
+              }
+            });
           });
-        });
+        }
       } else if (type === 'session_moved') {
         if (Array.isArray(data.sessions)) this.sessionGroups = data.sessions;
         else void this.refreshSessions();
@@ -6209,7 +6484,12 @@ navItems: [] as Array<{ id: number; preview: string }>,
         // 对话结束后消息数已变化，刷新侧栏会话列表（否则计数停留在启动快照）
         this.refreshSessions();
         void this.refreshNavIndex(eventSession || undefined);
-        this._setSessionStatusDot(eventSession, 'green');
+        // 报错红点必须留到下一回合：后端 finish_once 在异常收尾时同样补发
+        // turn_finish（保证输入框解锁），无条件打绿会把「任务报错中断」覆盖成
+        // 「执行完成」。红点由 turn_start（新回合开始）或进入会话时清除。
+        if (this.sessionStatusDots[eventSession] !== 'red') {
+          this._setSessionStatusDot(eventSession, 'green');
+        }
       } else if (type === 'turn_cancelled') {
         if (eventSession) this.running = false;
         this.streamingSpeed = 0;
@@ -6240,6 +6520,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
             legacy_diffs: [],
             execution_state: 'error',
             error_note: errorMsg,
+            ...this._currentTurnModelMeta(),
           };
           this.messages.push(placeholder);
           last = placeholder;
@@ -6300,6 +6581,27 @@ navItems: [] as Array<{ id: number; preview: string }>,
         }
       } else if (type === 'mcp_status') {
         if (data.mcps) this.mcps = data.mcps;
+      } else if (type === 'tr_auth_changed') {
+        const loggedIn = !!data.logged_in;
+        this.trAuth.status = loggedIn ? 'loggedIn' : 'anonymous';
+        if (loggedIn) {
+          if (data.user && typeof data.user === 'object') {
+            this.trAuth.user = data.user;
+          }
+          if (typeof data.configured === 'boolean') {
+            this.trAuth.configured = data.configured;
+          }
+          this.trLoginModal.show = false;
+        } else {
+          this.trAuth.user = null;
+          this.trAuth.configured = typeof data.configured === 'boolean' ? data.configured : false;
+          this.trOverview.data = null;
+          this.trOverview.error = '';
+          this.trAccountPanel.show = false;
+        }
+        if (data.settings && Array.isArray(data.settings.models)) {
+          this.applyModelSettings(data.settings);
+        }
       } else if (type === 'diff_ready') {
         const d = data as DiffReadyEventData;
         const msg = this.activeAssistantOrThrow();
@@ -6434,11 +6736,16 @@ navItems: [] as Array<{ id: number; preview: string }>,
         if (type === 'session_renamed' && data.old && data.new) {
           const oldKey = String(data.old);
           const newKey = String(data.new);
-          if (this.sessionRuntimeByName[oldKey]) {
-            this.sessionRuntimeByName[newKey] = this.sessionRuntimeByName[oldKey];
-            delete this.sessionRuntimeByName[oldKey];
+          // 关键守卫：oldKey === newKey 时（例如首轮 AI 命名结果/兜底截断名与当前会话名一致），
+          // 绝对不能 `delete sessionRuntimeByName[oldKey]`，否则会把当前会话刚捕获的 runtime 删空、
+          // 随后 _bindSessionRuntime 重建出 messages=[] 并闪回空白「新会话」欢迎页！
+          if (oldKey !== newKey) {
+            if (this.sessionRuntimeByName[oldKey]) {
+              this.sessionRuntimeByName[newKey] = this.sessionRuntimeByName[oldKey];
+              delete this.sessionRuntimeByName[oldKey];
+            }
+            if (this.currentSessionName === newKey) this._bindSessionRuntime(newKey);
           }
-          if (this.currentSessionName === newKey) this._bindSessionRuntime(newKey);
         } else if (switchedRuntime) {
           this._bindSessionRuntime(currentRuntimeKey, { skipLayout: true });
         }
@@ -7373,6 +7680,12 @@ navItems: [] as Array<{ id: number; preview: string }>,
     async pickFiles(): Promise<string[]> {
       const api = this._api();
       if (!api) return [];
+      if (
+        this.isRemoteBridgeClient() ||
+        (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+      ) {
+        return this.openRemoteFileBrowser();
+      }
       try {
         const res = await api.pick_files();
         if (res && res.ok && res.paths) return res.paths;
@@ -7442,12 +7755,46 @@ navItems: [] as Array<{ id: number; preview: string }>,
     async saveClipboardImage(dataUrl: string): Promise<string> {
       const api = this._api();
       if (!api) return '';
+      const tryUploadFallback = async (): Promise<string | null> => {
+        if (typeof api.upload_file !== 'function') return null;
+        const comma = dataUrl.indexOf(',');
+        if (comma < 0 || !dataUrl.startsWith('data:')) return null;
+        const header = dataUrl.slice(5, comma);
+        const mime = header.split(';')[0].trim().toLowerCase();
+        const extMap: Record<string, string> = {
+          'image/png': '.png',
+          'image/jpeg': '.jpg',
+          'image/gif': '.gif',
+          'image/webp': '.webp',
+          'image/bmp': '.bmp',
+        };
+        const ext = extMap[mime] || '.png';
+        const b64 = dataUrl.slice(comma + 1);
+        const up = await api.upload_file(`paste${ext}`, b64);
+        if (up && up.ok && up.path) return up.path;
+        this.notifyChat('粘贴图片失败: ' + (up && up.msg ? up.msg : '未知错误'));
+        return '';
+      };
       try {
         const res = await api.save_clipboard_image(dataUrl);
         if (res && res.ok && res.path) return res.path;
-        this.notifyChat('粘贴图片失败: ' + (res && res.msg ? res.msg : '未知错误'));
+        const msg = res && res.msg ? String(res.msg) : '未知错误';
+        if (/method not allowed/i.test(msg)) {
+          const fallback = await tryUploadFallback();
+          if (fallback !== null) return fallback;
+        }
+        this.notifyChat('粘贴图片失败: ' + msg);
         return '';
       } catch (err) {
+        if (/method not allowed/i.test(String(err))) {
+          try {
+            const fallback = await tryUploadFallback();
+            if (fallback !== null) return fallback;
+          } catch (upErr) {
+            this.notifyChat('粘贴图片失败: ' + upErr);
+            return '';
+          }
+        }
         this.notifyChat('粘贴图片失败: ' + err);
         return '';
       }

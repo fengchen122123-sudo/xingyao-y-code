@@ -42,6 +42,17 @@ _SPEC_DIR = globals().get('SPECPATH') or os.path.dirname(os.path.abspath(globals
 if _SPEC_DIR not in sys.path:
     sys.path.insert(0, _SPEC_DIR)
 
+# 提示词混淆容器存在性硬校验：本文件可能被绕过 build_release.py 直接执行
+# （pyinstaller ycode.spec）。那时 packaging/prompts.bin 尚未生成，PyInstaller
+# 只会在 Analysis 阶段抛一个不易定位的缺文件错。这里提前给出明确指引。
+_PROMPT_PACK = os.path.join(_SPEC_DIR, 'packaging', 'prompts.bin')
+if not os.path.isfile(_PROMPT_PACK):
+    raise SystemExit(
+        '[ycode.spec] 缺少 packaging/prompts.bin：系统提示词混淆容器尚未生成。\n'
+        '请使用 python build_release.py 走完整打包流程（其 step0c 会生成该容器），\n'
+        '不要直接对本 spec 运行 pyinstaller。'
+    )
+
 from packaging_datas import (  # noqa: E402  (须在 sys.path 补好之后)
     filter_hidden_imports,
     strip_bloat_datas,
@@ -118,11 +129,12 @@ pywinpty_hiddenimports = filter_hidden_imports(pywinpty_hiddenimports, ('winpty.
 # 方式，避免改变既有行为）。
 common_datas = [
     ('config.example.json', '.'),
-    ('system_prompt.md', '.'),
-    # GUI 专用提示词：与通用版并列随包，GUI 严格使用自己的，不回退混用
-    ('system_prompt_gui.md', '.'),
-    # GUI 秘书会话专用提示词：由 core/agent_service.py::_load_secretary_system_prompt 按路径读取
-    ('system_prompt_secretary_gui.md', '.'),
+    # 三份系统提示词（通用版 / GUI 版 / GUI 秘书版）以混淆容器 prompts.bin 分发：
+    # 构建期由 build_release.step0c_build_prompt_pack 调 packaging/prompt_pack.py
+    # 生成，运行时由 core/prompt_loader 解到内存，安装目录里不再落明文 md
+    # （此前是三条 ('system_prompt*.md', '.')，用户可随手 cat 出提示词正文）。
+    # 注意这是混淆而非加密，格式与密钥在 packaging/prompt_pack.py 里公开可查。
+    ('packaging/prompts.bin', '.'),
     ('vendor/ripgrep/rg.exe', 'vendor/ripgrep'),
     # Mermaid 渲染器（CLI 流程图导出用：core.diagram_export 生成的本地 HTML
     # 以 file:// 引用此文件，浏览器端离线渲染；缺失时页面降级只显示源码）

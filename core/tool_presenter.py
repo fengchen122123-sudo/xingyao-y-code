@@ -74,14 +74,22 @@ _COMPUTER_ACTION_VERBS = {
     "list_elements": "列出控件",
     "click_element": "点击控件",
     "set_value_element": "填写控件",
+    "read_page": "读取页面",
+    "dom_click": "DOM点击",
+    "dom_fill": "填写表单",
+    "select_option": "选择下拉项",
+    "list_tabs": "列出标签页",
+    "switch_tab": "切换标签页",
+    "close_tab": "关闭标签页",
+    "eval_js": "执行脚本",
 }
 
 
 def _computer_action_target(arguments: dict) -> str:
-    """动作目标的一行摘要：控件引用 > 网址 > 组合键 > 坐标 > 窗口 > 序列步数 > 文本长度。
+    """动作目标的一行摘要：控件引用 > 网址 > 选择器/名称 > 组合键 > 坐标 > 窗口 > 标签页 > 序列步数 > 文本长度。
 
     优先级按"最能识别目标"排序；所有字段都只是入参原值，不含截图或正文
-    （text 只输出字数，绝不回显用户输入）。
+    （text / value / fields / script 只输出字数或项数，绝不回显用户输入）。
     """
     ref = str(arguments.get("element_ref") or "").strip()
     if ref:
@@ -89,6 +97,12 @@ def _computer_action_target(arguments: dict) -> str:
     url = str(arguments.get("url") or "").strip()
     if url:
         return url
+    selector = str(arguments.get("selector") or "").strip()
+    if selector:
+        return selector
+    name = str(arguments.get("name") or arguments.get("label") or "").strip()
+    if name:
+        return name
     keys = arguments.get("keys")
     if isinstance(keys, (list, tuple)) and keys:
         return "+".join(str(key) for key in keys)
@@ -98,13 +112,19 @@ def _computer_action_target(arguments: dict) -> str:
     window_name = str(arguments.get("window_name") or "").strip()
     if window_name:
         return window_name
+    tab_index = arguments.get("tab_index")
+    if isinstance(tab_index, int) and not isinstance(tab_index, bool):
+        return f"标签 {tab_index}"
     x, y = arguments.get("x"), arguments.get("y")
     if isinstance(x, int) and isinstance(y, int):
         return f"({x}, {y})"
+    fields = arguments.get("fields")
+    if isinstance(fields, list) and fields:
+        return f"{len(fields)} 项"
     steps = arguments.get("steps")
     if isinstance(steps, list) and steps:
         return f"{len(steps)} 步"
-    text = str(arguments.get("text") or "")
+    text = str(arguments.get("text") or arguments.get("value") or "")
     if text:
         return f"{len(text)} 字"
     return ""

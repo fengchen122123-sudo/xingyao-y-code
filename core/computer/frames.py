@@ -10,6 +10,7 @@ from typing import Callable
 from core.computer.models import ComputerControlError, ObservationFrame
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_JPEG_SIGNATURE = b"\xff\xd8\xff"
 
 _DISABLED_MESSAGES = {
     "too_large": (
@@ -27,27 +28,43 @@ _DISABLED_MESSAGES = {
 }
 
 
-def png_dimensions(png_bytes: bytes) -> tuple[int, int] | None:
-    """Read (width, height) from real PNG bytes without trusting stale caller metadata."""
+def detect_image_mime(image_bytes: bytes) -> str:
+    """Detect MIME type from image magic bytes (JPEG or PNG)."""
     if (
-        isinstance(png_bytes, (bytes, bytearray))
-        and len(png_bytes) >= 24
-        and bytes(png_bytes[:8]) == _PNG_SIGNATURE
-        and bytes(png_bytes[12:16]) == b"IHDR"
+        isinstance(image_bytes, (bytes, bytearray))
+        and len(image_bytes) >= 3
+        and bytes(image_bytes[:3]) == _JPEG_SIGNATURE
     ):
-        width, height = struct.unpack(">II", png_bytes[16:24])
+        return "image/jpeg"
+    return "image/png"
+
+
+def image_dimensions(image_bytes: bytes) -> tuple[int, int] | None:
+    """Read (width, height) from real image bytes (PNG fast-path or Pillow)."""
+    if (
+        isinstance(image_bytes, (bytes, bytearray))
+        and len(image_bytes) >= 24
+        and bytes(image_bytes[:8]) == _PNG_SIGNATURE
+        and bytes(image_bytes[12:16]) == b"IHDR"
+    ):
+        width, height = struct.unpack(">II", image_bytes[16:24])
         if width > 0 and height > 0:
             return int(width), int(height)
     try:
         from PIL import Image
 
-        with Image.open(io.BytesIO(png_bytes)) as image:
+        with Image.open(io.BytesIO(image_bytes)) as image:
             width, height = image.size
             if width > 0 and height > 0:
                 return int(width), int(height)
     except Exception:
         return None
     return None
+
+
+def png_dimensions(png_bytes: bytes) -> tuple[int, int] | None:
+    """Read (width, height) from real PNG/JPEG bytes without trusting stale metadata."""
+    return image_dimensions(png_bytes)
 
 
 def frame_from_observation(

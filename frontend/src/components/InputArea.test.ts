@@ -398,7 +398,8 @@ it('挂载时恢复上次记忆的高度，并按当前窗口重新夹取', asyn
   localStorage.setItem(COMPOSER_HEIGHT_KEY, '30');
   wrapper = mount(InputArea);
   await nextTick();
-  expect((wrapper.get('.ce-input').element as HTMLElement).style.height).toBe('');
+  // 小于最小值的记忆被丢弃，回落到固定的默认基准高度
+  expect((wrapper.get('.ce-input').element as HTMLElement).style.height).toBe('46px');
   wrapper.unmount();
 });
 
@@ -410,7 +411,8 @@ it('双击手柄恢复默认高度并清除记忆', async () => {
 
   await wrapper.get('[data-test="composer-resize-handle"]').trigger('dblclick');
 
-  expect((wrapper.get('.ce-input').element as HTMLElement).style.height).toBe('');
+  // 恢复默认 = 回到固定基准高度（不再清空内联值让浏览器自由增长）
+  expect((wrapper.get('.ce-input').element as HTMLElement).style.height).toBe('46px');
   expect(localStorage.getItem(COMPOSER_HEIGHT_KEY)).toBeNull();
   wrapper.unmount();
 });

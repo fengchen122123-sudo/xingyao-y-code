@@ -28,19 +28,16 @@ def _env(monkeypatch, manager):
     monkeypatch.setattr("core.model_manager.get_active_model", lambda s: fake_active)
 
 
-def test_local_tiers_run_and_no_compression_below_watermark(manager, monkeypatch):
+def test_local_tiers_respect_watermarks_below_threshold(manager, monkeypatch):
     calls = []
-    done = threading.Event()
 
     def fake_maintain(session, tier):
         calls.append(tier)
-        if len(calls) >= 2:
-            done.set()
         return (0, 0)
 
     monkeypatch.setattr(manager, "maintain_tool_results", fake_maintain)
     monkeypatch.setattr(
-        "core.agent_service.get_session_token_baseline", lambda *a, **k: 1.0
+        "core.agent_service.get_session_token_baseline", lambda *a, **k: 10000.0
     )
     pre = []
     monkeypatch.setattr(
@@ -50,9 +47,53 @@ def test_local_tiers_run_and_no_compression_below_watermark(manager, monkeypatch
 
     svc = IdleMaintenanceService()
     svc.on_turn_finished("idle-session", notify=None)
-    assert done.wait(5)
-    assert sorted(calls) == [1, 2]
+    time.sleep(0.25)
+    assert calls == []
     assert pre == []
+    svc.shutdown()
+
+
+def test_local_tiers_run_only_matching_watermarks(manager, monkeypatch):
+    calls_tier1 = []
+    done_tier1 = threading.Event()
+
+    def fake_maintain_t1(session, tier):
+        calls_tier1.append(tier)
+        done_tier1.set()
+        return (0, 0)
+
+    monkeypatch.setattr(manager, "maintain_tool_results", fake_maintain_t1)
+    # 128000 * 0.60 = 76800 < 90000 < 128000 * 0.80 (102400) -> 仅跑 tier=1
+    monkeypatch.setattr(
+        "core.agent_service.get_session_token_baseline", lambda *a, **k: 90000.0
+    )
+    monkeypatch.setattr(
+        "core.agent_service._trigger_background_precompress", lambda *a, **k: False
+    )
+
+    svc = IdleMaintenanceService()
+    svc.on_turn_finished("idle-session", notify=None)
+    assert done_tier1.wait(5)
+    time.sleep(0.1)
+    assert calls_tier1 == [1]
+
+    calls_both = []
+    done_both = threading.Event()
+
+    def fake_maintain_both(session, tier):
+        calls_both.append(tier)
+        if len(calls_both) >= 2:
+            done_both.set()
+        return (0, 0)
+
+    monkeypatch.setattr(manager, "maintain_tool_results", fake_maintain_both)
+    # 105000 > 128000 * 0.80 -> tier=1 与 tier=2 都运行
+    monkeypatch.setattr(
+        "core.agent_service.get_session_token_baseline", lambda *a, **k: 105000.0
+    )
+    svc.on_turn_finished("idle-session", notify=None)
+    assert done_both.wait(5)
+    assert sorted(calls_both) == [1, 2]
     svc.shutdown()
 
 
@@ -167,6 +208,53 @@ def test_disabled_when_zero(monkeypatch):
     svc = IdleMaintenanceService()
     svc.on_turn_finished("s")
     assert svc.status()["pending"] == 0
+    svc.shutdown()
+
+
+def test_learn_turn_threshold_accelerates_idle_window(monkeypatch):
+    """连续回合达到阈值后，等待窗口从完整空闲压缩到短窗口。"""
+    monkeypatch.setattr(im, "get_idle_maintenance_seconds", lambda: 240)
+    monkeypatch.setattr(im, "get_learn_turn_threshold", lambda: 3)
+    svc = IdleMaintenanceService()
+
+    svc.on_turn_finished("s")
+    with svc._condition:
+        deadline = svc._entries["s"]["deadline"]
+    assert deadline - time.monotonic() > 200
+
+    svc.on_turn_finished("s")
+    svc.on_turn_finished("s")
+    with svc._condition:
+        deadline = svc._entries["s"]["deadline"]
+        assert svc._learn_turn_counts.get("s") == 0
+    assert deadline - time.monotonic() <= im.FORCED_LEARN_DELAY_SECONDS + 1
+    svc.shutdown()
+
+
+def test_learn_turn_threshold_zero_disables(monkeypatch):
+    """阈值为 0 时退回原有完整空闲语义，不再计数。"""
+    monkeypatch.setattr(im, "get_idle_maintenance_seconds", lambda: 240)
+    monkeypatch.setattr(im, "get_learn_turn_threshold", lambda: 0)
+    svc = IdleMaintenanceService()
+    for _ in range(20):
+        svc.on_turn_finished("s")
+    with svc._condition:
+        deadline = svc._entries["s"]["deadline"]
+        assert "s" not in svc._learn_turn_counts
+    assert deadline - time.monotonic() > 200
+    svc.shutdown()
+
+
+def test_learn_turn_threshold_counts_per_session(monkeypatch):
+    """计数按会话隔离，一个会话的回合数不会加速另一个会话。"""
+    monkeypatch.setattr(im, "get_idle_maintenance_seconds", lambda: 240)
+    monkeypatch.setattr(im, "get_learn_turn_threshold", lambda: 3)
+    svc = IdleMaintenanceService()
+    svc.on_turn_finished("a")
+    svc.on_turn_finished("b")
+    with svc._condition:
+        assert svc._learn_turn_counts.get("a") == 1
+        assert svc._learn_turn_counts.get("b") == 1
     svc.shutdown()
 
 

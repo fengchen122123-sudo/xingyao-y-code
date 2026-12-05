@@ -100,6 +100,7 @@ RESIZE_BORDER = 3
 
 if sys.platform == "win32":
     _WNDPROC = ctypes.WINFUNCTYPE(_LPARAM, _HWND, _UINT, _WPARAM, _LPARAM)
+    _ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(_BOOL, _HWND, _LPARAM)
 
     _u32 = ctypes.windll.user32
     _u32.SetWindowLongPtrW.argtypes = [_HWND, ctypes.c_int, _LPARAM]
@@ -120,12 +121,16 @@ if sys.platform == "win32":
     _u32.GetMonitorInfoW.restype = _BOOL
     _u32.GetWindowRect.argtypes = [_HWND, ctypes.POINTER(_RECT)]
     _u32.GetWindowRect.restype = _BOOL
+    _u32.EnumChildWindows.argtypes = [_HWND, _ENUM_WINDOWS_PROC, _LPARAM]
+    _u32.EnumChildWindows.restype = _BOOL
 else:
     _WNDPROC = None
+    _ENUM_WINDOWS_PROC = None
     _u32 = None
 
 
 _SUBCLASSED: dict[int, object] = {}
+_PERIODIC_TIMERS: dict[int, object] = {}
 _periodic_started = False
 _border_suppression_unsupported_logged = False
 
@@ -167,12 +172,26 @@ def _edge_code(hwnd: int, lparam: int, border: int, ref_hwnd: int | None = None)
     return None
 
 
+def _handle_to_int(handle) -> int:
+    """将 WinForms IntPtr 转为 64 位安全整数，兼容仅实现 ToInt32 的测试替身。"""
+    if handle is None:
+        return 0
+    to_int64 = getattr(handle, "ToInt64", None)
+    if callable(to_int64):
+        return int(to_int64())
+    to_int32 = getattr(handle, "ToInt32", None)
+    if callable(to_int32):
+        return int(to_int32())
+    return int(handle)
+
+
 def find_webview_child_hwnds(parent_hwnd: int) -> list[int]:
     if sys.platform != "win32":
         return []
     found: list[int] = []
+    enum_proc = _ENUM_WINDOWS_PROC or ctypes.WINFUNCTYPE(_BOOL, _HWND, _LPARAM)
 
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    @enum_proc
     def _cb(hwnd, _lparam):
         found.append(hwnd)
         return True
@@ -252,7 +271,7 @@ def enable_native_window_behaviors(form, border: int = RESIZE_BORDER) -> bool:
         return False
     if not hasattr(form, "Invoke") or form.Handle is None:
         return False
-    hwnd = form.Handle.ToInt32()
+    hwnd = _handle_to_int(form.Handle)
     if hwnd == 0:
         return False
 
@@ -343,14 +362,18 @@ def enable_native_window_behaviors(form, border: int = RESIZE_BORDER) -> bool:
             state["error"] = str(error)
 
     def _start_periodic_install():
-        global _periodic_started
-        if _periodic_started:
-            return  # 已有周期补装在跑（loaded/restored 重装触发时防重入）
-        _periodic_started = True
+        if _periodic_started or hwnd in _PERIODIC_TIMERS:
+            return  # 测试禁用或当前窗口已有周期补装在跑（loaded/restored 重装触发时防重入）
         try:
             timer = WinForms.Timer()
 
             def _tick(_sender, _args):
+                is_window = getattr(_u32, "IsWindow", None)
+                if callable(is_window) and not is_window(hwnd):
+                    timer.Stop()
+                    timer.Dispose()
+                    _PERIODIC_TIMERS.pop(hwnd, None)
+                    return
                 _do_install()
                 # 总 tick 上限：即使始终不 ok（深层窗口始终枚举不到的异常
                 # 环境——恰是本定时器存在的场景）也要停表，不能无限空转。
@@ -358,6 +381,7 @@ def enable_native_window_behaviors(form, border: int = RESIZE_BORDER) -> bool:
                     if getattr(_tick, "count", 0) + 1 >= 60:
                         timer.Stop()
                         timer.Dispose()
+                        _PERIODIC_TIMERS.pop(hwnd, None)
                         logger.info(
                             "frameless 周期补装放弃: 90 秒内未成功（已子类化 %s 个窗口）",
                             len(_SUBCLASSED),
@@ -367,6 +391,7 @@ def enable_native_window_behaviors(form, border: int = RESIZE_BORDER) -> bool:
                 if getattr(_tick, "count", 0) + 1 >= 60:
                     timer.Stop()
                     timer.Dispose()
+                    _PERIODIC_TIMERS.pop(hwnd, None)
                     logger.info(
                         "frameless 周期补装完成: 共子类化 %s 个窗口", len(_SUBCLASSED),
                     )
@@ -375,7 +400,7 @@ def enable_native_window_behaviors(form, border: int = RESIZE_BORDER) -> bool:
             timer.Interval = 1500
             timer.Tick += _tick
             timer.Start()
-            _SUBCLASSED[-1] = timer
+            _PERIODIC_TIMERS[hwnd] = timer
         except Exception:
             logger.warning("frameless 周期补装定时器创建失败", exc_info=True)
 

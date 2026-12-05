@@ -14,7 +14,8 @@
    （项目运行时依赖见 `requirements.txt`，同样需要提前 `pip install -r requirements.txt`。）
 3. Node.js 20 及以上版本（用于构建 `frontend/` 下的 Vue 3 前端，GUI 版加载的就是它的
    编译产物）。安装后确认 `npm -v` 在命令行可用。
-4. 前端依赖已安装：首次构建（或 `frontend/node_modules` 不存在时）需先执行
+4. **Inno Setup 6**（用于将 `dist/ycode/` 编译为正式 Windows 安装包，与星渊一致）：安装 Inno Setup 6 后，构建脚本会自动探测 `%LOCALAPPDATA%\Programs\Inno\ISCC.exe`、`Program Files\Inno Setup 6\ISCC.exe` 或 `PATH` 中的 `iscc`。
+5. 前端依赖已安装：首次构建（或 `frontend/node_modules` 不存在时）需先执行
    ```bash
    cd frontend
    npm install
@@ -37,20 +38,18 @@ cd frontend && npm install && cd ..
 # 3. 一条命令构建全部产物
 venv\Scripts\python build_release.py
 
-# 4. 确认产物：最终交付用户的是 dist\ycode_setup_v{版本}.exe
+# 4. 确认产物：最终交付用户的是 dist\XingYaoCode-{版本}.exe
 dir dist
 ```
 
 打包所需的一切文件都在版本库内，不依赖任何库外文件：
 `build_release.py`（构建入口）、`ycode.spec`（GUI+CLI 双主程序）、
-`ycode_uninstall.spec` / `ycode_uninstall.py`（卸载程序）、
-`ycode_setup.spec` / `ycode_setup.py`（tkinter 图形化安装向导，同一份源码按内嵌
-marker 区分 full/cli 两种模式）、`packaging/runtime_hook_nullstdout.py`
-（windowed 模式下 stdout 兜底的运行时钩子）、`assets/`（程序与向导图标）、
-`config.example.json` 与
-`system_prompt.md`（安装时播种到 `~/.ycode` 的默认配置）、`frontend/`
-（Vue 3 前端源码）。版本号唯一来源是 `core/version.py`，安装包版本号
-与文件名中的版本号都自动从它读取，不要在别处硬编码。
+`packaging/ycode_inno.iss`（Inno Setup 6 安装脚本，按 `InstallMode` 区分 full/cli 两种模式）、
+`packaging/ChineseSimplified.isl`（内置简体中文语言文件）、
+`packaging/runtime_hook_nullstdout.py`（windowed 模式下 stdout 兜底的运行时钩子）、
+`assets/`（程序与向导图标，构建期由 Pillow 现场绘制 `packaging/wizard_banner.bmp` 与 `wizard_small.bmp`）、
+`config.example.json` 与 `system_prompt*.md`（由 `packaging/prompt_pack.py` 打包为 `prompts.bin`）。
+版本号唯一来源是 `core/version.py`，安装包版本号与文件名中的版本号都自动从它读取，不要在别处硬编码。
 
 ## 二、一条命令完成构建
 
@@ -60,24 +59,9 @@ marker 区分 full/cli 两种模式）、`packaging/runtime_hook_nullstdout.py`
 venv\Scripts\python build_release.py
 ```
 
-该脚本会依次完成：前端构建 → 核心双主程序编译 → 载荷压缩 → 卸载程序编译 → CLI 独立安装向导
-编译 → 主安装向导编译 → 安装包重命名为带版本号的分发名（步骤 4.5）→ 产物校验，并打印
-每一步的中文进度（✅ 成功 / ❌ 失败）。
+该脚本会依次完成：前端构建 → 按需组件包构建 → `prompts.bin` 生成 → 核心双主程序编译（PyInstaller `onedir`）→ 洁净度校验 → Inno Setup 向导位图绘制 → Inno Setup 编译 CLI 独立安装包（`Y-code-cli-{版本}.exe`）→ Inno Setup 编译主安装包（`XingYaoCode-{版本}.exe`）→ 发布分卷与 SHA256 生成 → 产物校验，并打印每一步的中文进度（✅ 成功 / ❌ 失败）。
 
-### 安装包文件名带版本号（步骤 4.5）
-
-构建期产物用固定名（`ycode_setup.exe` / `ycode_cli_setup.exe`），因为主安装包内嵌的
-`cli/ycode_cli_setup.exe` 由安装引擎按固定名查找。构建完成后统一重命名为
-`ycode_setup_v{版本}.exe` / `ycode_cli_setup_v{版本}.exe` 分发名，并自动清理 dist/
-里上一版本留下的同名旧产物，多渠道分发时可直接从文件名区分新旧。
-
-### 单文件 zip 载荷（安装向导秒开的关键）
-
-核心程序包 `dist/ycode` 含 4000+ 个文件。安装向导不直接内嵌这些散文件，而是先把整个
-目录压缩成单个 `build/ycode_pkg.zip`（中间产物，约百余 MB），向导 exe 只需内嵌这个 zip
-加卸载程序等十几个文件——双击后 PyInstaller 自解压的文件数量从 4000+ 降到十几个，
-界面几秒内出现（旧方案曾需 20~95 秒）；真正的文件释放挪到用户点“安装”后的步骤里做，
-带进度条展示。两个安装向导（full/cli）共用同一份 zip 载荷。
+> 与旧版 PyInstaller + tkinter 自解压安装器相比，Inno Setup 6 使用 `lzma2/max` 固实压缩，安装包体积更小（约 44MB，无需再对超过 95MB 做分卷），自带高 DPI 自适应界面与标准卸载引擎，并在安装/卸载前自动关闭运行中的 `Y-code` / `ycode` 进程。
 
 ### 可选参数
 
@@ -85,8 +69,8 @@ venv\Scripts\python build_release.py
 | --- | --- |
 | `--skip-frontend` | 跳过前端构建，直接复用现有的 `frontend/dist`（适合只改了 Python 代码时快速重新打包；若 `frontend/dist` 从未构建过，生成的 GUI 版会无法加载界面）。 |
 | `--rebuild-frontend` | 强制重新执行 `npm run build`，即使 `frontend/dist/index.html` 已经存在。 |
-| `--cli-only` | 只构建 CLI 相关产物（核心程序包、卸载程序、`ycode_cli_setup_v{版本}.exe`），跳过体积较大的主安装包，适合只想验证/分发命令行版时使用。 |
-| `--setup-only` | 只重建两个安装向导：跳过前端、核心程序包与卸载程序的编译，从现有 `dist/ycode` 重新压缩载荷后直接走步骤 3/4，全程约 2 分钟。仅改动 `ycode_setup.py` 后快速重建时使用；要求此前已经完整构建过一次（`dist/ycode` 与 `dist/ycode_uninstall.exe` 存在），全新机器上不可用。 |
+| `--cli-only` | 只构建 CLI 相关产物（核心程序包与 `Y-code-cli-{版本}.exe`），跳过主安装包。 |
+| `--setup-only` | 只重建两个 Inno Setup 安装包：跳过前端与核心程序包编译，直接复用现有 `dist/ycode` 并重新绘制向导位图与编译 `.iss`。仅改动 `packaging/ycode_inno.iss` 或位图逻辑后快速重建时使用。 |
 
 ## 三、构建产物
 
@@ -97,61 +81,25 @@ venv\Scripts\python build_release.py
 | `dist/ycode/Y-code.exe` | GUI 窗口版主程序（`console=False`，双击直接打开窗口，无黑框） |
 | `dist/ycode/ycode.exe` | CLI 控制台版主程序 |
 | `dist/ycode/_internal/` | 两个主程序共享的运行时依赖与数据文件 |
-| `dist/ycode_uninstall.exe` | 独立卸载向导（经典样式 GUI） |
-| `dist/ycode_cli_setup_v{版本}.exe` | CLI 独立安装向导（既内嵌在主安装包里，也可单独分发给只想要命令行版的用户） |
-| `dist/ycode_setup_v{版本}.exe` | 最终交付给用户的主安装包（双击这个即可） |
+| `dist/Y-code-cli-{版本}.exe` | CLI 独立安装包（Inno Setup 6，仅包含 `cli` 模式配置） |
+| `dist/XingYaoCode-{版本}.exe` | 最终交付给用户的主安装包（Inno Setup 6，双击这个即可） |
 
-> 两个安装向导文件名中的 `{版本}` 自动取 `core/version.py` 的版本号；重命名时会清理
-> dist/ 里上一版本留下的同名旧产物。主安装包内嵌的 `cli/ycode_cli_setup.exe`
-> 仍为固定名（安装引擎按名查找）。
+> 两个安装包文件名中的 `{版本}` 自动取 `core/version.py` 的版本号；每次构建前会自动清理 `dist/` 里上一版本留下的同名旧产物。
 
-## 四、可选 CLI 安装机制
+## 四、安装与 CLI 机制（Inno Setup 6）
 
-`ycode_setup.py` 是同一份源码的 tkinter 图形化向导（经典 Windows 安装程序样式，
-白色顶部横幅 + 底部 上一步/下一步/取消 按钮组），靠内嵌的 `setup_mode.txt` marker
-文件区分两种运行模式：
+`packaging/ycode_inno.iss` 根据编译宏 `InstallMode` 区分两种模式：
 
-- `full` 模式（`ycode_setup_v{版本}.exe`，默认）：页面流程为
-  欢迎 → 安装用户 → 路径与选项 → 安装中 → 完成。
-  1. “安装用户”页选择安装范围：
-     - 仅为我安装（推荐）：默认装到 `%LOCALAPPDATA%\Programs\Y-code`，无需管理员，
-       写 HKCU 卸载注册项、用户 PATH、个人桌面快捷方式。
-     - 为所有人安装：默认装到 `%ProgramFiles%\Y-code`，写 HKLM 卸载注册项、系统 PATH、
-       公共桌面快捷方式；非管理员运行时自动以 UAC 提权重启自身（携带安装选项）后继续。
-  2. 选项页可修改安装目录，并有两个复选框（默认都勾选）：
-     “同时安装命令行版 CLI” 与 “创建桌面快捷方式”。
-  3. “同时安装命令行版 CLI” 勾选时：保留 `ycode.exe`，把安装目录加入 PATH。
-     不勾选时：从安装目录里删掉 `ycode.exe`，不写 PATH，转而把内嵌的
-     `ycode_cli_setup.exe` 释放到 `<安装目录>\cli\ycode_cli_setup.exe`，
-     完成页提示以后可双击它补装命令行版。
-  4. 重装检测：读取卸载注册表发现已有安装时，自动沿用原安装范围与路径并锁定
-     相关选项，提示本次为覆盖安装。
-  5. 无论怎么选，都会释放完整核心程序包（GUI + 依赖）、播种 `~/.ycode` 下的默认
-     配置与内置技能，并在“应用和功能”里注册一条卸载入口（user 范围写
-     `HKCU\...\Uninstall\Y-code`，machine 范围写 HKLM 同路径）。
-- `cli` 模式（`ycode_cli_setup_v{版本}.exe`）：页面流程为 欢迎 → 路径与选项 → 安装中
-  → 完成（无“安装用户”页，CLI 始终按当前用户安装），只安装 `ycode.exe` 及其依赖，
-  加入用户 PATH，创建 “Y-code CLI” 快捷方式。如果目标目录已经是一次完整版安装（检测到
-  `Y-code.exe` 已存在），会直接合并进去，并复用完整版已经注册好的卸载入口，
-  不会重复注册。
+- `full` 模式（`XingYaoCode-{版本}.exe`，默认）：
+  1. 支持双安装范围（`PrivilegesRequired=lowest` + `PrivilegesRequiredOverridesAllowed=dialog`）：用户可在向导选择“仅为我安装”（`%LOCALAPPDATA%\Programs\Y-code`，写 HKCU）或“为所有用户安装”（`%ProgramFiles%\Y-code`，UAC 提权写 HKLM）。
+  2. 附加任务勾选框：可独立勾选“创建桌面快捷方式”与“安装命令行版（`ycode` 命令）”；开始菜单快捷方式始终创建。
+  3. 命令行任务勾选时：安装 `ycode.exe` 并通过 Win32 API 将安装目录写入对应范围的 `PATH` 注册表且广播 `WM_SETTINGCHANGE`。
+  4. 安装后在 `~/.ycode/config.json` 不存在时原子播种干净初始配置（不覆盖已有配置），并自动清理旧版 tkinter 安装器遗留快捷方式。
+- `cli` 模式（`Y-code-cli-{版本}.exe`）：直接安装运行库与 `ycode.exe` 并配置 `PATH`，不创建桌面快捷方式也不自动启动 GUI。
 
 ## 五、卸载流程
 
-用户可以通过以下任意一种方式卸载：
-
-1. Windows 设置 → 应用 → 已安装的应用 → 找到 "Y-code"（或独立安装 CLI 时的
-   "Y-code CLI"）→ 卸载。
-2. 直接运行安装目录下的 `ycode_uninstall.exe`。
-
-卸载向导是同款经典样式的图形化向导（欢迎 → 卸载选项 → 卸载中 → 完成），会清理：
-桌面快捷方式（GUI 版 + CLI 版）、PATH 环境变量里的安装路径、
-注册表里的卸载入口（`Y-code` 与 `Y-code-CLI`，含旧版 `Y-code-TUI` 命名兼容清理）、
-可选的 `~/.ycode` 用户配置与会话记录（卸载选项页复选框，默认保留），最后自我删除并
-清空整个安装目录。
-
-卸载范围自动适配安装范围：检测到 machine 安装（HKLM 注册项或位于 Program Files）时，
-会额外清理 HKLM 卸载注册项、系统 PATH 与公共桌面快捷方式；非管理员运行时自动发起
-UAC 提权重启后继续。
+用户可以通过 Windows 设置 → 应用 → 已安装的应用 → 找到 **星瑶Code**（或 **星瑶Code CLI**）→ 卸载，或从开始菜单“卸载 星瑶Code”进入 Inno Setup 标准卸载程序。卸载时自动结束残留进程、按安装清单完整删除文件与快捷方式，并清理本安装器写入的 `PATH` 注册表项（保留 `~/.ycode` 用户数据）。
 
 ## 六、常见问题排查
 

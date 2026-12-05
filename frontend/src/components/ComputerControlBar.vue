@@ -97,6 +97,14 @@ const ACTION_VERBS: Record<string, string> = {
   list_elements: '列出控件',
   click_element: '点击控件',
   set_value_element: '填写控件',
+  read_page: '读取页面',
+  dom_click: 'DOM点击',
+  dom_fill: '填写表单',
+  select_option: '选择下拉项',
+  list_tabs: '列出标签页',
+  switch_tab: '切换标签页',
+  close_tab: '关闭标签页',
+  eval_js: '执行脚本',
 };
 const currentActionLabel = computed(() => {
   if (store.computerRun.status !== 'running') return '';

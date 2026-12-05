@@ -190,8 +190,26 @@ html { scrollbar-color: var(--ink) var(--paper); }
   border: 1px solid var(--blue);
 }
 .btn-line:hover { background: #e7f1f8; color: var(--blue-deep); border-color: var(--blue-deep); }
+.btn-blue { background: var(--blue); color: #fff; }
+.btn-blue:hover { background: var(--blue-deep); color: #fff; }
 .nav .btn { min-height: 40px; padding: 0 16px; }
-.nav-notice { margin-left: auto; }
+.nav-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.nav-link {
+  color: var(--ink-soft);
+  text-decoration: none;
+  font-size: 14.5px;
+  font-weight: 500;
+  padding: 6px 4px;
+  transition: color 180ms var(--ease);
+}
+.nav-link:hover { color: var(--blue); }
+.nav-notice { margin-left: 0; }
+[hidden] { display: none !important; }
 
 .hero {
   width: min(1240px, calc(100% - 48px));
@@ -1527,6 +1545,455 @@ html { scrollbar-color: var(--ink) var(--paper); }
 }
 .soon li + li { margin-top: 4px; }
 
+.works {
+  background: var(--paper);
+  padding: 88px 0 96px;
+  border-top: 1px solid var(--line);
+}
+.works-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 32px;
+}
+.works-eyebrow {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+.works-head h2 {
+  margin: 6px 0 0;
+  font-family: var(--serif);
+  font-size: clamp(1.8rem, 3vw, 2.5rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--ink);
+}
+.works-lede {
+  margin: 0;
+  max-width: 28em;
+  color: var(--ink-soft);
+  font-size: 15.5px;
+}
+.works-grid {
+  margin-top: 38px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.works-grid.is-single {
+  grid-template-columns: 1fr;
+}
+.work-item {
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 28px 30px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  transition: border-color 180ms var(--ease), box-shadow 180ms var(--ease);
+}
+.work-item:hover {
+  border-color: rgba(28, 42, 58, 0.24);
+  box-shadow: 0 12px 28px rgba(28, 42, 58, 0.06);
+}
+.works-grid.is-single .work-item {
+  padding: 32px 36px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 24px 40px;
+  align-items: center;
+}
+.work-item-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+  min-width: 0;
+}
+.work-item-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.work-item-monogram {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--blue);
+  font-family: var(--serif);
+  font-size: 24px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.work-item-copy {
+  min-width: 0;
+}
+.work-item-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.work-item-title-row h3 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--ink);
+}
+.work-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+}
+.work-pill.is-mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.work-item-sub {
+  margin: 6px 0 0;
+  font-weight: 500;
+  color: var(--ink);
+  font-size: 15.5px;
+  line-height: 1.55;
+}
+.work-item-desc {
+  margin: 8px 0 0;
+  color: var(--ink-soft);
+  font-size: 14.5px;
+  line-height: 1.7;
+}
+.work-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-top: auto;
+}
+.works-grid.is-single .work-item-actions {
+  margin-top: 0;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+.work-item-trigger {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.work-item-trigger:hover h3 {
+  color: var(--blue);
+}
+.work-item-icon-btn {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 14px;
+  flex-shrink: 0;
+}
+.btn-quiet {
+  color: var(--ink-soft);
+  padding: 0 12px;
+}
+.btn-quiet:hover {
+  color: var(--ink);
+  background: rgba(28, 42, 58, 0.05);
+}
+
+dialog.work-modal {
+  border: 0;
+  border-radius: 20px;
+  background: var(--paper);
+  color: var(--ink);
+  padding: 0;
+  width: min(860px, calc(100% - 32px));
+  max-height: calc(100vh - 48px);
+  box-shadow: 0 32px 90px rgba(28, 42, 58, 0.28);
+  overflow: hidden;
+}
+dialog.work-modal::backdrop { background: rgba(28, 42, 58, 0.56); }
+.work-modal-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+}
+.work-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 20px 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  flex-shrink: 0;
+}
+.work-modal-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  background: var(--sheet);
+  flex-shrink: 0;
+}
+.work-modal-monogram {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--sheet);
+  color: var(--blue);
+  font-family: var(--serif);
+  font-size: 20px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.work-modal-title-wrap {
+  min-width: 0;
+  flex: 1;
+}
+.work-modal-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.work-modal-title-row h3 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 1.45rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.work-modal-sub {
+  margin: 3px 0 0;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+.work-modal-close {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink-soft);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 160ms var(--ease), color 160ms var(--ease);
+}
+.work-modal-close:hover {
+  background: var(--sheet);
+  color: var(--ink);
+}
+.work-modal-body {
+  padding: 22px 24px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+.work-gallery-stage {
+  position: relative;
+  background: #0e131f;
+  border-radius: 14px;
+  border: 1px solid rgba(28, 42, 58, 0.16);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 240px;
+}
+.work-gallery-stage img {
+  width: 100%;
+  max-height: 440px;
+  object-fit: contain;
+  display: block;
+  cursor: zoom-in;
+}
+.work-gallery-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 38px;
+  height: 38px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 160ms var(--ease), transform 160ms var(--ease);
+}
+.work-gallery-nav:hover {
+  background: rgba(15, 23, 42, 0.92);
+  transform: translateY(-50%) scale(1.06);
+}
+.work-gallery-nav.is-prev { left: 12px; }
+.work-gallery-nav.is-next { right: 12px; }
+.work-gallery-count {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.work-gallery-caption-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  font-size: 13.5px;
+  color: var(--ink-soft);
+}
+.work-gallery-hint {
+  font-size: 12px;
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+.work-gallery-thumbs {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 12px 2px 4px;
+}
+.work-thumb-btn {
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0e131f;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.68;
+  transition: opacity 160ms var(--ease), border-color 160ms var(--ease);
+}
+.work-thumb-btn:hover { opacity: 0.92; }
+.work-thumb-btn.is-active {
+  border-color: var(--blue);
+  opacity: 1;
+}
+.work-thumb-btn img {
+  width: 112px;
+  height: 68px;
+  object-fit: cover;
+  display: block;
+}
+.work-modal-summary {
+  margin: 18px 0 0;
+  color: var(--ink-soft);
+  font-size: 15px;
+  line-height: 1.75;
+}
+.work-modal-highlights {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.work-modal-highlights h4 {
+  margin: 0 0 10px;
+  font-family: var(--serif);
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+.work-modal-highlights ul {
+  margin: 0;
+  padding-left: 20px;
+  color: var(--ink-soft);
+  font-size: 14.5px;
+  line-height: 1.75;
+}
+.work-modal-highlights li + li {
+  margin-top: 4px;
+}
+.work-modal-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--sheet);
+  flex-shrink: 0;
+}
+.work-modal-foot .btn-quiet {
+  margin-left: auto;
+}
+dialog#work-lightbox {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  max-width: min(96vw, 1440px);
+  max-height: 94vh;
+  overflow: visible;
+}
+dialog#work-lightbox::backdrop {
+  background: rgba(9, 13, 24, 0.86);
+}
+.work-lightbox-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.work-lightbox-wrap img {
+  max-width: min(94vw, 1380px);
+  max-height: 84vh;
+  border-radius: 12px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+  cursor: zoom-out;
+}
+.work-lightbox-caption {
+  color: #e2e8f0;
+  font-size: 14px;
+  text-align: center;
+}
+
 .thanks {
   background: var(--paper);
   padding: 44px 0;
@@ -1701,7 +2168,10 @@ dialog#demo-modal .btn { min-width: 120px; }
   .xy-input-area { padding: 4px 18px 10px; }
   .feature-row,
   .persona-body,
-  .scarf-grid { grid-template-columns: 1fr; }
+  .scarf-grid,
+  .works-grid { grid-template-columns: 1fr; }
+  .works-grid.is-single .work-item { grid-template-columns: 1fr; }
+  .works-grid.is-single .work-item-actions { justify-content: flex-start; }
   .persona-body { gap: 36px; }
   .scarf-actions { align-items: flex-start; }
 }
@@ -1791,6 +2261,22 @@ dialog#demo-modal .btn { min-width: 120px; }
   .legal-sep { display: none; }
   .persona { padding-bottom: 88px; }
   .scarf { padding: 80px 0 88px; }
+  .works { padding: 64px 0 72px; }
+  .works-grid,
+  .works-grid.is-single .work-item {
+    grid-template-columns: 1fr;
+  }
+  .works-grid.is-single .work-item { padding: 24px 22px; }
+  .work-item { padding: 24px 22px; }
+  .work-item-main { gap: 14px; }
+  .work-item-icon,
+  .work-item-monogram { width: 48px; height: 48px; border-radius: 12px; }
+  .works-grid.is-single .work-item-actions { justify-content: flex-start; }
+  .work-modal-head, .work-modal-body, .work-modal-foot { padding-left: 16px; padding-right: 16px; }
+  .work-gallery-stage img { max-height: 280px; }
+  .work-thumb-btn img { width: 88px; height: 54px; }
+  .work-gallery-hint { display: none; }
+  .nav-actions { gap: 10px; }
   .thanks { padding: 36px 0; }
   .thanks-partner img { height: 34px; }
   .hero h1 { font-size: 2.45rem; }
@@ -1800,7 +2286,7 @@ dialog#demo-modal .btn { min-width: 120px; }
   html { scroll-behavior: auto; }
   .btn { transition: none; }
   .btn:hover, .btn:active { transform: none; }
-  .xy-app, .xy-sidebar, .xy-fold-caret, .xy-g-arrow, .thanks-partner, .thanks-arrow { transition: none; }
+  .xy-app, .xy-sidebar, .xy-fold-caret, .xy-g-arrow, .thanks-partner, .thanks-arrow, .work-item, .nav-link { transition: none; }
   .thanks-partner:hover .thanks-arrow { transform: none; }
 }
 </style>
@@ -1814,7 +2300,10 @@ dialog#demo-modal .btn { min-width: 120px; }
       <img src="assets/xingyao-lockup.webp" width="400" height="164" alt="星瑶">
       <span class="brand-code">Code</span>
     </a>
-    <a class="btn btn-line nav-notice" href="tokens.html">Token 领取公告</a>
+    <div class="nav-actions">
+      <a class="nav-link" href="#works" id="nav-works-link" hidden>其他作品</a>
+      <a class="btn btn-line nav-notice" href="tokens.html">Token 领取公告</a>
+    </div>
   </div>
 </nav>
 
@@ -2202,6 +2691,19 @@ dialog#demo-modal .btn { min-width: 120px; }
     </div>
   </section>
 
+  <section class="works" id="works" aria-labelledby="works-heading" hidden>
+    <div class="wrap">
+      <div class="works-head">
+        <div>
+          <p class="works-eyebrow" lang="en">OTHER WORKS</p>
+          <h2 id="works-heading">其他作品</h2>
+        </div>
+        <p class="works-lede">星瑶Code 之外，同样在持续打磨的独立工具与开源项目。</p>
+      </div>
+      <div class="works-grid" id="works-grid"></div>
+    </div>
+  </section>
+
   <section class="thanks" id="thanks" aria-labelledby="thanks-heading">
     <div class="wrap thanks-row">
       <div class="thanks-head">
@@ -2232,6 +2734,7 @@ dialog#demo-modal .btn { min-width: 120px; }
         <a href="#features">能力</a>
         <a href="#xingyao">星瑶</a>
         <a href="#download">下载</a>
+        <a href="#works" id="footer-works-link" hidden>其他作品</a>
         <a href="https://gitee.com/feng-chenhao/xingyao-y-code" target="_blank" rel="noopener">Gitee</a>
         <a href="https://github.com/fengchen122123-sudo/xingyao-y-code" target="_blank" rel="noopener">GitHub</a>
       </div>
@@ -2252,6 +2755,51 @@ dialog#demo-modal .btn { min-width: 120px; }
   <h3 id="demo-modal-title">在线演示版</h3>
   <p id="demo-modal-text">当前为在线演示版，下载通道尚未接入服务器。安装包（<span class="js-filename">XingYaoCode-1.4.2.exe</span>）上线后，此按钮将直接开始下载。</p>
   <button class="btn btn-scarf" type="button" id="demo-modal-close">我知道了</button>
+</dialog>
+
+<dialog id="work-detail-modal" class="work-modal" aria-labelledby="work-modal-title">
+  <div class="work-modal-shell">
+    <div class="work-modal-head">
+      <div id="work-modal-icon-slot"></div>
+      <div class="work-modal-title-wrap">
+        <div class="work-modal-title-row">
+          <h3 id="work-modal-title"></h3>
+          <span class="work-pill is-mono" id="work-modal-ver" hidden></span>
+          <span class="work-pill" id="work-modal-tag" hidden></span>
+        </div>
+        <p class="work-modal-sub" id="work-modal-sub" hidden></p>
+      </div>
+      <button class="work-modal-close" type="button" id="work-modal-close" aria-label="关闭详情">×</button>
+    </div>
+    <div class="work-modal-body">
+      <div id="work-modal-gallery" hidden>
+        <div class="work-gallery-stage">
+          <img id="work-gallery-main" src="" alt="">
+          <button class="work-gallery-nav is-prev" type="button" id="work-gallery-prev" aria-label="上一张截图">‹</button>
+          <button class="work-gallery-nav is-next" type="button" id="work-gallery-next" aria-label="下一张截图">›</button>
+          <span class="work-gallery-count" id="work-gallery-count"></span>
+        </div>
+        <div class="work-gallery-caption-row">
+          <span id="work-gallery-caption"></span>
+          <span class="work-gallery-hint">点击图片查看大图</span>
+        </div>
+        <div class="work-gallery-thumbs" id="work-gallery-thumbs"></div>
+      </div>
+      <p class="work-modal-summary" id="work-modal-summary" hidden></p>
+      <div class="work-modal-highlights" id="work-modal-highlights-wrap" hidden>
+        <h4>核心特性</h4>
+        <ul id="work-modal-highlights"></ul>
+      </div>
+    </div>
+    <div class="work-modal-foot" id="work-modal-foot"></div>
+  </div>
+</dialog>
+
+<dialog id="work-lightbox" aria-label="查看大图">
+  <div class="work-lightbox-wrap">
+    <img id="work-lightbox-img" src="" alt="">
+    <div class="work-lightbox-caption" id="work-lightbox-caption"></div>
+  </div>
 </dialog>
 
 <script>
@@ -2379,6 +2927,464 @@ document.querySelectorAll("[data-download]").forEach(function (el) {
   }
 });
 
+function safeWorkUrl(url) {
+  var raw = String(url || "").trim();
+  return /^https:\/\/\S+$/i.test(raw) ? raw : "";
+}
+
+function safeWorkIcon(icon) {
+  var raw = String(icon || "").trim();
+  if (!raw) return "";
+  if (/^https:\/\/\S+$/i.test(raw)) return raw;
+  if (/^assets\/[A-Za-z0-9._\/-]+\.(?:png|webp|jpg|jpeg|svg)$/i.test(raw) && raw.indexOf("..") === -1) {
+    return raw;
+  }
+  return "";
+}
+
+function workRepoLabel(url) {
+  if (/^https:\/\/gitee\.com\//i.test(url)) return "访问 Gitee";
+  if (/^https:\/\/github\.com\//i.test(url)) return "访问 GitHub";
+  return "查看详情";
+}
+
+function parseGiteeRepoPath(url) {
+  var m = String(url || "").trim().match(/^https:\/\/gitee\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\/.*)?$/i);
+  return m ? { owner: m[1], repo: m[2] } : null;
+}
+
+function workVersionParts(v) {
+  var parts = String(v || "").split(/[.+-]/), out = [], i, n;
+  for (i = 0; i < parts.length; i++) {
+    n = parseInt(parts[i], 10);
+    out.push(isNaN(n) ? 0 : n);
+  }
+  while (out.length < 4) out.push(0);
+  return out.slice(0, 4);
+}
+
+function workVersionNewer(a, b) {
+  var pa = workVersionParts(a), pb = workVersionParts(b), i;
+  for (i = 0; i < 4; i++) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i];
+  }
+  return false;
+}
+
+function pickWorkInstaller(assets) {
+  var list = assets || [], i, asset, name, fallback = null;
+  for (i = 0; i < list.length; i++) {
+    asset = list[i];
+    name = asset && asset.name ? asset.name : "";
+    if (!name) continue;
+    if (/\.(exe|msi|dmg|AppImage|deb|rpm)$/i.test(name)) return asset;
+    if (!fallback && !/^v?\d.*\.(zip|tar\.gz)$/i.test(name)) fallback = asset;
+  }
+  return fallback;
+}
+
+function refreshWorkFromGitee(item, verEl, downLinkEl) {
+  var info = parseGiteeRepoPath(item.repoUrl);
+  if (!info || item.downloadMode !== "gitee") return;
+  var apiUrl = "https://gitee.com/api/v5/repos/" + encodeURIComponent(info.owner) + "/" + encodeURIComponent(info.repo) + "/releases?per_page=20";
+  fetch(apiUrl)
+    .then(function (res) {
+      if (!res.ok) throw new Error("release");
+      return res.json();
+    })
+    .then(function (releases) {
+      var list = Array.isArray(releases) ? releases : [];
+      var best = null;
+      list.forEach(function (rel) {
+        if (!rel || rel.prerelease) return;
+        var asset = pickWorkInstaller(rel.assets);
+        var ver = versionFromTag(rel.tag_name);
+        if (!ver || !asset) return;
+        var url = asset.browser_download_url || "";
+        if (!/^https:\/\/\S+$/.test(url) && rel.tag_name) {
+          url = "https://gitee.com/" + info.owner + "/" + info.repo + "/releases/download/"
+            + encodeURIComponent(rel.tag_name) + "/" + encodeURIComponent(asset.name);
+        }
+        if (!/^https:\/\/\S+$/.test(url)) return;
+        if (!best || workVersionNewer(ver, best.version)) {
+          best = { version: ver, url: url };
+        }
+      });
+      if (!best) return;
+      item.version = best.version;
+      item.downloadUrl = best.url;
+      if (verEl) {
+        verEl.textContent = "v" + best.version;
+        verEl.hidden = false;
+      }
+      if (downLinkEl) downLinkEl.href = best.url;
+    })
+    .catch(function () {});
+}
+
+var workDetailState = { item: null, images: [], index: 0 };
+
+function safeWorkGallery(item) {
+  var out = [];
+  if (!item || !Array.isArray(item.images)) return out;
+  item.images.forEach(function (img) {
+    if (!img) return;
+    var src = safeWorkIcon(img.src);
+    if (!src) return;
+    out.push({ src: src, caption: String(img.caption || "") });
+  });
+  return out;
+}
+
+function setWorkModalSlide(index) {
+  var images = workDetailState.images;
+  if (!images.length) return;
+  var total = images.length;
+  var next = ((index % total) + total) % total;
+  workDetailState.index = next;
+  var cur = images[next];
+  var mainImg = document.getElementById("work-gallery-main");
+  mainImg.src = cur.src;
+  mainImg.alt = cur.caption || (workDetailState.item ? workDetailState.item.name + " 截图 " + (next + 1) : "软件截图");
+  document.getElementById("work-gallery-caption").textContent = cur.caption || "";
+  document.getElementById("work-gallery-count").textContent = (next + 1) + " / " + total;
+  document.querySelectorAll("#work-gallery-thumbs .work-thumb-btn").forEach(function (btn, idx) {
+    btn.classList.toggle("is-active", idx === next);
+  });
+}
+
+function openWorkDetail(item) {
+  if (!item) return;
+  var modal = document.getElementById("work-detail-modal");
+  workDetailState.item = item;
+  workDetailState.images = safeWorkGallery(item);
+  workDetailState.index = 0;
+
+  var iconSlot = document.getElementById("work-modal-icon-slot");
+  iconSlot.textContent = "";
+  var iconSrc = safeWorkIcon(item.icon);
+  if (iconSrc) {
+    var iconImg = document.createElement("img");
+    iconImg.className = "work-modal-icon";
+    iconImg.src = iconSrc;
+    iconImg.alt = item.name;
+    iconSlot.appendChild(iconImg);
+  } else {
+    var mono = document.createElement("div");
+    mono.className = "work-modal-monogram";
+    mono.setAttribute("aria-hidden", "true");
+    mono.textContent = String(item.name || "?").slice(0, 1);
+    iconSlot.appendChild(mono);
+  }
+
+  document.getElementById("work-modal-title").textContent = item.name;
+  var verEl = document.getElementById("work-modal-ver");
+  if (item.version) {
+    verEl.textContent = "v" + item.version;
+    verEl.hidden = false;
+  } else {
+    verEl.hidden = true;
+  }
+  var tagEl = document.getElementById("work-modal-tag");
+  if (item.tag) {
+    tagEl.textContent = item.tag;
+    tagEl.hidden = false;
+  } else {
+    tagEl.hidden = true;
+  }
+  var subEl = document.getElementById("work-modal-sub");
+  if (item.subtitle) {
+    subEl.textContent = item.subtitle;
+    subEl.hidden = false;
+  } else {
+    subEl.hidden = true;
+  }
+
+  var galleryWrap = document.getElementById("work-modal-gallery");
+  var thumbsWrap = document.getElementById("work-gallery-thumbs");
+  thumbsWrap.textContent = "";
+  if (workDetailState.images.length) {
+    galleryWrap.hidden = false;
+    var singleImg = workDetailState.images.length === 1;
+    document.getElementById("work-gallery-prev").hidden = singleImg;
+    document.getElementById("work-gallery-next").hidden = singleImg;
+    thumbsWrap.hidden = singleImg;
+    workDetailState.images.forEach(function (img, idx) {
+      var tb = document.createElement("button");
+      tb.type = "button";
+      tb.className = "work-thumb-btn";
+      tb.setAttribute("aria-label", img.caption || ("查看第 " + (idx + 1) + " 张截图"));
+      var ti = document.createElement("img");
+      ti.src = img.src;
+      ti.alt = img.caption || ("缩略图 " + (idx + 1));
+      tb.appendChild(ti);
+      tb.addEventListener("click", function () { setWorkModalSlide(idx); });
+      thumbsWrap.appendChild(tb);
+    });
+    setWorkModalSlide(0);
+  } else {
+    galleryWrap.hidden = true;
+  }
+
+  var sumEl = document.getElementById("work-modal-summary");
+  if (item.summary) {
+    sumEl.textContent = item.summary;
+    sumEl.hidden = false;
+  } else {
+    sumEl.hidden = true;
+  }
+
+  var hlWrap = document.getElementById("work-modal-highlights-wrap");
+  var hlList = document.getElementById("work-modal-highlights");
+  hlList.textContent = "";
+  var highlights = Array.isArray(item.highlights)
+    ? item.highlights.filter(function (h) { return Boolean(String(h || "").trim()); })
+    : [];
+  if (highlights.length) {
+    hlWrap.hidden = false;
+    highlights.forEach(function (hl) {
+      var li = document.createElement("li");
+      li.textContent = String(hl);
+      hlList.appendChild(li);
+    });
+  } else {
+    hlWrap.hidden = true;
+  }
+
+  var foot = document.getElementById("work-modal-foot");
+  foot.textContent = "";
+  var downUrl = safeWorkUrl(item.downloadUrl);
+  var repoUrl = safeWorkUrl(item.repoUrl);
+  if (downUrl) {
+    var downA = document.createElement("a");
+    downA.className = "btn btn-blue";
+    downA.href = downUrl;
+    downA.target = "_blank";
+    downA.rel = "noopener noreferrer";
+    downA.textContent = "免费下载";
+    foot.appendChild(downA);
+  }
+  if (repoUrl) {
+    var repoA = document.createElement("a");
+    repoA.className = "btn btn-line";
+    repoA.href = repoUrl;
+    repoA.target = "_blank";
+    repoA.rel = "noopener noreferrer";
+    repoA.textContent = workRepoLabel(repoUrl);
+    foot.appendChild(repoA);
+  }
+  var closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn btn-quiet";
+  closeBtn.textContent = "关闭";
+  closeBtn.addEventListener("click", function () { modal.close(); });
+  foot.appendChild(closeBtn);
+
+  modal.showModal();
+}
+
+(function bindWorkDetailModal() {
+  var modal = document.getElementById("work-detail-modal");
+  var lightbox = document.getElementById("work-lightbox");
+  var closeBtn = document.getElementById("work-modal-close");
+  var prevBtn = document.getElementById("work-gallery-prev");
+  var nextBtn = document.getElementById("work-gallery-next");
+  var mainImg = document.getElementById("work-gallery-main");
+  var lbImg = document.getElementById("work-lightbox-img");
+  var lbCap = document.getElementById("work-lightbox-caption");
+
+  closeBtn.addEventListener("click", function () { modal.close(); });
+  prevBtn.addEventListener("click", function () { setWorkModalSlide(workDetailState.index - 1); });
+  nextBtn.addEventListener("click", function () { setWorkModalSlide(workDetailState.index + 1); });
+
+  mainImg.addEventListener("click", function () {
+    var cur = workDetailState.images[workDetailState.index];
+    if (!cur) return;
+    lbImg.src = cur.src;
+    lbImg.alt = cur.caption || "";
+    lbCap.textContent = cur.caption || "";
+    lightbox.showModal();
+  });
+
+  lbImg.addEventListener("click", function () { lightbox.close(); });
+  lightbox.addEventListener("click", function (e) {
+    if (e.target === lightbox) lightbox.close();
+  });
+  modal.addEventListener("click", function (e) {
+    if (e.target === modal) modal.close();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (!modal.open || lightbox.open) return;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      setWorkModalSlide(workDetailState.index - 1);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      setWorkModalSlide(workDetailState.index + 1);
+    }
+  });
+})();
+
+function renderWorks(works) {
+  var section = document.getElementById("works");
+  var grid = document.getElementById("works-grid");
+  var navLink = document.getElementById("nav-works-link");
+  var footerLink = document.getElementById("footer-works-link");
+  if (!section || !grid) return;
+
+  var items = (Array.isArray(works) ? works : []).filter(function (item) {
+    return item && item.published !== false && item.name;
+  });
+
+  grid.textContent = "";
+  if (!items.length) {
+    section.hidden = true;
+    if (navLink) navLink.hidden = true;
+    if (footerLink) footerLink.hidden = true;
+    return;
+  }
+
+  section.hidden = false;
+  if (navLink) navLink.hidden = false;
+  if (footerLink) footerLink.hidden = false;
+  grid.classList.toggle("is-single", items.length === 1);
+
+  items.forEach(function (item) {
+    var hasDetail = safeWorkGallery(item).length > 0
+      || (Array.isArray(item.highlights) && item.highlights.length > 0)
+      || Boolean(item.summary);
+
+    var card = document.createElement("article");
+    card.className = "work-item";
+
+    var main = document.createElement("div");
+    main.className = "work-item-main";
+
+    var iconSrc = safeWorkIcon(item.icon);
+    var iconNode;
+    if (iconSrc) {
+      var img = document.createElement("img");
+      img.className = "work-item-icon";
+      img.src = iconSrc;
+      img.width = 56;
+      img.height = 56;
+      img.loading = "lazy";
+      img.alt = item.name;
+      iconNode = img;
+    } else {
+      var mono = document.createElement("div");
+      mono.className = "work-item-monogram";
+      mono.setAttribute("aria-hidden", "true");
+      mono.textContent = String(item.name).slice(0, 1);
+      iconNode = mono;
+    }
+    if (hasDetail) {
+      var iconBtn = document.createElement("button");
+      iconBtn.type = "button";
+      iconBtn.className = "work-item-icon-btn";
+      iconBtn.setAttribute("aria-label", "查看「" + item.name + "」详情");
+      iconBtn.appendChild(iconNode);
+      iconBtn.addEventListener("click", function () { openWorkDetail(item); });
+      main.appendChild(iconBtn);
+    } else {
+      main.appendChild(iconNode);
+    }
+
+    var copy = document.createElement("div");
+    copy.className = "work-item-copy";
+
+    var titleRow = document.createElement("div");
+    titleRow.className = "work-item-title-row";
+    var h3 = document.createElement("h3");
+    h3.textContent = item.name;
+    if (hasDetail) {
+      var titleBtn = document.createElement("button");
+      titleBtn.type = "button";
+      titleBtn.className = "work-item-trigger";
+      titleBtn.appendChild(h3);
+      titleBtn.addEventListener("click", function () { openWorkDetail(item); });
+      titleRow.appendChild(titleBtn);
+    } else {
+      titleRow.appendChild(h3);
+    }
+
+    var verEl = document.createElement("span");
+    verEl.className = "work-pill is-mono";
+    if (item.version) {
+      verEl.textContent = "v" + item.version;
+    } else {
+      verEl.hidden = true;
+    }
+    titleRow.appendChild(verEl);
+
+    if (item.tag) {
+      var tagEl = document.createElement("span");
+      tagEl.className = "work-pill";
+      tagEl.textContent = item.tag;
+      titleRow.appendChild(tagEl);
+    }
+    copy.appendChild(titleRow);
+
+    if (item.subtitle) {
+      var sub = document.createElement("p");
+      sub.className = "work-item-sub";
+      sub.textContent = item.subtitle;
+      copy.appendChild(sub);
+    }
+    if (item.summary) {
+      var desc = document.createElement("p");
+      desc.className = "work-item-desc";
+      desc.textContent = item.summary;
+      copy.appendChild(desc);
+    }
+
+    main.appendChild(copy);
+    card.appendChild(main);
+
+    var actions = document.createElement("div");
+    actions.className = "work-item-actions";
+    var downUrl = safeWorkUrl(item.downloadUrl);
+    var repoUrl = safeWorkUrl(item.repoUrl);
+    var downLinkEl = null;
+
+    if (hasDetail) {
+      var detailBtn = document.createElement("button");
+      detailBtn.type = "button";
+      detailBtn.className = "btn btn-line";
+      detailBtn.textContent = "查看详情";
+      detailBtn.addEventListener("click", function () { openWorkDetail(item); });
+      actions.appendChild(detailBtn);
+    }
+    if (downUrl) {
+      downLinkEl = document.createElement("a");
+      downLinkEl.className = "btn btn-blue";
+      downLinkEl.href = downUrl;
+      downLinkEl.target = "_blank";
+      downLinkEl.rel = "noopener noreferrer";
+      downLinkEl.textContent = "免费下载";
+      actions.appendChild(downLinkEl);
+    }
+    if (repoUrl) {
+      var repoLinkEl = document.createElement("a");
+      repoLinkEl.className = "btn btn-line";
+      repoLinkEl.href = repoUrl;
+      repoLinkEl.target = "_blank";
+      repoLinkEl.rel = "noopener noreferrer";
+      repoLinkEl.textContent = workRepoLabel(repoUrl);
+      actions.appendChild(repoLinkEl);
+    }
+    if (actions.childNodes.length) {
+      card.appendChild(actions);
+    }
+
+    grid.appendChild(card);
+
+    if (item.downloadMode === "gitee" && repoUrl) {
+      refreshWorkFromGitee(item, verEl, downLinkEl);
+    }
+  });
+}
+
 function loadSiteData() {
   return fetch("data/site.json", { cache: "no-store" })
     .then(function (res) {
@@ -2386,6 +3392,9 @@ function loadSiteData() {
       return res.json();
     })
     .then(function (data) {
+      if (data && Array.isArray(data.works)) {
+        renderWorks(data.works);
+      }
       var download = data && data.download;
       if (!download) return "gitee";
       var mode = download.mode === "manual" ? "manual" : "gitee";

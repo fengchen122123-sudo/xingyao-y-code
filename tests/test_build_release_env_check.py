@@ -92,3 +92,79 @@ def test_verify_core_bundle_files_exits_when_incomplete(tmp_path):
     with pytest.raises(SystemExit) as exc_info:
         build_release.verify_core_bundle_files(str(tmp_path))
     assert exc_info.value.code == 1
+
+
+def test_to_four_part_version_formats_standard_and_short_versions():
+    assert build_release._to_four_part_version("1.4.4") == "1.4.4.0"
+    assert build_release._to_four_part_version("1.4.4.2") == "1.4.4.2"
+    assert build_release._to_four_part_version("2.0-beta3") == "2.0.3.0"
+
+
+def test_find_iscc_prefers_localappdata_inno_dir(tmp_path, monkeypatch):
+    local_app = tmp_path / "LocalAppData"
+    iscc = local_app / "Programs" / "Inno" / "ISCC.exe"
+    iscc.parent.mkdir(parents=True)
+    iscc.write_bytes(b"MZ")
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    assert build_release._find_iscc() == str(iscc)
+
+
+def test_audit_bundle_cleanliness_rejects_root_config_and_ycode_dir(tmp_path):
+    import pytest
+
+    bundle = tmp_path / "ycode"
+    (bundle / "_internal").mkdir(parents=True)
+    build_release.audit_bundle_cleanliness(str(bundle))
+
+    cfg = bundle / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        build_release.audit_bundle_cleanliness(str(bundle))
+    cfg.unlink()
+
+    leaked = bundle / "_internal" / ".ycode"
+    leaked.mkdir()
+    with pytest.raises(RuntimeError):
+        build_release.audit_bundle_cleanliness(str(bundle))
+
+
+def test_generate_inno_wizard_bitmaps_creates_24bit_bmps(tmp_path):
+    import os
+    import shutil
+    from PIL import Image
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir()
+    shutil.copy2(os.path.join(repo_root, "assets", "ycode_rounded.png"), assets_dir / "ycode_rounded.png")
+
+    banner_path, small_path = build_release.generate_inno_wizard_bitmaps(str(tmp_path), "1.4.4")
+    with Image.open(banner_path) as banner:
+        assert banner.format == "BMP"
+        assert banner.mode == "RGB"
+        assert banner.size == (328, 628)
+    with Image.open(small_path) as small:
+        assert small.format == "BMP"
+        assert small.mode == "RGB"
+        assert small.size == (110, 116)
+
+
+def test_inno_iss_and_chinese_isl_ready():
+    import os
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    iss_path = os.path.join(repo_root, "packaging", "ycode_inno.iss")
+    isl_path = os.path.join(repo_root, "packaging", "ChineseSimplified.isl")
+    assert os.path.isfile(isl_path)
+    iss_text = open(iss_path, encoding="utf-8-sig").read()
+    for token in (
+        "Compression=lzma2/max",
+        "WizardImageFile=wizard_banner.bmp",
+        "WizardSmallImageFile=wizard_small.bmp",
+        'MessagesFile: "ChineseSimplified.isl"',
+        "StopRunningYCode",
+        "PrepareToInstall",
+        "InitializeUninstall",
+        "DeleteLegacyUninstallKeys",
+    ):
+        assert token in iss_text

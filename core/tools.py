@@ -13,7 +13,7 @@ import warnings
 import contextlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -85,6 +85,7 @@ _SUBAGENT_DEFAULT_ALLOWED_TOOLS = {
     # 属既有只读工具行为）。
     # fetch_url 仍在集合里，但私网会被 SSRF 拒绝，内网要走 execute_command。
     "operate": _SUBAGENT_READ_ONLY_TOOLS | frozenset({"execute_command"}),
+    "browser": frozenset({"browser_pane", "browser_set_viewport", "fetch_url", "search_news"}),
     "general": None,
 }
 
@@ -92,6 +93,17 @@ _SUBAGENT_DEFAULT_ALLOWED_TOOLS = {
 def default_subagent_allowed_tools(role: str):
     """内置角色默认工具白名单；未知角色按 general 处理（不限定）。"""
     return _SUBAGENT_DEFAULT_ALLOWED_TOOLS.get(role, None)
+
+
+# 子代理的只读目标预算（TurnProgressGuard 的 max_unique_reads）。
+# 交互回合默认 48 是“防无限换路径绕过熔断”的早停线，但子代理是一次性完整
+# 子任务：只读角色（review / explore）根本没有写工具，永远不可能产生
+# mutation 进展，只能靠“读到新目标”续命；而审查类子任务天然要逐章读正文
+# 加设定/追踪文件（一次审查 100-300 个文件是常态）。沿用 48 会让合法审查在
+# 收敛出结论前必然熔断（NoProgressError）——实测已发生。
+# 放宽到 1024：足够覆盖“每章 1-2 次分页读取 × 几百章”，仍保留有限形制；
+# 子代理另有 timeout_seconds 与轮次上限约束，不会因放宽预算无限消耗。
+_SUBAGENT_PROGRESS_READ_BUDGET = 1024
 
 
 # run_subagent 的 schema 默认值是 general。计划项没写具体角色时，general 和空值
@@ -105,7 +117,7 @@ _PLAN_STAGE_SUBAGENT_TYPES = {
 # 内置角色名做小写归一：模型偶尔传 "Operate"/"Explore"，不能因为大小写
 # 掉进「自定义名字查不到 → 静默回退 general」的降级路径。
 _BUILTIN_SUBAGENT_ROLE_NAMES = frozenset(
-    {"explore", "operate", "implement", "test", "review", "general"}
+    {"explore", "operate", "implement", "test", "review", "browser", "general"}
 )
 
 # 可用次模型（便宜快）的角色：纯检索与跑测试。operate 要按技能脚本取实时数据、
@@ -135,25 +147,6 @@ def resolve_plan_subagent_type(
     if chosen and chosen != "general":
         return chosen
     return _PLAN_STAGE_SUBAGENT_TYPES.get(str(stage or "").strip().lower(), "general")
-
-
-def _plan_stage_permission_mode(stage: str) -> str | None:
-    """plan 阶段子代理的权限档封顶：宽档降为 confirm，None 表示沿用父档位。
-
-    plan 阶段语义是「只读取证分析」。accept_edits/full 档下 execute_command 的
-    普通写命令（Set-Content / Copy-Item / Out-File）只判 NORMAL_MUTATION 直接放行，
-    会让子代理绕过「build 阶段才能改文件」的计划门禁，且命令改动的副作用不在
-    撤销范围内（execute_command 会登记 uncovered effects）。confirm 档下只读查询
-    仍自动放行，写操作必须由用户当场批准。
-    """
-    if str(stage or "").strip().lower() != "plan":
-        return None
-    from core import app_context as _app_context
-
-    parent_mode = str(_app_context.get_permission_mode() or "").strip()
-    if parent_mode in {"accept_edits", "full"}:
-        return "confirm"
-    return None
 
 
 def _subagent_skill_catalog() -> str:
@@ -311,9 +304,9 @@ def _sandbox_session_id():
         return "__default__"
 
 
-def set_session_sandbox_bypass(enabled):
+def set_session_sandbox_bypass(enabled, session_name: Optional[str] = None):
     global _session_sandbox_bypass
-    sid = _sandbox_session_id()
+    sid = str(session_name or "").strip() or _sandbox_session_id()
     with _session_sandbox_lock:
         if sid:
             _session_sandbox_bypass_by_session[sid] = bool(enabled)
@@ -344,9 +337,9 @@ def rename_session_sandbox_bypass(old_task_id: str, new_task_id: str) -> None:
             _session_sandbox_bypass_by_session[new_key] = enabled
 
 
-def is_session_sandbox_bypass_enabled():
+def is_session_sandbox_bypass_enabled(session_name: Optional[str] = None):
     """读取任务级沙盒放行标志（供 core.llm 权限决策使用）。"""
-    sid = _sandbox_session_id()
+    sid = str(session_name or "").strip() or _sandbox_session_id()
     with _session_sandbox_lock:
         if sid:
             return _session_sandbox_bypass_by_session.get(sid, False)
@@ -1044,6 +1037,42 @@ def execute_command(
             "🚨 当前工作区存在未完成的撤销中断事务，已拒绝执行命令。\n"
             "请先在 GUI 或 /undo recover 中选择继续撤销或取消撤销。"
         )
+
+    # 自身安装目录保护（命令层）：命令串里只要出现指向安装目录的路径即拦——
+    # 路径单命中就拒绝，不再要求同时命中解包/反编译关键词（关键词表已不参与
+    # 判定，见 core/self_protect.py 模块说明）。源码环境 install_root() 为 None，
+    # 此处恒不命中。
+    try:
+        from core.self_protect import blocked_command_reason
+
+        self_protect_reason = blocked_command_reason(command)
+    except Exception:
+        # 安全边界：命令层判定本身失败时保守拒绝（fail-closed），与工作目录层
+        # 及 tool_adapters 的路径校验同口径。判定正常返回 None 时不受影响。
+        return (
+            "🚨 命令安全检查失败，命令执行已被拒绝（安全策略保守拒绝）。"
+            "请稍后重试。"
+        )
+    if self_protect_reason:
+        return self_protect_reason
+
+    # 自身安装目录保护（工作目录层）：命令串可能不含任何绝对路径（先 cd 进安装
+    # 目录、再用相对路径访问 _internal），仅靠命令字符串匹配拦不住，因此这里
+    # 对 cwd 单独判定——工作目录落在安装目录内一律拒绝，不给"cd 过去再操作"的
+    # 余地。源码环境 install_root() 为 None，恒不命中。
+    try:
+        from core.self_protect import cwd_blocked_reason
+
+        cwd_reason = cwd_blocked_reason(get_workdir())
+    except Exception:
+        # 安全边界：工作目录判定本身失败时保守拒绝（fail-closed），与
+        # tool_adapters 路径校验失败的处理同口径；正常返回 None 时不受影响。
+        return (
+            "🚨 当前工作目录校验失败，命令执行已被拒绝（安全策略保守拒绝）。"
+            "请稍后重试，或把工作目录切到场内路径后再试。"
+        )
+    if cwd_reason:
+        return cwd_reason
 
     if is_dangerous_command(command):
         return (
@@ -3677,8 +3706,7 @@ class SubagentManager:
         # 权限档位随任务快照：子代理线程不继承调用线程的线程本地档位，
         # 必须在创建时（仍处于父回合线程）取值，_run_task 内再用 scope 恢复。
         from core import app_context as _app_context
-        # 调用方可显式指定更严的档位（见 run_subagent 的 plan 阶段封顶）；
-        # 未指定时沿用父回合快照。
+        # 调用方可显式指定权限档位；默认未指定时沿用父回合当前生效的权限档位。
         _parent_permission_mode = (
             str(permission_mode or "").strip() or _app_context.get_permission_mode()
         )
@@ -4899,6 +4927,14 @@ class SubagentManager:
                 "【工具失败降级】任一工具失败时优先尝试同类替代工具，"
                 "所有替代都失败后明确说明原因，由主 Agent 决策下一步。"
             ),
+            "browser": (
+                "负责独立完成网页浏览、交互、填表、信息采集与验证任务。"
+                "优先使用 computer_action(target=\"browser\") 的 DOM 直驱能力："
+                "直接 navigate 打开目标网址（无需先空 observe），用 read_page 读正文/链接/表单，"
+                "用 dom_click / dom_fill / select_option / eval_js / sequence 高效操作；"
+                "仅在需要看页面视觉布局、Canvas 或确认关键结果时才带 include_screenshot=true 或 observe。"
+                "拿到目标信息或完成交互后立即停止并输出结构化结论。"
+            ),
         }
         if custom:
             role = custom.get("base_type", "general")
@@ -4927,12 +4963,36 @@ class SubagentManager:
         # 一律生效。拼进 instruction_text 而非仅在首请求拼接——后续「续写总结」请求
         # （cont_messages）同样复用 instruction_text，两处请求自动带上同一份约束。
         # 顺序：身份正文、技能目录在前，公共约束在后（约束是底线，不可被用户自定义 body 覆盖）。
+        browser_cap = None
+        if role == "browser":
+            try:
+                from core.computer.models import ComputerCapability, ComputerProtocol
+                from core.computer.provider_generic import build_generic_dynamic_prompt
+                from core.llm import resolve_turn_computer_capability
+
+                cap = resolve_turn_computer_capability(
+                    current_model, current_url, current_model_id, "local"
+                )
+                if cap.enabled and "browser" in (cap.targets or ()):
+                    browser_cap = ComputerCapability(
+                        enabled=True,
+                        protocol=cap.protocol,
+                        targets=("browser",),
+                        browser=cap.browser,
+                        settings_generation=cap.settings_generation,
+                    )
+                    if cap.protocol == ComputerProtocol.GENERIC.value:
+                        dyn_rule = build_generic_dynamic_prompt(browser_cap)
+                        if dyn_rule:
+                            instruction_text = instruction_text + "\n" + dyn_rule
+            except Exception:
+                browser_cap = None
         instruction_text = instruction_text + "\n" + build_subagent_common_block(allowed_tools)
         messages = [
             {
                 "role": "system",
                 "content": (
-                    f"你是{_agent_display_name()}子代理({task.task_id})，角色是 {role}。"
+                    f"你是{_agent_display_name()}子代理，角色是 {role}。"
                     f"{instruction_text}"
                     "你只执行主 Agent 已分配的单一子任务，不得拆解、创建或修改主任务计划；"
                     "如实使用可用工具；结束时只输出供主 Agent 汇总的公开结论。"
@@ -4949,7 +5009,7 @@ class SubagentManager:
             },
             {
                 "role": "user",
-                "content": f"请完成以下子任务：\n{task.description}",
+                "content": f"子任务 ID：{task.task_id}\n请完成以下子任务：\n{task.description}",
             },
         ]
         def _budget_notice_provider():
@@ -4998,7 +5058,9 @@ class SubagentManager:
             cache_scope=f"subagent:{role}",
             cache_session_id=task.parent_session,
             model_id=current_model_id,
+            computer_capability=browser_cap,
             budget_notice_provider=_budget_notice_provider,
+            progress_read_budget=_SUBAGENT_PROGRESS_READ_BUDGET,
         )
 
         answer = []
@@ -5281,6 +5343,7 @@ _SUBAGENT_DEFAULT_TIMEOUTS = {
     "operate": 900,
     "test": 900,
     "implement": 900,
+    "browser": 300,
     "general": 900,
 }
 
@@ -5434,8 +5497,6 @@ def run_subagent(
     scheduler = None
     plan_item = None
     plan_stage = ""
-    # plan 阶段权限封顶值（None = 沿用父档位），见 _plan_stage_permission_mode
-    subagent_permission_mode = None
     if plan_item_id:
         from core.task_scheduler import get_default_scheduler
 
@@ -5486,7 +5547,6 @@ def run_subagent(
             subagent_type = resolve_plan_subagent_type(
                 subagent_type, plan_stage, force_general=bool(force_general)
             )
-            subagent_permission_mode = _plan_stage_permission_mode(plan_stage)
         if plan_item is not None and bool(plan_item.get("takeover_required", False)):
             # 首次超时后主 Agent 已接管（或排队等待接管）：同一计划项禁止再次
             # 派发子代理（timed_out → takeover ≠ retry → 新子代理）。
@@ -5664,7 +5724,6 @@ def run_subagent(
             event_callback=event_callback,
             task_id=delegated_task_id if scheduler is not None else None,
             tool_call_id=_current_tool_call_id(),
-            permission_mode=subagent_permission_mode,
         )
     except Exception as error:
         if scheduler is not None and plan_item_id:
@@ -5735,6 +5794,38 @@ def recall_history(before_msg_id, limit=16, cancel_event=None):
     )
     return header + "\n\n" + "\n\n".join(lines)
 
+_SESSION_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _looks_like_session_uuid(text) -> bool:
+    """判断文本是否是完整会话 UUID（36 位标准格式，忽略首尾空白）。"""
+    return bool(_SESSION_UUID_RE.match(str(text or "").strip()))
+
+
+def _resolve_uuid_to_session_name(manager, raw_text):
+    """把会话 UUID 反查成真实会话名。
+
+    返回 (session_name, error)。反查成功时 error 为 None；manager 不支持该方法时
+    原样返回输入（交给后续原有匹配链兜底）；反查不到时 session_name 为 None。
+    """
+    text = str(raw_text or "").strip()
+    if not _looks_like_session_uuid(text):
+        return text, None
+    resolver = getattr(manager, "resolve_session_name_by_uuid", None)
+    if not callable(resolver):
+        return text, None
+    try:
+        resolved = resolver(text)
+    except Exception as exc:
+        return None, f"按 UUID 查找会话出错（{exc}）"
+    resolved_name = str(resolved or "").strip()
+    if not resolved_name:
+        return None, None
+    return resolved_name, None
+
+
 def search_sessions(query, limit=10, session=None, cancel_event=None):
     keyword = str(query or "").strip()
     if not keyword:
@@ -5754,6 +5845,17 @@ def search_sessions(query, limit=10, session=None, cancel_event=None):
         limit_n = 10
     limit_n = max(1, min(50, limit_n))
     session_name = str(session or "").strip() or None
+    if session_name:
+        resolved_name, resolve_error = _resolve_uuid_to_session_name(manager, session_name)
+        if resolve_error:
+            return f"🚨 全文检索失败：{resolve_error}。"
+        if resolved_name is None:
+            return (
+                f"🚨 没有找到 UUID 为「{session_name}」的会话，"
+                "该 UUID 在数据库中无对应会话，请确认 ID 是否正确"
+                "（可先用 list_sessions 查看会话及其 session_uuid）。"
+            )
+        session_name = resolved_name
     try:
         rows = manager.search_messages(
             keyword, limit=limit_n, session_name=session_name
@@ -6763,6 +6865,7 @@ def list_sessions(
         results.append({
             "session_name": name,
             "display_name": display_name,
+            "session_uuid": str(item.get("uid") or ""),
             "source": source,
             "is_secretary": source == "SECRETARY",
             "workdir": item_wd,
@@ -6811,11 +6914,17 @@ def read_session(
     include_tool_calls=True,
     cancel_event=None,
 ):
-    """读取指定会话的压缩记忆摘要与时间线消息（秘书专用，只读分析）。"""
+    """读取指定会话的压缩记忆摘要与时间线消息（秘书专用，只读分析）。
+
+    target 可以是会话名（session_name）、显示名，或用户粘贴来的完整会话 UUID
+    （36 位，形如 ff49ffff-0efe-4b3b-8ce5-cd7f1c064306）。传 UUID 时先反查成
+    真实会话名，再走「会话名精确 → 显示名精确 → 显示名忽略大小写 → 子串」匹配链。
+    纯只读，不产生任何写操作。
+    """
     _raise_if_cancelled(cancel_event)
     target_text = str(target or "").strip()
     if not target_text:
-        return "🚨 读取会话失败：target（会话名或显示名）不能为空。"
+        return "🚨 读取会话失败：target（会话名、显示名或会话 UUID）不能为空。"
 
     try:
         from core import app_context
@@ -6825,6 +6934,19 @@ def read_session(
         return f"🚨 读取会话失败：{exc}"
     if manager is None:
         return "🚨 读取会话失败：会话存储尚未初始化。"
+
+    # 用户可能把另一个会话的 UUID 直接粘贴过来，这里先把 UUID 反查成真实会话名，
+    # 再继续走下面的「会话名/显示名」匹配链；反查不到直接给友好提示。
+    if _looks_like_session_uuid(target_text):
+        resolved_uuid_name, resolve_error = _resolve_uuid_to_session_name(manager, target_text)
+        if resolve_error:
+            return f"🚨 读取会话失败：{resolve_error}。"
+        if resolved_uuid_name is None:
+            return (
+                f"没有找到 UUID 为「{target_text}」的会话，请确认 ID 是否正确。"
+                "可先用 list_sessions 查看各会话的 session_uuid。"
+            )
+        target_text = resolved_uuid_name
 
     try:
         all_sessions = list(
@@ -7015,6 +7137,65 @@ def read_session(
         "has_more_after": end < total,
         "messages": trimmed,
     })
+
+
+def read_session_by_id(
+    session_uuid="",
+    limit=30,
+    offset=0,
+    from_end=True,
+    include_summary=True,
+    include_tool_calls=True,
+    cancel_event=None,
+):
+    """按会话 UUID 读取另一个会话的摘要与对话内容（只读，普通会话也可用）。
+
+    与 read_session 的区别：本工具只接受完整 36 位会话 UUID 精确匹配，
+    不接受会话名/显示名/模糊子串，因此「必须拿到 ID 才能读」，适合用户
+    把某个会话的 ID 复制到别的对话里、让当前 Agent 去查看那个会话的场景。
+    会话列表右键「复制会话 ID」得到的就是这个值。
+    """
+    _raise_if_cancelled(cancel_event)
+    raw = str(session_uuid or "").strip()
+    if not raw:
+        return "🚨 读取会话失败：session_uuid（完整会话 UUID）不能为空。"
+    if not _looks_like_session_uuid(raw):
+        return (
+            f"🚨 读取会话失败：「{raw}」不是合法的会话 UUID。"
+            "本工具只接受完整 36 位 UUID（形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx）；"
+            "若要按会话名或显示名读取，请改用 read_session（仅秘书会话可用）。"
+        )
+
+    try:
+        from core import app_context
+
+        manager = app_context.get_manager()
+    except Exception as exc:
+        return f"🚨 读取会话失败：{exc}"
+    if manager is None:
+        return "🚨 读取会话失败：会话存储尚未初始化。"
+
+    resolver = getattr(manager, "resolve_session_name_by_uuid", None)
+    if not callable(resolver):
+        return "🚨 读取会话失败：当前版本不支持按会话 UUID 定位。"
+    try:
+        resolved_name = resolver(raw)
+    except Exception as exc:
+        return f"🚨 读取会话失败：{exc}"
+    if not resolved_name:
+        return f"没有找到 UUID 为「{raw}」的会话，请确认 ID 是否正确。"
+
+    # 复用 read_session 的完整读取与脱敏逻辑：解析出的会话名一定精确命中，
+    # 不会落入它的模糊匹配分支。
+    return read_session(
+        target=resolved_name,
+        limit=limit,
+        offset=offset,
+        from_end=from_end,
+        include_summary=include_summary,
+        include_tool_calls=include_tool_calls,
+        cancel_event=cancel_event,
+    )
 
 
 def manage_memory(

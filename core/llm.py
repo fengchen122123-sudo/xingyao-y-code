@@ -326,9 +326,12 @@ from core.llm_diagnostics import (
     _strip_cache_control_markers,
     _usage_field,
     clear_cache_usage_session,
+    clear_session_window_usage,
+    get_session_window_usage,
     get_token_usage_snapshot,
     rename_cache_usage_session,
     session_token_usage,
+    set_session_window_usage,
     set_token_usage_listener,
     token_usage_lock,
 )
@@ -440,7 +443,7 @@ def _debug_dump_request_tools(model_name, api_base, request_tools):
         logger.debug("工具列表落盘失败（旁路，已忽略）", exc_info=True)
 
 
-def _snapshot_tool_breakdown(request_tools):
+def _snapshot_tool_breakdown(request_tools, *, session_id: str | None = None):
     """【纯旁路】按 MCP 工具名集合拆分统计工具定义字符量（设计规格 §3.3；
     2026-09-23 拆分系统/MCP）。失败仅记 debug，绝不改变 request_tools 与发送字节。"""
     try:
@@ -460,10 +463,12 @@ def _snapshot_tool_breakdown(request_tools):
         _update_ctx_source(
             "system_tools",
             len(json.dumps(system_tools, ensure_ascii=False)) if system_tools else 0,
+            session_id=session_id,
         )
         _update_ctx_source(
             "mcp_tools",
             len(json.dumps(mcp_tools, ensure_ascii=False)) if mcp_tools else 0,
+            session_id=session_id,
         )
     except Exception:
         logger.debug("工具定义字符量统计失败（旁路，已忽略）", exc_info=True)
@@ -644,18 +649,37 @@ def _fold_old_media_for_estimate(messages, *, active_computer_run_id=None):
     last_media_idx = find_retained_media_index(
         messages, active_computer_run_id=active_computer_run_id
     )
+    last_computer_idx = -1
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if isinstance(m, dict) and isinstance(m.get("_computer_v1"), dict):
+            last_computer_idx = i
+            break
     folded = []
     for idx, msg in enumerate(messages):
         content = msg.get("content")
+        is_stale_computer = (
+            isinstance(msg.get("_computer_v1"), dict)
+            and last_computer_idx >= 0
+            and idx < last_computer_idx
+        )
         if (
             idx != last_media_idx
             and isinstance(content, list)
-            and any(
-                isinstance(item, dict) and item.get("type") in ("image", "image_url")
-                for item in content
+            and (
+                is_stale_computer
+                or any(
+                    isinstance(item, dict) and item.get("type") in ("image", "image_url")
+                    for item in content
+                )
             )
         ):
-            folded.append({"role": msg.get("role"), "content": _flatten_media_content(content)})
+            folded.append({
+                "role": msg.get("role"),
+                "content": _flatten_media_content(
+                    content, fold_computer_details=is_stale_computer
+                ),
+            })
         else:
             folded.append(msg)
     return folded
@@ -905,6 +929,10 @@ def chat_with_model_events(
     budget_notice_provider=None,
     request_reason: str = "",
     resume_turn: bool = False,
+    # 只读目标预算：None 走 TurnProgressGuard 默认（交互回合 48）。
+    # 一次性子代理（尤其只读审查）由调用方显式放宽，避免大批量逐章读取
+    # 在收敛出结论前被误判为“无进展”而熔断。
+    progress_read_budget: int | None = None,
 ):
     if computer_turn_source not in COMPUTER_TURN_SOURCES:
         raise ValueError(
@@ -924,7 +952,7 @@ def chat_with_model_events(
             computer_capability = resolve_turn_computer_capability(
                 model_name, api_base, model_id, computer_turn_source
             )
-    else:
+    elif computer_capability is None:
         computer_capability = None
     computer_turn_capability = computer_capability
     # Turn 起点快照：编排三件套（run_subagent / plan_write / plan_update）是否可用。
@@ -1045,6 +1073,7 @@ def chat_with_model_events(
             computer_capability=computer_turn_capability,
             budget_notice_provider=budget_notice_provider,
             request_reason=request_reason,
+            progress_read_budget=progress_read_budget,
         )
         for chunk in generator:
             yield from drain_public_events()
@@ -1411,6 +1440,7 @@ def _chat_with_model_generator(
     computer_capability=None,
     budget_notice_provider=None,
     request_reason: str = "",
+    progress_read_budget: int | None = None,
 ):
     from core.model_manager import get_model_protocol
 
@@ -1520,7 +1550,7 @@ def _chat_with_model_generator(
     repeat_call_guard = RepeatCallGuard()
     from core.harness.progress_guard import TurnProgressGuard
 
-    progress_guard = TurnProgressGuard()
+    progress_guard = TurnProgressGuard(max_unique_reads=progress_read_budget)
     consecutive_error_steps = 0
     last_loop_guard_turn = -10
     loop_guard_count = 0
@@ -1868,7 +1898,7 @@ def _chat_with_model_generator(
     # 回合时参与请求（Task 10 Step 5，设计 19.1）：复制列表追加，
     # 绝不缓存进全局 get_tools_schema()；capability 关闭时 tools 字节与
     # pre-feature 基线完全一致（deepcopy 副本，不污染模块级 schema 常量）。
-    if computer_capability is not None and allow_subagents:
+    if computer_capability is not None:
         computer_tool = build_generic_computer_tool(computer_capability)
         if computer_tool is not None:
             request_tools = [*request_tools, computer_tool]
@@ -1876,15 +1906,16 @@ def _chat_with_model_generator(
     request_tools = _select_request_tools_for_route(
         model_name, api_base, request_tools
     )
+    telemetry_session_id = _resolve_cache_session_identity(cache_session_id)
     # 【纯旁路】工具定义字符量快照（设计规格 §3.3；2026-09-23 拆分系统/MCP）：
-    # 每步请求都会走到，重复更新无害；失败仅记 debug，绝不改变发送字节。
-    _snapshot_tool_breakdown(request_tools)
+    # 仅主对话作用域按当前会话写入，避免子代理/压缩/保活请求覆盖主会话面板占比。
+    if str(cache_scope or "main") == "main":
+        _snapshot_tool_breakdown(request_tools, session_id=telemetry_session_id)
     _debug_dump_request_tools(model_name, api_base, request_tools)
     native_computer_capability = (
         computer_capability
         if (
             computer_capability is not None
-            and allow_subagents
             and computer_capability.enabled
             and computer_capability.protocol == ComputerProtocol.NATIVE_OPENAI.value
         )
@@ -1897,9 +1928,9 @@ def _chat_with_model_generator(
         native_selection = NativeTargetSelection(
             native_computer_capability,
             ComputerOwner(
-                session_id=str(parent_session or ""),
+                session_id=str(parent_session or cache_session_id or ""),
                 turn_id=str(parent_turn_id or ""),
-                session_label=str(parent_session or parent_turn_id or ""),
+                session_label=str(parent_session or cache_session_id or parent_turn_id or ""),
                 cancel_event=(
                     cancel_event
                     if cancel_event is not None
@@ -1915,7 +1946,6 @@ def _chat_with_model_generator(
     native_continuation_state = None
     native_continuation_output = None
     request_tool_contract = _tool_contract_fingerprint(request_tools)
-    telemetry_session_id = _resolve_cache_session_identity(cache_session_id)
     deepseek_ledger_enabled = _uses_deepseek_prompt_ledger(
         model_name, api_base, cache_scope, stream, parent_session
     )
@@ -2698,9 +2728,9 @@ def _chat_with_model_generator(
                     if not computer_run_id:
                         computer_controller = get_computer_control_service()
                         computer_owner = ComputerOwner(
-                            session_id=str(parent_session or ""),
+                            session_id=str(parent_session or cache_session_id or ""),
                             turn_id=str(parent_turn_id or ""),
-                            session_label=str(parent_session or parent_turn_id or ""),
+                            session_label=str(parent_session or cache_session_id or parent_turn_id or ""),
                             cancel_event=(
                                 cancel_event
                                 if cancel_event is not None
@@ -3233,7 +3263,6 @@ def _chat_with_model_generator(
                 }
             if (
                 computer_lease is None
-                and allow_subagents
                 and computer_capability is not None
                 and computer_capability.enabled
                 and computer_capability.protocol == ComputerProtocol.GENERIC.value
@@ -3245,10 +3274,11 @@ def _chat_with_model_generator(
                 )
             ):
                 computer_controller = get_computer_control_service()
+                effective_session = str(parent_session or cache_session_id or "")
                 computer_owner = ComputerOwner(
-                    session_id=str(parent_session or ""),
+                    session_id=effective_session,
                     turn_id=str(parent_turn_id or ""),
-                    session_label=str(parent_session or parent_turn_id or ""),
+                    session_label=str(effective_session or parent_turn_id or ""),
                     cancel_event=(
                         cancel_event
                         if cancel_event is not None

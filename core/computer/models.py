@@ -68,6 +68,14 @@ class ComputerActionKind(str, Enum):
     CLICK_ELEMENT = "click_element"
     SET_VALUE_ELEMENT = "set_value_element"
     WAIT_FOR = "wait_for"
+    READ_PAGE = "read_page"
+    DOM_CLICK = "dom_click"
+    DOM_FILL = "dom_fill"
+    SELECT_OPTION = "select_option"
+    LIST_TABS = "list_tabs"
+    SWITCH_TAB = "switch_tab"
+    CLOSE_TAB = "close_tab"
+    EVAL_JS = "eval_js"
 
 
 class ComputerControlError(Exception):
@@ -121,6 +129,19 @@ class ComputerAction:
     window_name: str | None = None
     timeout_ms: int | None = None
     interval_ms: int | None = None
+    include_screenshot: bool | None = None
+    selector: str | None = None
+    role: str | None = None
+    name: str | None = None
+    value: str | None = field(default=None, repr=False)
+    label: str | None = None
+    index: int | None = None
+    exact: bool | None = None
+    max_chars: int | None = None
+    fields: tuple[dict[str, str], ...] = field(default=(), repr=False)
+    submit: bool | None = None
+    tab_index: int | None = None
+    script: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -175,6 +196,8 @@ class ComputerObservation:
     # 自愈判定使用；绝不加入 observation_provider_projection 投影（投影字节不变）。
     input_activated: bool = False
     screen_unchanged: bool = False
+    # 桌面观察给模型的补充说明（自绘窗口等）。不进入 9 键投影。
+    ui_note: str = ""
 
 
 @dataclass(frozen=True)

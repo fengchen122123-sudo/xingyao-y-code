@@ -107,6 +107,12 @@ const BASE_SIZE = 128;
 const BUBBLE_BAND = 56;
 const STATE_FILE = "pet-state.json";
 const GATE_LOG = ".gate.log";
+// 启动健康标记：父进程（core/pet_manager.py）靠它确认「窗口真的画出来了」。
+// 只看进程存活会被骗——Electron 沙箱/ACL 被拦时会在建窗口之前 FATAL 退出。
+const HEALTH_FILE = "pet-health.json";
+// .gate.log 曾因逐帧 MOVE-BY 涨到 50MB：这里加两道闸，同类行 800ms 去重 + 超 8MB 轮转。
+const GATE_LOG_MAX_BYTES = 8 * 1024 * 1024;
+const GATE_LOG_DEDUP_MS = 800;
 
 let win = null;
 let tray = null;
@@ -146,11 +152,53 @@ function saveState(patch) {
   }, 500);
 }
 
+// 关键行（启动 / 自检 / 健康 / 错误）不参与去重，诊断信息绝不能被压掉。
+const GATE_LOG_KEEP = ["[gate] app starting", "[gate] SKIN", "[gate] CONFIG", "[gate] G1", "[gate] G3", "[gate] HEALTH", "[gate] ERROR"];
+let gateLogBytes = -1;
+const gateLogSeen = new Map();
+
+// 去重用的指纹：把数字统一抹成 #，让逐帧变化的 MOVE-BY 落到同一个 key 上。
+function gateLogKey(line) {
+  return String(line).replace(/[-+]?\d+(?:\.\d+)?/g, "#").slice(0, 80);
+}
+
 function gateLog(line) {
+  const text = String(line);
+  const keep = GATE_LOG_KEEP.some((p) => text.startsWith(p));
+  if (!keep) {
+    const key = gateLogKey(text);
+    const now = Date.now();
+    const last = gateLogSeen.get(key) || 0;
+    if (now - last < GATE_LOG_DEDUP_MS) return;
+    gateLogSeen.set(key, now);
+    // 气泡文本会不断变化，指纹表给它一个上限，防止长期运行无界增长
+    if (gateLogSeen.size > 400) gateLogSeen.clear();
+  }
+  const file = path.join(app.getPath("userData"), GATE_LOG);
   try {
-    fs.appendFileSync(path.join(app.getPath("userData"), GATE_LOG), line + "\n", "utf8");
+    if (gateLogBytes < 0) {
+      try { gateLogBytes = fs.statSync(file).size; } catch { gateLogBytes = 0; }
+    }
+    if (gateLogBytes > GATE_LOG_MAX_BYTES) {
+      try { fs.renameSync(file, `${file}.1`); } catch { /* 轮转失败就继续追加 */ }
+      gateLogBytes = 0;
+    }
+    fs.appendFileSync(file, text + "\n", "utf8");
+    gateLogBytes += Buffer.byteLength(text) + 1;
   } catch { /* 日志不可写也不影响运行 */ }
-  console.log(line);
+  console.log(text);
+}
+
+// 把「我到底起没起来」落成一个原子小文件，父进程只认 state=ready。
+// 写失败不影响桌宠本身，父进程会走超时兜底。
+function writeHealth(state, extra) {
+  try {
+    const payload = { state, pid: process.pid, ts: Date.now(), ...(extra || {}) };
+    const file = path.join(app.getPath("userData"), HEALTH_FILE);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(payload), "utf8");
+    gateLog(`[gate] HEALTH ${state}${extra && extra.g3 ? ` g3=${extra.g3}` : ""}`);
+  } catch { /* 健康标记写不了时父进程走超时兜底 */ }
 }
 
 function resizePet(pt) {
@@ -185,6 +233,8 @@ function runG3Check() {
   };
   const pass = Object.values(checks).every(Boolean);
   gateLog(`[gate] G3 ${pass ? "PASS" : "FAIL"} ${JSON.stringify(checks)}`);
+  // G3 是「窗口真的在人眼前」的最终判据：只补上报，不阻塞启动（G1 已足够放行父进程）
+  writeHealth(gateReady ? "ready" : "starting", { checks, g3: pass ? "pass" : "fail" });
 }
 
 function runMoveSelfTest() {
@@ -484,6 +534,8 @@ function registerIpc() {
   ipcMain.on("renderer-ready", (_e, payload) => {
     gateReady = true;
     gateLog(`[gate] G1 PASS frames=${JSON.stringify(payload && payload.frames)}`);
+    // 渲染层 ready = 窗口真的画出来了，父进程据此判定启动成功
+    writeHealth("ready", { frames: (payload && payload.frames) || null });
   });
   ipcMain.on("renderer-error", (_e, payload) => {
     gateLog(`[gate] G1 FAIL ${JSON.stringify(payload)}`);
@@ -617,6 +669,7 @@ if (!gotLock) {
     if (savedSettings && typeof savedSettings === "object") {
       settings = { ...settings, ...savedSettings };
     }
+    writeHealth("starting");
     gateLog(`[gate] app starting ${app.getVersion()}`);
     gateLog(`[gate] SKIN id=${SKIN_ID} name=${SKIN_NAME} assets=${SKIN_ASSETS} config=${SKIN_CONFIG}`);
     registerPetAssetProtocol(); // 必须早于 createWindow（loadFile 之后渲染端就会请求素材）

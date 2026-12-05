@@ -101,5 +101,8 @@ def test_compress_notice_callbacks_keep_session_ownership():
 
     module_src = Path(gui_bridge.__file__).read_text(encoding="utf-8")
 
-    assert module_src.count("notify=self._notice_emitter(session_name)") >= 3
+    # 回合内压缩通知经 _turn_prepare_notify 包装（用于记录 did_compress），
+    # 但发射器仍由 self._notice_emitter(session_name) 创建；按发射器构造点
+    # 计数，避免把「包装后不再直接写 notify=」误判成丢失会话归属。
+    assert module_src.count("self._notice_emitter(session_name)") >= 3
     assert 'emit_event("notice", {"message": _strip_ansi_markup(message)})' not in module_src

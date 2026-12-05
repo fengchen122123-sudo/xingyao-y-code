@@ -400,7 +400,11 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
                 },
                 "session": {
                     "type": "string",
-                    "description": "可选：限定只在某个会话（按会话名）内检索，不传则跨全部会话",
+                    "description": (
+                        "可选：限定只在某个会话内检索，可传会话名或完整会话 UUID"
+                        "（36 位，形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx），"
+                        "不传则跨全部会话"
+                    ),
                 },
             }, ["query"]),
             execute=tools.search_sessions,
@@ -659,8 +663,10 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
             description=(
                 "按项目目录或可选关键词浏览历史会话（秘书专用，只读）：不需要必填关键词，"
                 "适合复盘某个项目近期做了什么、总结今天/本周进度或定位具体会话。"
-                "返回按更新时间倒序的 session_name、display_name、workdir、消息数、"
-                "最近更新时间与记忆摘要预览（JSON 字符串）。"
+                "返回按更新时间倒序的 session_name、display_name、session_uuid、workdir、"
+                "消息数、最近更新时间与记忆摘要预览（JSON 字符串）。"
+                "session_uuid 是完整会话 UUID（36 位），可直接回传给用户，也可作为 "
+                "read_session 的 target 或 search_sessions 的 session 入参。"
             ),
             input_schema=_schema({
                 "workdir": {"type": "string", "default": "", "description": "按项目目录过滤，或填 GLOBAL 查通用会话；留空查全部项目"},
@@ -680,12 +686,20 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
             name="read_session",
             description=(
                 "读取某个历史会话的完整背景摘要与对话消息（秘书专用，只读分析）："
-                "target 传 session_name 或显示名，自动剔除系统运行后缀并对敏感信息脱敏。"
+                "target 传 session_name、显示名，或完整会话 UUID"
+                "（36 位，形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx），"
+                "自动剔除系统运行后缀并对敏感信息脱敏。"
                 "默认从会话末尾倒推读取最新 limit 条消息，支持 offset 分页回看更早对话。"
                 "先 list_sessions/search_conversations 定位会话名，再用本工具深度分析。"
             ),
             input_schema=_schema({
-                "target": {"type": "string", "description": "目标会话的 session_name 或显示名（必填）"},
+                "target": {
+                    "type": "string",
+                    "description": (
+                        "目标会话的 session_name、显示名，或完整会话 UUID"
+                        "（36 位，形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx）（必填）"
+                    ),
+                },
                 "limit": {"type": "integer", "default": 30, "minimum": 1, "maximum": 80, "description": "最多读取的消息条数（1..80，默认 30）"},
                 "offset": {"type": "integer", "default": 0, "minimum": 0, "description": "分页偏移量（from_end=true 时表示跳过末尾多少条）"},
                 "from_end": {"type": "boolean", "default": True, "description": "true=从末尾最新消息倒数读取（默认），false=从头顺读"},
@@ -698,6 +712,120 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
             parallel_safe=True,
             activity_description="读取历史会话详情",
             side_effect_scope="none",
+        ),
+        ToolSpec(
+            name="read_session_by_id",
+            description=(
+                "按会话 UUID 读取另一个会话的背景摘要与对话消息（只读）。"
+                "session_uuid 必须是完整 36 位会话 UUID"
+                "（形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx），不接受会话名或模糊匹配。"
+                "用户在会话列表右键「复制会话 ID」得到该值，把它贴到当前对话即可让本工具读取那个会话。"
+                "默认从会话末尾倒推读取最新 limit 条消息，支持 offset 分页回看更早对话。"
+                "读取结果已剔除系统运行后缀并对敏感信息脱敏。"
+            ),
+            input_schema=_schema({
+                "session_uuid": {
+                    "type": "string",
+                    "description": "目标会话的完整 UUID（36 位，形如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx）（必填）",
+                },
+                "limit": {"type": "integer", "default": 30, "minimum": 1, "maximum": 80, "description": "最多读取的消息条数（1..80，默认 30）"},
+                "offset": {"type": "integer", "default": 0, "minimum": 0, "description": "分页偏移量（from_end=true 时表示跳过末尾多少条）"},
+                "from_end": {"type": "boolean", "default": True, "description": "true=从末尾最新消息倒数读取（默认），false=从头顺读"},
+                "include_summary": {"type": "boolean", "default": True, "description": "是否返回该会话的压缩记忆摘要与代次索引"},
+                "include_tool_calls": {"type": "boolean", "default": True, "description": "是否保留工具调用名与精简工具输出"},
+            }, ["session_uuid"]),
+            execute=tools.read_session_by_id,
+            read_only=True,
+            requires_permission=False,
+            parallel_safe=True,
+            activity_description="按会话 ID 读取会话",
+            side_effect_scope="none",
+        ),
+        ToolSpec(
+            name="lan_peer_list",
+            description=(
+                "列出已配置的局域网 / 跨机协作节点（其他电脑上的星瑶或兼容 A2A 的 Agent），"
+                "支持可选 probe=true 实时探测各节点在线状态与 Agent 能力信息。"
+            ),
+            input_schema=_schema({
+                "probe": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "是否实时发请求探测每个启用节点的连通性与在线状态",
+                },
+            }),
+            execute=_lan_peer_list_wrapper,
+            read_only=True,
+            requires_permission=False,
+            parallel_safe=True,
+            activity_description="查看局域网协作节点",
+            side_effect_scope="network",
+        ),
+        ToolSpec(
+            name="lan_peer_poll",
+            description=(
+                "查询或长轮询等待远程节点任务（由 lan_peer_send 发起）的最新进度与结果。"
+                "当之前派发给另一台电脑的任务仍在执行中时，可调用本工具查看结果。"
+            ),
+            input_schema=_schema({
+                "task_id": {
+                    "type": "string",
+                    "description": "lan_peer_send 返回的 task_id（本地或远端任务编号）",
+                },
+                "wait_seconds": {
+                    "type": "integer",
+                    "default": 25,
+                    "minimum": 0,
+                    "maximum": 60,
+                    "description": "最多等待结果的秒数（0~60，默认 25）",
+                },
+            }, ["task_id"]),
+            execute=_lan_peer_poll_wrapper,
+            read_only=True,
+            requires_permission=False,
+            parallel_safe=True,
+            activity_description="查询远程节点任务进度",
+            side_effect_scope="network",
+        ),
+        ToolSpec(
+            name="lan_peer_inspect",
+            description=(
+                "通过 HTTP 直接查询远程星瑶节点的工作目录（workspaces）、历史对话（sessions）、"
+                "模型厂商（providers）、可用模型（models）或运行状态（status），无需对端运行 LLM 回合。"
+            ),
+            input_schema=_schema({
+                "peer": {
+                    "type": "string",
+                    "description": "目标节点 ID 或名称（如 笔记本）",
+                },
+                "target": {
+                    "type": "string",
+                    "enum": ["status", "workspaces", "sessions", "providers", "models"],
+                    "default": "status",
+                    "description": "查询对象：status / workspaces / sessions / providers / models",
+                },
+                "workdir": {
+                    "type": "string",
+                    "default": "",
+                    "description": "当 target=sessions 时可选按工作目录过滤",
+                },
+                "provider": {
+                    "type": "string",
+                    "default": "",
+                    "description": "当 target=models 时可选按厂商 ID 或名称过滤",
+                },
+                "session_name": {
+                    "type": "string",
+                    "default": "",
+                    "description": "当 target=models 时可选指定查看哪个对话当前激活的模型",
+                },
+            }, ["peer"]),
+            execute=_lan_peer_inspect_wrapper,
+            read_only=True,
+            requires_permission=False,
+            parallel_safe=True,
+            activity_description="查询远程节点目录/对话/模型",
+            side_effect_scope="network",
         ),
     ]
 
@@ -1048,6 +1176,7 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
                     "description": (
                         "子 Agent 类型。内置：explore（只读探索代码，无命令）/ "
                         "operate（本机命令、技能脚本、内网取证，不改代码）/ "
+                        "browser（独立浏览器操控与网页交互/信息提取，复用当前会话模型）/ "
                         "implement（修改代码）/ test（运行测试）/ review（只读审查）/ "
                         "general（综合，工具面最全，含 MCP）。"
                         "需要本机命令、技能脚本或内网数据时用 operate，不要用 explore。"
@@ -1590,6 +1719,139 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
             activity_description="管理长期个人记忆",
             side_effect_scope="system",
         ),
+        ToolSpec(
+            name="lan_peer_send",
+            description=(
+                "向另一台电脑上的星瑶（或兼容 A2A 协议的 Agent）下发自然语言任务并获取执行结果。"
+                "默认会持续复用该节点当前绑定的对端对话（或主机名隔离会话），不会每次新建随机对话；"
+                "若需要在指定工作目录新建对话、切换到已有对话或切换对端模型，请先调用 lan_peer_manage。"
+                "先短等待最多 wait_seconds 秒：若对端在窗口内完成则直接返回内容；若需要权限审批会返回"
+                "request_id 供用户确认；若超时仍在运行会自动转入后台监听，完成后自动把结果推回本会话。"
+            ),
+            input_schema=_schema({
+                "peer": {
+                    "type": "string",
+                    "description": "目标节点 ID 或名称（先通过 lan_peer_list 查看）",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "要交给对端 Agent 执行的自然语言任务或指令",
+                },
+                "session_name": {
+                    "type": "string",
+                    "default": "",
+                    "description": "可选，指定对端隔离会话名（留空默认按本机主机名隔离，不打扰对端前台）",
+                },
+                "workdir": {
+                    "type": "string",
+                    "default": "",
+                    "description": "可选，指定对端电脑上的工作目录路径",
+                },
+                "wait_seconds": {
+                    "type": "integer",
+                    "default": 30,
+                    "minimum": 0,
+                    "maximum": 60,
+                    "description": "初始同步等待秒数（0~60，默认 30；超时将转后台自动回传）",
+                },
+            }, ["peer", "text"]),
+            execute=_lan_peer_send_wrapper,
+            requires_permission=True,
+            parallel_safe=False,
+            activity_description="向远程节点派发任务",
+            side_effect_scope="network",
+        ),
+        ToolSpec(
+            name="lan_peer_approve",
+            description=(
+                "向远程节点提交权限确认决定（当 lan_peer_send / lan_peer_poll 或后台回调提示对端"
+                "等待权限确认时调用）。必须先取得用户明确同意，严禁擅自放行高危操作。"
+            ),
+            input_schema=_schema({
+                "peer": {
+                    "type": "string",
+                    "description": "目标节点 ID 或名称",
+                },
+                "request_id": {
+                    "type": "string",
+                    "description": "待确认的权限请求 request_id",
+                },
+                "allow": {
+                    "type": "boolean",
+                    "description": "是否允许执行（true=允许，false=拒绝）",
+                },
+                "always": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "是否记住本次放行选择（默认 false）",
+                },
+                "task_id": {
+                    "type": "string",
+                    "default": "",
+                    "description": "可选，关联的本地或远端 task_id，提交后继续等待任务完成",
+                },
+                "wait_seconds": {
+                    "type": "integer",
+                    "default": 25,
+                    "minimum": 0,
+                    "maximum": 60,
+                    "description": "提交后继续等待结果秒数（0~60，默认 25）",
+                },
+            }, ["peer", "request_id", "allow"]),
+            execute=_lan_peer_approve_wrapper,
+            requires_permission=False,
+            parallel_safe=False,
+            activity_description="响应远程节点权限请求",
+            side_effect_scope="network",
+        ),
+        ToolSpec(
+            name="lan_peer_manage",
+            description=(
+                "在远程星瑶节点上指定目录新建对话、选择已有对话（绑定为后续 lan_peer_send 默认对话），"
+                "或切换远程对话的模型。新建或选择对话时默认开启完全访问权限并解除沙盒限制。"
+            ),
+            input_schema=_schema({
+                "peer": {
+                    "type": "string",
+                    "description": "目标节点 ID 或名称（如 笔记本）",
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["create_session", "select_session", "select_model"],
+                    "description": "操作类型：create_session / select_session / select_model",
+                },
+                "session_name": {
+                    "type": "string",
+                    "default": "",
+                    "description": "会话名（select_session 必填；create_session 留空自动命名；select_model 留空则作用于节点当前绑定对话）",
+                },
+                "workdir": {
+                    "type": "string",
+                    "default": "",
+                    "description": "create_session 时的目标工作目录（留空或 GLOBAL 表示自由对话）",
+                },
+                "model": {
+                    "type": "string",
+                    "default": "",
+                    "description": "模型 ID 或名称（select_model 必填；create_session 可选绑定初始模型）",
+                },
+                "permission_mode": {
+                    "type": "string",
+                    "default": "full",
+                    "description": "远端会话默认权限模式（默认 full 完全访问）",
+                },
+                "sandbox_bypass": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "是否默认解除该远端会话的沙盒限制（默认 true）",
+                },
+            }, ["peer", "action"]),
+            execute=_lan_peer_manage_wrapper,
+            requires_permission=False,
+            parallel_safe=False,
+            activity_description="配置远程节点对话与模型",
+            side_effect_scope="network",
+        ),
     ]
 
     admin_specs = [
@@ -1677,6 +1939,96 @@ def _mcp_set_enabled_wrapper(name, enabled):
 def _mcp_list_servers_wrapper():
     from core.mcp_client import mcp_manager
     return ToolResult(content=mcp_manager.list_servers(), is_error=False)
+
+
+def _lan_peer_list_wrapper(probe: bool = False):
+    from core.lan_peers import tool_lan_peer_list
+    text = tool_lan_peer_list(probe=bool(probe))
+    return ToolResult(content=text, is_error=text.startswith("🚨"))
+
+
+def _lan_peer_send_wrapper(
+    peer: str,
+    text: str,
+    session_name: str = "",
+    workdir: str = "",
+    wait_seconds: int = 30,
+):
+    from core.lan_peers import tool_lan_peer_send
+    out = tool_lan_peer_send(
+        peer=peer,
+        text=text,
+        session_name=session_name,
+        workdir=workdir,
+        wait_seconds=wait_seconds,
+    )
+    return ToolResult(content=out, is_error=out.startswith("🚨"))
+
+
+def _lan_peer_poll_wrapper(task_id: str, wait_seconds: int = 25):
+    from core.lan_peers import tool_lan_peer_poll
+    out = tool_lan_peer_poll(task_id=task_id, wait_seconds=wait_seconds)
+    return ToolResult(content=out, is_error=out.startswith("🚨"))
+
+
+def _lan_peer_approve_wrapper(
+    peer: str,
+    request_id: str,
+    allow: bool,
+    always: bool = False,
+    task_id: str = "",
+    wait_seconds: int = 25,
+):
+    from core.lan_peers import tool_lan_peer_approve
+    out = tool_lan_peer_approve(
+        peer=peer,
+        request_id=request_id,
+        allow=allow,
+        always=always,
+        task_id=task_id,
+        wait_seconds=wait_seconds,
+    )
+    return ToolResult(content=out, is_error=out.startswith("🚨"))
+
+
+def _lan_peer_inspect_wrapper(
+    peer: str,
+    target: str = "status",
+    workdir: str = "",
+    provider: str = "",
+    session_name: str = "",
+):
+    from core.lan_peers import tool_lan_peer_inspect
+    out = tool_lan_peer_inspect(
+        peer=peer,
+        target=target,
+        workdir=workdir,
+        provider=provider,
+        session_name=session_name,
+    )
+    return ToolResult(content=out, is_error=out.startswith("🚨"))
+
+
+def _lan_peer_manage_wrapper(
+    peer: str,
+    action: str,
+    session_name: str = "",
+    workdir: str = "",
+    model: str = "",
+    permission_mode: str = "full",
+    sandbox_bypass: bool = True,
+):
+    from core.lan_peers import tool_lan_peer_manage
+    out = tool_lan_peer_manage(
+        peer=peer,
+        action=action,
+        session_name=session_name,
+        workdir=workdir,
+        model=model,
+        permission_mode=permission_mode,
+        sandbox_bypass=sandbox_bypass,
+    )
+    return ToolResult(content=out, is_error=out.startswith("🚨"))
 
 
 def _browser_set_viewport_wrapper(width, height):

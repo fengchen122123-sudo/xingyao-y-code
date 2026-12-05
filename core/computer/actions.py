@@ -16,14 +16,14 @@ _ALLOWED = {
     "double_click": _COMMON | {"x", "y", "button", "keys"},
     "move": _COMMON | {"x", "y"},
     "drag": _COMMON | {"path", "x", "y", "end_x", "end_y", "button", "keys"},
-    "scroll": _COMMON | {"x", "y", "delta_x", "delta_y", "unit"},
+    "scroll": _COMMON | {"x", "y", "delta_x", "delta_y", "unit", "include_screenshot"},
     "type_text": _COMMON | {"text"},
     "keypress": _COMMON | {"keys"},
-    "wait": _COMMON | {"duration_ms"},
-    "navigate": _COMMON | {"url"},
-    "back": _COMMON,
-    "forward": _COMMON,
-    "reload": _COMMON,
+    "wait": _COMMON | {"duration_ms", "include_screenshot"},
+    "navigate": _COMMON | {"url", "include_screenshot"},
+    "back": _COMMON | {"include_screenshot"},
+    "forward": _COMMON | {"include_screenshot"},
+    "reload": _COMMON | {"include_screenshot"},
     "request_user_takeover": _COMMON | {"reason_code"},
     "list_surfaces": _COMMON,
     "activate_surface": _COMMON | {"surface_ref", "surface_generation"},
@@ -31,20 +31,40 @@ _ALLOWED = {
     "observe_region": _COMMON | {
         "surface_ref", "surface_generation", "x", "y", "width", "height",
     },
-    "sequence": _COMMON | {"steps"},
+    "sequence": _COMMON | {"steps", "include_screenshot"},
     "list_elements": _COMMON,
-    "click_element": _COMMON | {"element_ref"},
-    "set_value_element": _COMMON | {"element_ref", "text"},
+    "click_element": _COMMON | {"element_ref", "include_screenshot"},
+    "set_value_element": _COMMON | {"element_ref", "text", "include_screenshot"},
     # Windows-MCP 对齐（2026-11-09 协议扩展，desktop only）条件等待：
     # 按 condition 轮询界面直到命中或超时，元素引用必须来自最近一次
     # list_elements；不提供 duration_ms（那是 wait 的固定休眠语义）。
     "wait_for": _COMMON | {
         "condition", "text", "window_name", "element_ref", "timeout_ms", "interval_ms",
+        "include_screenshot",
     },
+    "read_page": _COMMON | {"selector", "max_chars", "include_screenshot"},
+    "dom_click": _COMMON | {
+        "selector", "text", "role", "name", "index", "exact", "include_screenshot",
+    },
+    "dom_fill": _COMMON | {
+        "selector", "text", "name", "label", "value", "fields", "submit",
+        "include_screenshot",
+    },
+    "select_option": _COMMON | {
+        "element_ref", "selector", "value", "label", "include_screenshot",
+    },
+    "list_tabs": _COMMON | {"include_screenshot"},
+    "switch_tab": _COMMON | {"tab_index", "text", "include_screenshot"},
+    "close_tab": _COMMON | {"tab_index", "include_screenshot"},
+    "eval_js": _COMMON | {"script", "include_screenshot"},
 }
 
 _TARGETS = ("browser", "desktop")
-_BROWSER_ONLY_KINDS = frozenset({"navigate", "back", "forward", "reload"})
+_BROWSER_ONLY_KINDS = frozenset({
+    "navigate", "back", "forward", "reload",
+    "read_page", "dom_click", "dom_fill", "select_option",
+    "list_tabs", "switch_tab", "close_tab", "eval_js",
+})
 _DESKTOP_ONLY_KINDS = frozenset(
     {"list_surfaces", "activate_surface", "invoke_surface", "list_elements"}
 )
@@ -62,6 +82,11 @@ _KEY_NAMES = frozenset(
 )
 
 MAX_TEXT_CODEPOINTS = 8000
+MAX_SELECTOR_CODEPOINTS = 500
+MAX_SCRIPT_CODEPOINTS = 4000
+MAX_FILL_FIELDS = 20
+MIN_READ_PAGE_CHARS = 200
+MAX_READ_PAGE_CHARS = 16000
 MIN_WAIT_MS = 100
 MAX_WAIT_MS = 10000
 MAX_KEYS = 8
@@ -90,6 +115,12 @@ _SEQUENCE_STEP_KINDS = frozenset(
         "wait",
         "click_element",
         "set_value_element",
+        "navigate",
+        "wait_for",
+        "dom_click",
+        "dom_fill",
+        "select_option",
+        "read_page",
     }
 )
 MAX_SEQUENCE_STEPS = 10
@@ -106,9 +137,11 @@ COMPUTER_ACTION_TOOL_SCHEMA = {
     "function": {
         "name": "computer_action",
         "description": (
-            "对已开启的浏览器或 Windows 桌面执行一个电脑动作并获取最新观察。"
-            "第一次必须先 observe；每次只调用一个动作；坐标以最新截图左上角为 (0,0)；"
-            "对每个动作后必须根据新截图判断结果，不得猜测成功；"
+            "对已开启的浏览器或 Windows 桌面执行一个动作并获取最新观察。"
+            "desktop 首次必须先 observe；browser 可直接 navigate / read_page / "
+            "dom_click / dom_fill / select_option / list_tabs / eval_js，或先 observe；"
+            "每次只调用一个动作；坐标以最新截图左上角为 (0,0)；"
+            "对每个动作后必须根据最新观察判断结果，不得猜测成功；"
             "遇到登录、验证码或需要凭据时改用 request_user_takeover 请求用户接管；"
             "完成任务后输出正常最终结论，不继续无意义观察。"
             "scroll 滚动使用 delta_x/delta_y，正方向向右/向下：browser 单位为"
@@ -123,13 +156,18 @@ COMPUTER_ACTION_TOOL_SCHEMA = {
             "请先用 observe_region 取得局部观察再按其坐标点击。"
             "browser 的 observe_region 用 x/y/width/height（CSS 视口坐标）"
             "裁剪放大该区域；之后再点击时坐标以这块区域左上角为 (0,0)。"
+            "browser 优先用 DOM 直驱原语（免逐屏截图、自动滚动到视口并触发真实事件）："
+            "read_page 读取精简页面正文/链接/表单；dom_click 按 selector/text/role+name 点击；"
+            "dom_fill 按 selector/label/name 或 fields 批量填表；select_option 选择下拉项；"
+            "list_tabs/switch_tab/close_tab 管理标签页；eval_js 执行受控只读/查询脚本。"
+            "browser DOM 动作默认返回轻量文本与控件摘要；需要看画面时传 include_screenshot=true 或显式 observe。"
             "等待界面变化优先用 wait_for（text_exists / element_exists /"
             " element_enabled 支持 browser 同文档和 desktop；window_active 只支持 desktop），"
             "不要用 wait 加反复 observe 轮询：wait_for 命中后直接返回新观察，超时返回"
             " computer_wait_timeout，此时改用 observe 检查画面再决定下一步。"
-            "sequence 可以打包 click_element / set_value_element 等元素动作，但"
-            "元素引用必须来自 sequence 之前最近一次 list_elements 返回的 ref，"
-            "否则会报 computer_element_stale。"
+            "sequence 可打包确定性连续动作（含 browser 的 navigate/wait_for/dom_click/"
+            "dom_fill/select_option/read_page 及点击/输入/按键/wait）；"
+            "打包 click_element / set_value_element 时，element_ref 必须来自最近一次观察。"
         ),
         "parameters": {
             "type": "object",
@@ -184,7 +222,7 @@ COMPUTER_ACTION_TOOL_SCHEMA = {
                 "element_ref": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "元素引用（来自最近一次 list_elements 返回的 ref）",
+                    "description": "元素引用（来自最近一次观察返回的 ref）",
                 },
                 "condition": {
                     "type": "string",
@@ -216,6 +254,71 @@ COMPUTER_ACTION_TOOL_SCHEMA = {
                     "maximum": MAX_WAIT_FOR_INTERVAL_MS,
                     "description": "wait_for：轮询间隔（毫秒，默认 300）",
                 },
+                "include_screenshot": {
+                    "type": "boolean",
+                    "description": "仅 browser：动作后是否附带最新截图；DOM 动作缺省 false，视觉动作缺省 true",
+                },
+                "selector": {
+                    "type": "string",
+                    "maxLength": MAX_SELECTOR_CODEPOINTS,
+                    "description": "browser DOM 动作：CSS 选择器",
+                },
+                "role": {
+                    "type": "string",
+                    "description": "browser dom_click：ARIA 角色（如 button/link/textbox/tab）",
+                },
+                "name": {
+                    "type": "string",
+                    "description": "browser dom_click/dom_fill：可访问名称、placeholder 或按钮文本",
+                },
+                "value": {
+                    "type": "string",
+                    "maxLength": MAX_TEXT_CODEPOINTS,
+                    "description": "browser dom_fill/select_option：填写或选中的值",
+                },
+                "label": {
+                    "type": "string",
+                    "description": "browser dom_fill/select_option：表单字段 label 或下拉选项显示文本",
+                },
+                "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "browser dom_click：多匹配时的第几个（0 起）",
+                },
+                "exact": {
+                    "type": "boolean",
+                    "description": "browser dom_click：text/name 是否精确匹配",
+                },
+                "max_chars": {
+                    "type": "integer",
+                    "minimum": MIN_READ_PAGE_CHARS,
+                    "maximum": MAX_READ_PAGE_CHARS,
+                    "description": "browser read_page：返回正文最大字符数（默认 6000）",
+                },
+                "fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_FILL_FIELDS,
+                    "items": {"type": "object"},
+                    "description": (
+                        "browser dom_fill 批量填表项列表：每项含 value（必填）及 "
+                        "selector / label / placeholder / text / name 之一"
+                    ),
+                },
+                "submit": {
+                    "type": "boolean",
+                    "description": "browser dom_fill：填完最后一个字段后是否按回车提交",
+                },
+                "tab_index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "browser switch_tab/close_tab：标签页序号（0 起）",
+                },
+                "script": {
+                    "type": "string",
+                    "maxLength": MAX_SCRIPT_CODEPOINTS,
+                    "description": "browser eval_js：在当前页面执行的 JS 表达式/函数体",
+                },
                 "steps": {
                     "type": "array",
                     "minItems": 1,
@@ -223,10 +326,7 @@ COMPUTER_ACTION_TOOL_SCHEMA = {
                     "items": {"type": "object"},
                     "description": (
                         "sequence 打包的子动作列表；每项是与 computer_action 相同格式的"
-                        "单个动作对象，kind 限 click/double_click/move/drag/scroll/"
-                        "type_text/keypress/wait/click_element/set_value_element"
-                        "（list_elements 会刷新 ref，必须单独调用），target 必须与本"
-                        "动作一致，按顺序执行，中途不截图"
+                        "单个动作对象，target 必须与本动作一致，按顺序执行，中途不截图"
                     ),
                 },
             },
@@ -462,6 +562,14 @@ def parse_computer_action(payload: Mapping[str, object]) -> ComputerAction:
             kwargs["x"], kwargs["y"] = x, y
             kwargs["width"], kwargs["height"] = width, height
 
+    if "include_screenshot" in payload:
+        inc = payload["include_screenshot"]
+        if type(inc) is not bool:
+            raise _invalid("include_screenshot 必须是布尔值")
+        if target != "browser":
+            raise _invalid("include_screenshot 仅支持 browser target")
+        kwargs["include_screenshot"] = inc
+
     if kind == "sequence":
         steps_raw = payload.get("steps")
         if (
@@ -477,7 +585,7 @@ def parse_computer_action(payload: Mapping[str, object]) -> ComputerAction:
             if step_kind not in _SEQUENCE_STEP_KINDS:
                 raise _invalid(
                     f"steps[{index}] 的 kind {step_kind!r} 不允许在 sequence 内执行"
-                    "（observe/语义定位/request_user_takeover/navigate 必须单独调用）"
+                    "（observe/语义定位/request_user_takeover 等必须单独调用）"
                 )
             if item.get("target") != target:
                 raise _invalid(f"steps[{index}] 的 target 必须与本动作一致：{target!r}")
@@ -487,8 +595,171 @@ def parse_computer_action(payload: Mapping[str, object]) -> ComputerAction:
     if kind in ("click_element", "set_value_element"):
         ref = payload.get("element_ref")
         if not isinstance(ref, str) or not ref:
-            raise _invalid(f"{kind} 需要非空 element_ref（来自最近一次 list_elements）")
+            raise _invalid(f"{kind} 需要非空 element_ref（来自最近一次观察）")
         kwargs["element_ref"] = ref
+
+    if kind == "read_page":
+        if "selector" in payload:
+            sel = payload["selector"]
+            if not isinstance(sel, str) or not sel.strip() or len(sel) > MAX_SELECTOR_CODEPOINTS:
+                raise _invalid(f"read_page 的 selector 需要 1-{MAX_SELECTOR_CODEPOINTS} 个字符")
+            kwargs["selector"] = sel.strip()
+        if "max_chars" in payload:
+            mc = _strict_int(payload["max_chars"], "max_chars")
+            if not MIN_READ_PAGE_CHARS <= mc <= MAX_READ_PAGE_CHARS:
+                raise _invalid(
+                    f"max_chars 必须在 {MIN_READ_PAGE_CHARS}-{MAX_READ_PAGE_CHARS} 之间"
+                )
+            kwargs["max_chars"] = mc
+
+    if kind == "dom_click":
+        selector = payload.get("selector")
+        text = payload.get("text")
+        role = payload.get("role")
+        name = payload.get("name")
+        if selector is not None:
+            if not isinstance(selector, str) or not selector.strip() or len(selector) > MAX_SELECTOR_CODEPOINTS:
+                raise _invalid(f"dom_click 的 selector 需要 1-{MAX_SELECTOR_CODEPOINTS} 个字符")
+            kwargs["selector"] = selector.strip()
+        if text is not None:
+            if not isinstance(text, str) or not text.strip() or len(text) > 300:
+                raise _invalid("dom_click 的 text 需要 1-300 个字符")
+            kwargs["text"] = text.strip()
+        if role is not None:
+            if not isinstance(role, str) or not role.strip() or len(role) > 80:
+                raise _invalid("dom_click 的 role 需要 1-80 个字符")
+            kwargs["role"] = role.strip()
+        if name is not None:
+            if not isinstance(name, str) or len(name) > 300:
+                raise _invalid("dom_click 的 name 需要不超过 300 个字符的字符串")
+            kwargs["name"] = name
+        if "index" in payload:
+            idx = _strict_int(payload["index"], "index")
+            if not 0 <= idx <= 100:
+                raise _invalid("dom_click 的 index 必须在 0-100 之间")
+            kwargs["index"] = idx
+        if "exact" in payload:
+            if type(payload["exact"]) is not bool:
+                raise _invalid("dom_click 的 exact 必须是布尔值")
+            kwargs["exact"] = payload["exact"]
+        if not any(k in kwargs for k in ("selector", "text", "role")):
+            raise _invalid("dom_click 至少需要提供 selector、text 或 role 之一")
+
+    if kind == "dom_fill":
+        if "submit" in payload:
+            if type(payload["submit"]) is not bool:
+                raise _invalid("dom_fill 的 submit 必须是布尔值")
+            kwargs["submit"] = payload["submit"]
+        if "fields" in payload:
+            raw_fields = payload["fields"]
+            if (
+                not isinstance(raw_fields, (list, tuple))
+                or not 1 <= len(raw_fields) <= MAX_FILL_FIELDS
+            ):
+                raise _invalid(f"dom_fill 的 fields 需要 1-{MAX_FILL_FIELDS} 项")
+            if any(k in payload for k in ("selector", "text", "name", "label", "value")):
+                raise _invalid("dom_fill 的 fields 与单字段参数互斥，不能混用")
+            parsed_fields = []
+            for idx, item in enumerate(raw_fields):
+                if not isinstance(item, Mapping):
+                    raise _invalid(f"fields[{idx}] 必须是对象")
+                allowed_item_keys = {"selector", "label", "placeholder", "text", "name", "value"}
+                unknown_item = set(item) - allowed_item_keys
+                if unknown_item:
+                    raise _invalid(f"fields[{idx}] 不允许字段: {sorted(unknown_item)}")
+                val = item.get("value")
+                if val is None and "text" in item and any(
+                    k in item for k in ("selector", "label", "placeholder", "name")
+                ):
+                    val = item.get("text")
+                if not isinstance(val, str) or len(val) > MAX_TEXT_CODEPOINTS:
+                    raise _invalid(f"fields[{idx}] 的 value 必须是不超过 {MAX_TEXT_CODEPOINTS} 字符的字符串")
+                loc_dict: dict[str, str] = {"value": val}
+                has_loc = False
+                for lk in ("selector", "label", "placeholder", "name", "text"):
+                    if lk == "text" and "text" in item and lk not in ("selector", "label", "placeholder", "name") and val is item.get("text"):
+                        continue
+                    lv = item.get(lk)
+                    if lv is not None:
+                        if not isinstance(lv, str) or not lv.strip() or len(lv) > MAX_SELECTOR_CODEPOINTS:
+                            raise _invalid(f"fields[{idx}].{lk} 必须是非空短字符串")
+                        loc_dict[lk] = lv.strip()
+                        has_loc = True
+                if not has_loc:
+                    raise _invalid(f"fields[{idx}] 至少需要 selector/label/placeholder/name/text 之一")
+                parsed_fields.append(loc_dict)
+            kwargs["fields"] = tuple(parsed_fields)
+        else:
+            for lk in ("selector", "text", "name", "label"):
+                if lk in payload:
+                    lv = payload[lk]
+                    if not isinstance(lv, str) or not lv.strip() or len(lv) > MAX_SELECTOR_CODEPOINTS:
+                        raise _invalid(f"dom_fill 的 {lk} 必须是非空字符串")
+                    kwargs[lk] = lv.strip()
+            if "value" in payload:
+                val = payload["value"]
+                if not isinstance(val, str) or len(val) > MAX_TEXT_CODEPOINTS:
+                    raise _invalid(f"dom_fill 的 value 必须是不超过 {MAX_TEXT_CODEPOINTS} 字符的字符串")
+                kwargs["value"] = val
+            elif "text" in payload and any(k in kwargs for k in ("selector", "name", "label")):
+                # 兼容模型习惯传 text 作为输入内容（此时 locator 由 selector/name/label 提供）
+                kwargs["value"] = kwargs.pop("text")
+            if "value" not in kwargs:
+                raise _invalid("dom_fill 必须提供 value 或 fields")
+            if not any(k in kwargs for k in ("selector", "text", "name", "label")):
+                raise _invalid("dom_fill 单字段模式需要提供 selector、label、name 或 text 定位")
+
+    if kind == "select_option":
+        if "element_ref" in payload:
+            ref = payload["element_ref"]
+            if not isinstance(ref, str) or not ref:
+                raise _invalid("select_option 的 element_ref 必须是非空字符串")
+            kwargs["element_ref"] = ref
+        if "selector" in payload:
+            sel = payload["selector"]
+            if not isinstance(sel, str) or not sel.strip() or len(sel) > MAX_SELECTOR_CODEPOINTS:
+                raise _invalid("select_option 的 selector 必须是非空字符串")
+            kwargs["selector"] = sel.strip()
+        if "element_ref" not in kwargs and "selector" not in kwargs:
+            raise _invalid("select_option 需要提供 element_ref 或 selector")
+        if "value" in payload:
+            val = payload["value"]
+            if not isinstance(val, str) or len(val) > 500:
+                raise _invalid("select_option 的 value 必须是字符串")
+            kwargs["value"] = val
+        if "label" in payload:
+            lbl = payload["label"]
+            if not isinstance(lbl, str) or len(lbl) > 500:
+                raise _invalid("select_option 的 label 必须是字符串")
+            kwargs["label"] = lbl
+        if "value" not in kwargs and "label" not in kwargs:
+            raise _invalid("select_option 需要提供 value 或 label")
+
+    if kind == "switch_tab":
+        if "tab_index" in payload:
+            ti = _strict_int(payload["tab_index"], "tab_index")
+            if ti < 0:
+                raise _invalid("switch_tab 的 tab_index 不能为负")
+            kwargs["tab_index"] = ti
+        if "text" in payload:
+            t = payload["text"]
+            if not isinstance(t, str) or not t.strip() or len(t) > 300:
+                raise _invalid("switch_tab 的 text 必须是非空字符串")
+            kwargs["text"] = t.strip()
+        if "tab_index" not in kwargs and "text" not in kwargs:
+            raise _invalid("switch_tab 需要提供 tab_index 或 text")
+
+    if kind == "close_tab" and "tab_index" in payload:
+        ti = _strict_int(payload["tab_index"], "tab_index")
+        if ti < 0:
+            raise _invalid("close_tab 的 tab_index 不能为负")
+        kwargs["tab_index"] = ti
+
+    if kind == "eval_js":
+        script = payload.get("script")
+        if not isinstance(script, str) or not script.strip() or len(script) > MAX_SCRIPT_CODEPOINTS:
+            raise _invalid(f"eval_js 的 script 需要 1-{MAX_SCRIPT_CODEPOINTS} 个字符")
+        kwargs["script"] = script
 
     if kind == "wait_for":
         condition = payload.get("condition", WAIT_FOR_DEFAULT_CONDITION)
@@ -614,6 +885,26 @@ def sanitized_action_summary(action: ComputerAction) -> dict:
         summary["steps"] = [sanitized_action_summary(step) for step in action.steps]
     if action.element_ref:
         summary["element_ref"] = action.element_ref
+    if action.selector:
+        summary["selector"] = action.selector[:120]
+    if action.role:
+        summary["role"] = action.role[:60]
+    if action.value is not None:
+        summary["value_code_points"] = len(action.value)
+        summary["value_sha256"] = hashlib.sha256(
+            action.value.encode("utf-8")
+        ).hexdigest()
+    if action.fields:
+        summary["fields_count"] = len(action.fields)
+    if action.tab_index is not None:
+        summary["tab_index"] = action.tab_index
+    if action.script is not None:
+        summary["script_code_points"] = len(action.script)
+        summary["script_sha256"] = hashlib.sha256(
+            action.script.encode("utf-8")
+        ).hexdigest()
+    if action.include_screenshot is not None:
+        summary["include_screenshot"] = action.include_screenshot
     return summary
 
 

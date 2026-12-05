@@ -9,6 +9,7 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -473,7 +474,8 @@ class MemoryManager:
                         session_name TEXT UNIQUE,
                         memory_summary TEXT,
                         summarized_until_msg_id INTEGER,
-                        archived_at TEXT
+                        archived_at TEXT,
+                        session_uuid TEXT
                     )
                 ''')
 
@@ -531,6 +533,13 @@ class MemoryManager:
                     backfill_search_text = True
                 else:
                     backfill_search_text = False
+                # 持久化会话 UUID：完整 36 位 uuid4 字符串，独立于 session_name。
+                # session_name 是既有硬键（被摘要代次/流水/用量等多表引用，且
+                # 正则 ^session_[a-f0-9]{6}$ 判定「未命名新会话」），因此 UUID 必须
+                # 单列存放，改名不迁移；列名用 session_uuid 而非 session_id，
+                # 后者在项目里已被整数主键 / 会话名文本三种语义占用。
+                if "session_uuid" not in columns:
+                    cursor.execute("ALTER TABLE sessions ADD COLUMN session_uuid TEXT")
 
                 cursor.execute('''
                     CREATE TABLE IF NOT EXISTS messages (
@@ -566,6 +575,36 @@ class MemoryManager:
                                 "UPDATE sessions SET search_text = ? WHERE id = ?",
                                 (text, sid),
                             )
+                # 存量库补 session_uuid：给所有尚无 UUID 的会话行各生成一个独立
+                # uuid4。只碰 session_uuid IS NULL 的行，已有值一律不覆盖，因此
+                # 重复执行幂等。
+                # 这里不做「仅首次建列时回填」的门控：绕过三处 INSERT 建出来的
+                # 会话行（脚本导入、外部工具直连 sqlite 等）同样会留下 NULL，
+                # 若只在建列那次回填，它们会永久没有 UUID，前端复制 ID 时只能
+                # 提示「暂无会话 ID」。每次启动顺带补一遍成本极低（会话数量级
+                # 几百，且 WHERE 命中为空时不产生写入）。
+                uuid_rows = cursor.execute(
+                    "SELECT id FROM sessions WHERE session_uuid IS NULL"
+                ).fetchall()
+                for (sid,) in uuid_rows:
+                    cursor.execute(
+                        "UPDATE sessions SET session_uuid = ? WHERE id = ? AND session_uuid IS NULL",
+                        (str(uuid.uuid4()), sid),
+                    )
+                # UUID 是跨会话引用键，重复会让按 ID 查找静默取到错误会话。
+                # SQLite 的 UNIQUE 索引允许多个 NULL，因此不阻塞历史脏数据；
+                # 万一存量数据已有重复（理论上不应发生），建索引失败不应影响
+                # 启动，降级为无唯一约束即可（查找逻辑仍按精确匹配取首条）。
+                try:
+                    cursor.execute(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_uuid "
+                        "ON sessions(session_uuid)"
+                    )
+                except Exception:
+                    logging.getLogger("py.warnings").warning(
+                        "sessions.session_uuid 存在重复值，唯一索引未创建；"
+                        "按会话 UUID 查找仍可用，但无法保证唯一。"
+                    )
                 cursor.execute('''
                     CREATE TABLE IF NOT EXISTS session_summary_generations (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2245,9 +2284,9 @@ class MemoryManager:
                 else:
                     target_wdir = self.workdir
                     cursor.execute('''
-                        INSERT OR IGNORE INTO sessions (session_name, workdir, created_at, updated_at, source, title_source)
-                        VALUES (?, ?, ?, ?, 'GUI', 'default')
-                    ''', (session_name, target_wdir, now, now))
+                        INSERT OR IGNORE INTO sessions (session_name, workdir, created_at, updated_at, source, title_source, session_uuid)
+                        VALUES (?, ?, ?, ?, 'GUI', 'default', ?)
+                    ''', (session_name, target_wdir, now, now, str(uuid.uuid4())))
                     cursor.execute('SELECT id FROM sessions WHERE session_name = ?', (session_name,))
                     row = cursor.fetchone()
                     if row is None:
@@ -2267,6 +2306,8 @@ class MemoryManager:
                         insert_message_turn_links_locked(cursor, links)
                 if has_new_media:
                     self._fold_stale_media_locked(cursor, session_id)
+                if any(role == "user" and '"_computer_v1"' in raw for role, raw in serialized):
+                    self._fold_stale_computer_observations_locked(cursor, session_id)
                 cursor.execute('UPDATE sessions SET updated_at = ? WHERE id = ?', (now, session_id))
                 self.conn.commit()
             except Exception:
@@ -2347,6 +2388,8 @@ class MemoryManager:
                         insert_message_turn_links_locked(cursor, links)
                 if has_new_media:
                     self._fold_stale_media_locked(cursor, session_id)
+                if any(role == "user" and '"_computer_v1"' in raw for role, raw in serialized):
+                    self._fold_stale_computer_observations_locked(cursor, session_id)
 
                 created_at_ms = (
                     time.time_ns() // 1_000_000
@@ -2435,6 +2478,59 @@ class MemoryManager:
             cursor.execute(
                 'UPDATE messages SET content = ? WHERE id = ?',
                 (new_raw, msg_id),
+            )
+            folded += 1
+        return folded
+
+    @staticmethod
+    def _is_verbose_computer_block(block: object) -> bool:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            return False
+        text = str(block.get("text") or "")
+        return (
+            text.startswith("【电脑观察·控件列表】")
+            or text.startswith("- el-")
+            or text.startswith("【页面正文】")
+        )
+
+    def _fold_stale_computer_observations_locked(self, cursor, session_id) -> int:
+        cursor.execute(
+            "SELECT id, content FROM messages WHERE session_id = ? AND role = 'user' "
+            "AND content LIKE '%\"_computer_v1\"%' ORDER BY id ASC",
+            (session_id,),
+        )
+        rows = cursor.fetchall()
+        if len(rows) <= 1:
+            return 0
+        folded = 0
+        for msg_id, raw in rows[:-1]:
+            parsed, ok = _try_parse_json(raw)
+            if not ok or not isinstance(parsed, dict) or "_computer_v1" not in parsed:
+                continue
+            blocks = parsed.get("content")
+            if not isinstance(blocks, list):
+                continue
+            new_blocks = []
+            changed = False
+            folded_marker_emitted = False
+            for b in blocks:
+                if self._is_verbose_computer_block(b):
+                    changed = True
+                    if not folded_marker_emitted:
+                        new_blocks.append({"type": "text", "text": "[历史页面观察已折叠]"})
+                        folded_marker_emitted = True
+                else:
+                    if isinstance(b, dict) and b.get("type") == "text" and b.get("text") == "[历史页面观察已折叠]":
+                        folded_marker_emitted = True
+                    else:
+                        folded_marker_emitted = False
+                    new_blocks.append(b)
+            if not changed:
+                continue
+            parsed["content"] = new_blocks
+            cursor.execute(
+                "UPDATE messages SET content = ? WHERE id = ?",
+                (json.dumps(parsed, ensure_ascii=False), msg_id),
             )
             folded += 1
         return folded
@@ -2553,8 +2649,9 @@ class MemoryManager:
                 self.conn.rollback()
                 raise
 
-    def ensure_session(self, session_name, workdir=None, source="GUI"):
+    def ensure_session(self, session_name, workdir=None, source="GUI", title_source="default"):
         wdir = workdir if workdir == "GLOBAL" else (_normalize_workdir(workdir) if workdir else self.workdir)
+        clean_title_source = str(title_source or "default").strip() or "default"
         with self._lock:
             cursor = self.conn.cursor()
             now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -2563,9 +2660,9 @@ class MemoryManager:
                 if cursor.fetchone() is not None:
                     return False
                 cursor.execute('''
-                    INSERT OR IGNORE INTO sessions (session_name, workdir, created_at, updated_at, source, title_source)
-                    VALUES (?, ?, ?, ?, ?, 'default')
-                ''', (session_name, wdir, now, now, source))
+                    INSERT OR IGNORE INTO sessions (session_name, workdir, created_at, updated_at, source, title_source, session_uuid)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                ''', (session_name, wdir, now, now, source, clean_title_source, str(uuid.uuid4())))
                 self.conn.commit()
                 return True
             except Exception:
@@ -2758,9 +2855,9 @@ class MemoryManager:
             now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             try:
                 cursor.execute('''
-                    INSERT OR IGNORE INTO sessions (session_name, workdir, created_at, updated_at, source, secretary_name, secretary_persona, title_source)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'default')
-                ''', (session_name, wdir, now, now, source, sec_name or None, sec_persona or None))
+                    INSERT OR IGNORE INTO sessions (session_name, workdir, created_at, updated_at, source, secretary_name, secretary_persona, title_source, session_uuid)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'default', ?)
+                ''', (session_name, wdir, now, now, source, sec_name or None, sec_persona or None, str(uuid.uuid4())))
                 self.conn.commit()
             except Exception:
                 self.conn.rollback()
@@ -3208,7 +3305,7 @@ class MemoryManager:
                 cursor.execute(f'''
                     SELECT s.session_name, COUNT(m.id) as msg_count,
                            s.workdir, s.updated_at, s.created_at, s.source, s.id,
-                           s.archived_at, s.search_text
+                           s.archived_at, s.search_text, s.session_uuid
                     FROM sessions s
                     LEFT JOIN messages m ON s.id = m.session_id
                     WHERE (s.source IN ({placeholders}) OR s.source IS NULL){archived_filter}
@@ -3219,7 +3316,7 @@ class MemoryManager:
                 cursor.execute(f'''
                     SELECT s.session_name, COUNT(m.id) as msg_count,
                            s.workdir, s.updated_at, s.created_at, s.source, s.id,
-                           s.archived_at, s.search_text
+                           s.archived_at, s.search_text, s.session_uuid
                     FROM sessions s
                     LEFT JOIN messages m ON s.id = m.session_id
                     WHERE (s.source = ? OR s.source IS NULL){archived_filter}
@@ -3230,7 +3327,7 @@ class MemoryManager:
                 cursor.execute(f'''
                     SELECT s.session_name, COUNT(m.id) as msg_count,
                            s.workdir, s.updated_at, s.created_at, s.source, s.id,
-                           s.archived_at, s.search_text
+                           s.archived_at, s.search_text, s.session_uuid
                     FROM sessions s
                     LEFT JOIN messages m ON s.id = m.session_id
                     WHERE 1=1{archived_filter}
@@ -3260,9 +3357,53 @@ class MemoryManager:
                 "id": row[6],
                 "archived_at": row[7],
                 "search_text": row[8],
+                # 持久化会话 UUID（完整 36 位 uuid4）：跨改名稳定的外部标识，
+                # 与上面的整数主键 id、会话名 name 均独立
+                "uid": row[9],
             }
             for row in filtered
         ]
+
+    def get_session_uuid(self, session_name) -> str:
+        """按会话名取持久化 UUID；未找到或无值时返回空串。"""
+        name = str(session_name or "").strip()
+        if not name:
+            return ""
+        try:
+            with self._lock:
+                cursor = self.conn.cursor()
+                cursor.execute(
+                    "SELECT session_uuid FROM sessions WHERE session_name = ?",
+                    (name,),
+                )
+                row = cursor.fetchone()
+        except Exception as exc:
+            logging.debug("读取会话 UUID 失败：%s（%s）", name, exc)
+            return ""
+        if not row or not row[0]:
+            return ""
+        return str(row[0]).strip()
+
+    def resolve_session_name_by_uuid(self, uid) -> str | None:
+        """按 UUID 精确反查会话名；未命中返回 None。大小写与首尾空白容错。"""
+        key = str(uid or "").strip().lower()
+        if not key:
+            return None
+        try:
+            with self._lock:
+                cursor = self.conn.cursor()
+                cursor.execute(
+                    "SELECT session_name FROM sessions "
+                    "WHERE lower(trim(session_uuid)) = ?",
+                    (key,),
+                )
+                row = cursor.fetchone()
+        except Exception as exc:
+            logging.debug("按 UUID 反查会话名失败：%s（%s）", key, exc)
+            return None
+        if not row or not row[0]:
+            return None
+        return str(row[0])
 
     def search_sessions_and_messages(
         self,

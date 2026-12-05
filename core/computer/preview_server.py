@@ -12,11 +12,22 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 _RUN_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
-_FILENAME_RE = re.compile(r"^[0-9]+\.png$")
+_FILENAME_RE = re.compile(r"^[0-9]+\.(?:png|jpg)$")
 _KEEP_PNG_COUNT = 3
 _STALE_DIR_MAX_AGE_SECONDS = 24 * 60 * 60
 _URL_PREFIX = "computer-preview"
 _PROCESS_DIR_PREFIX = "preview-"
+_JPEG_SIGNATURE = b"\xff\xd8\xff"
+
+
+def _image_extension(image_bytes: bytes) -> str:
+    if (
+        isinstance(image_bytes, (bytes, bytearray))
+        and len(image_bytes) >= 3
+        and bytes(image_bytes[:3]) == _JPEG_SIGNATURE
+    ):
+        return ".jpg"
+    return ".png"
 
 
 class ComputerPreviewServer:
@@ -68,12 +79,13 @@ class ComputerPreviewServer:
             ordinal = self._ordinal
             run_dir = self._run_dir(run_id)
             run_dir.mkdir(parents=True, exist_ok=True)
-            temp_path = run_dir / f".{ordinal}.png.tmp"
-            final_path = run_dir / f"{ordinal}.png"
+            ext = _image_extension(png)
+            temp_path = run_dir / f".{ordinal}{ext}.tmp"
+            final_path = run_dir / f"{ordinal}{ext}"
             temp_path.write_bytes(png)
             os.replace(temp_path, final_path)
             self._prune_run_locked(run_dir)
-            return f"{self._base_url_locked()}/{_URL_PREFIX}/{self.token}/{run_id}/{ordinal}.png"
+            return f"{self._base_url_locked()}/{_URL_PREFIX}/{self.token}/{run_id}/{ordinal}{ext}"
 
     def stop(self) -> None:
         with self._lock:
@@ -98,12 +110,15 @@ class ComputerPreviewServer:
         return self._process_dir / run_id
 
     def _prune_run_locked(self, run_dir: Path) -> None:
-        ordinals = sorted(
-            (int(path.stem) for path in run_dir.glob("*.png") if path.stem.isdigit()),
-            reverse=True,
-        )
-        for ordinal in ordinals[_KEEP_PNG_COUNT:]:
-            (run_dir / f"{ordinal}.png").unlink(missing_ok=True)
+        files = [
+            (int(path.stem), path)
+            for pattern in ("*.png", "*.jpg")
+            for path in run_dir.glob(pattern)
+            if path.stem.isdigit()
+        ]
+        files.sort(key=lambda item: item[0], reverse=True)
+        for _ordinal, path in files[_KEEP_PNG_COUNT:]:
+            path.unlink(missing_ok=True)
 
     def _cleanup_stale_dirs_locked(self) -> None:
         cutoff = time.time() - _STALE_DIR_MAX_AGE_SECONDS
@@ -160,7 +175,9 @@ class ComputerPreviewServer:
                     self.send_error(404)
                     return
                 self.send_response(200)
-                self.send_header("Content-Type", "image/png")
+                clean_path = urlsplit(self.path).path.lower()
+                mime = "image/jpeg" if clean_path.endswith(".jpg") else "image/png"
+                self.send_header("Content-Type", mime)
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
