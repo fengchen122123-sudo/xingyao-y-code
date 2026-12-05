@@ -34,8 +34,8 @@ def parse_args():
     )
     parser.add_argument(
         "--setup-only", action="store_true",
-        help="只重建两个安装向导 (XingYaoCode-*.exe / Y-code-cli-*.exe)：复用现有 dist/ycode "
-             "载荷与 dist/ycode_uninstall.exe，适用于仅改动 ycode_setup.py 后的快速重建。",
+        help="只重建 Inno Setup 安装包 (XingYaoCode-*.exe / Y-code-cli-*.exe)："
+             "复用现有 dist/ycode 载荷，适用于只改了打包脚本或向导配置后的快速重建。",
     )
     parser.add_argument(
         "--component-only", action="store_true",
@@ -49,7 +49,7 @@ def parse_args():
     )
     parser.add_argument(
         "--inno", action="store_true",
-        help="额外使用 Inno Setup 生成安装包",
+        help="（已默认启用，保留为兼容参数）使用 Inno Setup 6 生成安装包。",
     )
     return parser.parse_args()
 
@@ -764,35 +764,244 @@ def step4_build_full_setup(pyinstaller_bin, project_dir, payload_zip, uninstall_
     )
 
 
-def step_build_inno_setup(project_dir):
-    """使用 Inno Setup 编译安装包；未安装编译器时返回 None，由调用方决定是否继续。"""
-    print("\n[可选步骤] 正在使用 Inno Setup 编译安装包...")
-    iscc_candidates = [
+def _to_four_part_version(version):
+    nums = [int(n) for n in re.findall(r"\d+", str(version or ""))]
+    while len(nums) < 4:
+        nums.append(0)
+    return ".".join(str(n) for n in nums[:4])
+
+
+def _find_iscc():
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    candidates = []
+    if local_app:
+        candidates.extend([
+            os.path.join(local_app, "Programs", "Inno", "ISCC.exe"),
+            os.path.join(local_app, "Programs", "Inno Setup 6", "ISCC.exe"),
+        ])
+    candidates.extend([
         r"C:\Program Files\Inno Setup 7\ISCC.exe",
         r"C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+        r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
         r"C:\Program Files\Inno Setup 6\ISCC.exe",
-    ]
-    iscc_bin = next((path for path in iscc_candidates if os.path.isfile(path)), None)
-    if not iscc_bin:
-        print("⚠️ 未找到 Inno Setup 编译器 ISCC.exe，跳过 Inno 安装包构建。")
-        print("   请安装 Inno Setup 6/7，或将 ISCC.exe 放到常见安装目录后重试。")
-        return None
+    ])
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return shutil.which("iscc") or shutil.which("ISCC")
 
-    script_path = os.path.join(project_dir, "packaging", "ycode_inno.iss")
+
+def _ensure_utf8_bom(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    if not raw.startswith(b"\xef\xbb\xbf"):
+        with open(path, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + raw)
+
+
+def audit_bundle_cleanliness(ycode_dir):
+    """确认 dist/ycode 不含用户配置文件或 .ycode 运行数据目录。"""
+    forbidden = []
+    root_cfg = os.path.join(ycode_dir, "config.json")
+    if os.path.exists(root_cfg):
+        forbidden.append(root_cfg)
+    for root, dirs, _files in os.walk(ycode_dir):
+        for d in dirs:
+            if d.lower() == ".ycode":
+                forbidden.append(os.path.join(root, d))
+    if forbidden:
+        raise RuntimeError(f"核心产物包含禁止携带的用户数据文件: {forbidden}")
+    print("✔ 洁净度检查通过: 核心产物不含用户配置或 .ycode 运行数据。")
+
+
+def _load_pil_font(size, *, bold=False):
+    from PIL import ImageFont
+
+    windir = os.environ.get("WINDIR") or r"C:\Windows"
+    candidates = (
+        ["msyhbd.ttc", "msyh.ttc", "simhei.ttf"]
+        if bold
+        else ["msyh.ttc", "msyhbd.ttc", "simhei.ttf"]
+    )
+    for name in candidates:
+        font_path = os.path.join(windir, "Fonts", name)
+        if os.path.isfile(font_path):
+            try:
+                return ImageFont.truetype(font_path, size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def _paint_radial_glow(canvas_rgba, cx, cy, radius, color_rgb, max_alpha):
+    from PIL import Image
+
+    scale = 4
+    sw = max(1, canvas_rgba.width // scale)
+    sh = max(1, canvas_rgba.height // scale)
+    scx, scy = cx / scale, cy / scale
+    srad = max(1.0, radius / scale)
+    overlay_small = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    px = overlay_small.load()
+    r, g, b = color_rgb
+    for y in range(sh):
+        dy = y - scy
+        for x in range(sw):
+            dx = x - scx
+            dist = (dx * dx + dy * dy) ** 0.5
+            if dist < srad:
+                ratio = 1.0 - (dist / srad)
+                alpha = int(max_alpha * (ratio ** 1.6))
+                if alpha > 0:
+                    px[x, y] = (r, g, b, alpha)
+    overlay = overlay_small.resize(canvas_rgba.size, Image.Resampling.BICUBIC)
+    return Image.alpha_composite(canvas_rgba, overlay)
+
+
+def _draw_centered_text(draw, text, y_center, width, font, fill):
+    bbox = draw.textbbox((0, 0), text, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    x = (width - tw) / 2 - bbox[0]
+    y = y_center - th / 2 - bbox[1]
+    draw.text((x, y), text, font=font, fill=fill)
+
+
+def generate_inno_wizard_bitmaps(project_dir, version):
+    """参考星渊风格，为 Inno Setup 6 Modern 向导生成 24-bit BMP 侧栏图与顶栏小图。"""
+    from PIL import Image, ImageDraw
+
+    packaging_dir = os.path.join(project_dir, "packaging")
+    os.makedirs(packaging_dir, exist_ok=True)
+    banner_path = os.path.join(packaging_dir, "wizard_banner.bmp")
+    small_path = os.path.join(packaging_dir, "wizard_small.bmp")
+
+    icon_source = next(
+        (
+            os.path.join(project_dir, "assets", name)
+            for name in ("ycode_rounded.png", "ycode-logo-168.png", "ycode.png")
+            if os.path.isfile(os.path.join(project_dir, "assets", name))
+        ),
+        None,
+    )
+    if not icon_source:
+        raise FileNotFoundError("缺少 assets/ycode*.png 图标资源，无法生成 Inno 向导位图")
+    icon_img = Image.open(icon_source).convert("RGBA")
+
+    bw, bh = 328, 628
+    banner = Image.new("RGBA", (bw, bh), (11, 16, 32, 255))
+    grad_draw = ImageDraw.Draw(banner)
+    c0, c1, c2 = (11, 16, 32), (15, 23, 42), (17, 24, 39)
+    split_y = int(bh * 0.55)
+    for y in range(bh):
+        if y <= split_y:
+            t = y / max(1, split_y)
+            rgb = tuple(int(c0[i] + (c1[i] - c0[i]) * t) for i in range(3))
+        else:
+            t = (y - split_y) / max(1, bh - split_y)
+            rgb = tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(3))
+        grad_draw.line([(0, y), (bw, y)], fill=rgb + (255,))
+
+    cy = 224
+    banner = _paint_radial_glow(banner, bw / 2.0, cy, 170.0, (99, 102, 241), 82)
+    banner = _paint_radial_glow(banner, bw / 2.0, cy + 8.0, 110.0, (245, 158, 11), 52)
+
+    icon_size = 128
+    resized_icon = icon_img.resize((icon_size, icon_size), Image.Resampling.LANCZOS)
+    banner.paste(
+        resized_icon,
+        ((bw - icon_size) // 2, cy - icon_size // 2),
+        resized_icon,
+    )
+
+    text_draw = ImageDraw.Draw(banner)
+    _draw_centered_text(
+        text_draw, "星瑶Code", 350, bw,
+        _load_pil_font(32, bold=True), (248, 250, 252, 255),
+    )
+    _draw_centered_text(
+        text_draw, "AI 编程与桌面协作助手", 398, bw,
+        _load_pil_font(15, bold=False), (148, 163, 184, 255),
+    )
+    _draw_centered_text(
+        text_draw, f"XingYaoCode Setup · v{version}", bh - 36, bw,
+        _load_pil_font(12, bold=False), (100, 116, 139, 255),
+    )
+    banner.convert("RGB").save(banner_path, "BMP")
+
+    sw, sh = 110, 116
+    small = Image.new("RGBA", (sw, sh), (255, 255, 255, 255))
+    small_size = 86
+    small_icon = icon_img.resize((small_size, small_size), Image.Resampling.LANCZOS)
+    small.paste(
+        small_icon,
+        ((sw - small_size) // 2, (sh - small_size) // 2),
+        small_icon,
+    )
+    small.convert("RGB").save(small_path, "BMP")
+    print(f"✔ 已生成 Inno Setup 向导位图: {os.path.basename(banner_path)}, {os.path.basename(small_path)}")
+    return banner_path, small_path
+
+
+def _clean_old_setups(dist_dir, mode):
+    if mode == "cli":
+        patterns = ("Y-code-cli-*.exe", "ycode_cli_setup*.exe")
+    else:
+        patterns = ("XingYaoCode-*.exe", "Y-code-[0-9]*.exe", "ycode_setup*.exe")
+    for pat in patterns:
+        for old in glob.glob(os.path.join(dist_dir, pat)):
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+
+
+def step_build_inno_setup(project_dir, version, *, mode="full"):
+    """使用 Inno Setup 6 编译正式安装包（XingYaoCode-{version}.exe / Y-code-cli-{version}.exe）。"""
+    step_label = "步骤 2/4" if mode == "cli" else "步骤 3/4"
+    mode_desc = "CLI 独立安装包" if mode == "cli" else "主安装包 (GUI + 可选 CLI)"
+    out_base = versioned_setup_name(
+        "ycode_cli_setup" if mode == "cli" else "ycode_setup", version
+    )
+    print(f"\n[{step_label}] 正在使用 Inno Setup 编译 {mode_desc} ({out_base}.exe)...")
+
+    iscc_bin = _find_iscc()
+    if not iscc_bin:
+        print("❌ 未找到 Inno Setup 编译器 ISCC.exe，无法构建安装包。")
+        print("   请安装 Inno Setup 6（https://jrsoftware.org/isdl.php）后重试。")
+        sys.exit(1)
+
+    packaging_dir = os.path.join(project_dir, "packaging")
+    script_path = os.path.join(packaging_dir, "ycode_inno.iss")
+    isl_path = os.path.join(packaging_dir, "ChineseSimplified.isl")
+    _ensure_utf8_bom(script_path)
+    if os.path.isfile(isl_path):
+        _ensure_utf8_bom(isl_path)
+
+    dist_dir = os.path.join(project_dir, "dist")
+    os.makedirs(dist_dir, exist_ok=True)
+    _clean_old_setups(dist_dir, mode)
+
+    cmd = [
+        iscc_bin,
+        f"/DAppVersion={version}",
+        f"/DVersionInfoVersion={_to_four_part_version(version)}",
+        f"/DInstallMode={mode}",
+        f"/DOutputBaseFilename={out_base}",
+        script_path,
+    ]
     result = subprocess.run(
-        [iscc_bin, script_path], cwd=project_dir,
+        cmd, cwd=packaging_dir,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace",
     )
     if result.returncode != 0:
-        # 编译日志可能很长，只显示末尾，便于定位实际错误。
         output_tail = "\n".join((result.stdout or "").splitlines()[-30:])
         print(f"❌ Inno Setup 编译失败（退出码 {result.returncode}），错误日志尾部：")
         print(output_tail or "（编译器未输出错误日志）")
         raise RuntimeError(f"Inno Setup 编译失败，退出码 {result.returncode}")
 
-    # 与 packaging/ycode_inno.iss 的 OutputDir / OutputBaseFilename 保持一致。
-    output_path = os.path.join(project_dir, "dist", "XingYaoCode-inno.exe")
+    output_path = os.path.join(dist_dir, f"{out_base}.exe")
     if not os.path.isfile(output_path):
         raise RuntimeError(f"Inno Setup 返回成功，但未找到安装包：{output_path}")
     print(f"✅ Inno 安装包生成成功：{output_path}（{format_size_mb(output_path)}）")
@@ -1076,19 +1285,16 @@ def step4c_make_release_parts(project_dir, version, cli_only):
     print(f"✔ 上传指引已生成: {notes_path}")
 
 
-def step5_summary(project_dir, cli_only, version, inno_setup=None):
-    print("\n[步骤 5/5] 校验构建产物...")
+def step5_summary(project_dir, cli_only, version):
+    print("\n[步骤 4/4] 校验构建产物...")
     rows = [
         (os.path.join("dist", "ycode", "Y-code.exe"), "GUI 主程序 (窗口版)"),
         (os.path.join("dist", "ycode", "ycode.exe"), "CLI 主程序 (控制台版)"),
-        (os.path.join("dist", "ycode", "Y-code-uninstall.exe"), "卸载向导"),
-        (os.path.join("dist", f"{versioned_setup_name('ycode_cli_setup', version)}.exe"), "CLI 独立安装包"),
+        (os.path.join("dist", f"{versioned_setup_name('ycode_cli_setup', version)}.exe"), "CLI 独立安装包 (Inno Setup)"),
     ]
     if not cli_only:
         rows.append((os.path.join("dist", f"{versioned_setup_name('ycode_setup', version)}.exe"),
-                     "主安装包 (GUI + 可选 CLI)"))
-    if inno_setup:
-        rows.append((os.path.relpath(inno_setup, project_dir), "Inno Setup 安装包"))
+                     "主安装包 (GUI + 可选 CLI, Inno Setup)"))
 
     print("\n" + "=" * 64)
     print("📦 构建产物一览")
@@ -1142,21 +1348,15 @@ def build():
         print("ℹ 已指定 --component-only，跳过其它所有构建步骤。")
         return
 
-    pyinstaller_bin = resolve_pyinstaller(project_dir)
-
     if args.setup_only:
         ycode_dir = os.path.join(project_dir, "dist", "ycode")
-        uninstall_exe = os.path.join(project_dir, "dist", "ycode", "Y-code-uninstall.exe")
         if not os.path.isdir(ycode_dir):
             print(f"❌ --setup-only 需要现有核心载荷目录: {ycode_dir}（请先完整构建一次）。")
             sys.exit(1)
-        if not os.path.exists(uninstall_exe):
-            print(f"❌ --setup-only 需要现有卸载程序: {uninstall_exe}（请先完整构建一次）。")
-            sys.exit(1)
         verify_core_bundle_files(ycode_dir)
-        print("ℹ 已指定 --setup-only，跳过前端 / 核心载荷 / 卸载程序构建，直接复用现有产物。")
-        payload_zip = make_payload_archive(project_dir, ycode_dir)
+        print("ℹ 已指定 --setup-only，跳过前端 / 核心载荷构建，直接复用现有 dist/ycode 产物。")
     else:
+        pyinstaller_bin = resolve_pyinstaller(project_dir)
         missing_collect_all = verify_spec_collect_all_targets(project_dir)
         if missing_collect_all:
             print("❌ 构建环境缺少 ycode.spec collect_all 依赖的包: "
@@ -1183,22 +1383,18 @@ def build():
         # packaging/prompts.bin，安装包里已没有明文 system_prompt*.md。
         step0c_build_prompt_pack(project_dir)
         ycode_dir = step1_build_core(pyinstaller_bin, project_dir)
-        payload_zip = make_payload_archive(project_dir, ycode_dir)
-        uninstall_exe = step2_build_uninstaller(pyinstaller_bin, project_dir)
 
-    step3_build_cli_setup(pyinstaller_bin, project_dir, payload_zip, uninstall_exe)
-
-    if not args.cli_only:
-        step4_build_full_setup(pyinstaller_bin, project_dir, payload_zip, uninstall_exe)
-
-    # Inno 是额外的安装包格式，不替换现有 tkinter 安装器；未安装时仅告警并继续。
-    inno_setup = step_build_inno_setup(project_dir) if args.inno else None
-
+    audit_bundle_cleanliness(ycode_dir)
     version = read_project_version(project_dir)
-    step4b_rename_setups(project_dir, version, args.cli_only)
+    generate_inno_wizard_bitmaps(project_dir, version)
+
+    step_build_inno_setup(project_dir, version, mode="cli")
+    if not args.cli_only:
+        step_build_inno_setup(project_dir, version, mode="full")
+
     if not args.no_split_parts:
         step4c_make_release_parts(project_dir, version, args.cli_only)
-    step5_summary(project_dir, args.cli_only, version, inno_setup=inno_setup)
+    step5_summary(project_dir, args.cli_only, version)
 
 
 if __name__ == "__main__":
