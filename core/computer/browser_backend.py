@@ -944,6 +944,35 @@ class _WorkerProcessTransport:
 
 
 _JOB_HANDLE = None
+_JOB_KERNEL32 = None
+
+
+def _job_kernel32():
+    """Return a private kernel32 handle with explicit 64-bit-safe JobObject signatures."""
+    global _JOB_KERNEL32
+    if _JOB_KERNEL32 is not None:
+        return _JOB_KERNEL32
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    _JOB_KERNEL32 = kernel32
+    return _JOB_KERNEL32
 
 
 def _create_kill_on_close_job():
@@ -952,7 +981,7 @@ def _create_kill_on_close_job():
     import ctypes
     from ctypes import wintypes
 
-    kernel32 = ctypes.windll.kernel32
+    kernel32 = _job_kernel32()
 
     class _IO_COUNTERS(ctypes.Structure):
         _fields_ = [
@@ -1001,21 +1030,21 @@ def _create_kill_on_close_job():
 
 
 def _assign_process_to_job(job, process_handle: int) -> bool:
-    import ctypes
-
-    return bool(ctypes.windll.kernel32.AssignProcessToJobObject(job, process_handle))
+    if sys.platform != "win32" or not job or not process_handle:
+        return False
+    return bool(_job_kernel32().AssignProcessToJobObject(job, int(process_handle)))
 
 
 def _terminate_job(job) -> None:
-    import ctypes
-
-    ctypes.windll.kernel32.TerminateJobObject(job, 1)
+    if sys.platform != "win32" or not job:
+        return
+    _job_kernel32().TerminateJobObject(job, 1)
 
 
 def _close_job_handle(job) -> None:
-    import ctypes
-
-    ctypes.windll.kernel32.CloseHandle(job)
+    if sys.platform != "win32" or not job:
+        return
+    _job_kernel32().CloseHandle(job)
 
 
 def _encode_worker_request(command_id: int, op: str, **payload) -> str:

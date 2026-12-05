@@ -21,6 +21,8 @@ dist/
 # 源码环境（core/prompt_loader.load_prompt）刻意只读 .md、不回退容器，因此本地
 # 开发完全不依赖此文件；把它提交反而会留下与源文件不一致的过期二进制风险。
 packaging/prompts.bin
+packaging/wizard_banner.bmp
+packaging/wizard_small.bmp
 
 # PyInstaller (auto-generated, never commit)
 # 注意：ycode.spec / ycode_setup.spec / ycode_uninstall.spec 是项目自定义配置，

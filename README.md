@@ -1,7 +1,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![Version 1.4.4](https://img.shields.io/badge/Version-1.4.4-green.svg)](core/version.py)
+[![Version 1.4.5](https://img.shields.io/badge/Version-1.4.5-green.svg)](core/version.py)
 
 # 星瑶 (Y-code)
 
@@ -227,41 +227,34 @@ venv\Scripts\python build_release.py --skip-frontend
 # 强制重新构建前端
 venv\Scripts\python build_release.py --rebuild-frontend
 
-# 只重建两个安装向导（复用现有载荷与卸载程序，约 2 分钟）
+# 只重建两个 Inno Setup 安装包（复用现有 dist/ycode 载荷）
 venv\Scripts\python build_release.py --setup-only
 ```
 
-产出物位于 `dist/` 下：`Y-code.exe`（GUI）、`ycode.exe`（CLI）、`XingYaoCode-{版本}.exe`（主安装包，文件名自动带版本号）、`ycode_uninstall.exe`（卸载向导）。详见 [docs/BUILD.md](docs/BUILD.md)。
+产出物位于 `dist/` 下：`Y-code.exe`（GUI）、`ycode.exe`（CLI）、`XingYaoCode-{版本}.exe`（主安装包，Inno Setup 6 构建且文件名自动带版本号）与 `Y-code-cli-{版本}.exe`（CLI 独立安装包）。详见 [docs/BUILD.md](docs/BUILD.md)。
 
 ## 📦 安装与卸载（Windows）
 
-发布产物是经典 Windows 安装程序样式（NSIS MUI2 风格）的图形化向导，白色顶部横幅 + 底部 上一步/下一步/取消 按钮组。
+发布产物使用 **Inno Setup 6**（`lzma2/max` 固实压缩）构建，提供高 DPI 自适应的现代标准 Windows 安装向导。
 
 ### 安装向导（`XingYaoCode-{版本}.exe`）
 
-页面流程：**欢迎 → 安装用户 → 路径与选项 → 安装中 → 完成**
-
-- **安装用户选择**：
+- **安装范围选择**：
 
 | 选项 | 安装位置 | 权限 | 卸载注册表 | PATH | 快捷方式 |
 |------|---------|------|-----------|------|---------|
-| 仅为我安装（推荐） | `%LOCALAPPDATA%\Programs\Y-code` | 无需管理员 | HKCU | 用户 PATH | 个人桌面 |
-| 为所有人安装 | `%ProgramFiles%\Y-code` | 需管理员（自动 UAC 提权重启） | HKLM | 系统 PATH | 公共桌面 |
+| 仅为我安装（推荐） | `%LOCALAPPDATA%\Programs\Y-code` | 无需管理员 | HKCU | 用户 PATH | 个人桌面与开始菜单 |
+| 为所有人安装 | `%ProgramFiles%\Y-code` | 需管理员（自动 UAC 提权） | HKLM | 系统 PATH | 公共桌面与开始菜单 |
 
-- **可选组件**：同时安装命令行版 CLI（默认勾选）、创建桌面快捷方式（默认勾选）
-- **重装检测**：检测到已有安装时自动沿用原安装范围与路径，锁定相关选项并提示覆盖安装
-- **秒开体验**：核心程序包以单文件 zip 载荷内嵌，双击几秒出界面（旧方案散文件需 20~95 秒）
+- **可选任务**：安装命令行版（`ycode` 命令）、创建桌面快捷方式；开始菜单入口始终创建
+- **升级兼容**：安装/卸载前自动温和关闭正在运行的 `Y-code` / `ycode` 进程；安装后原子播种干净的 `~/.ycode/config.json`（不覆盖已有配置），并自动清理旧版 tkinter 安装器遗留的快捷方式与卸载注册表项
 
-### 卸载向导（`ycode_uninstall.exe`，随安装包释放到安装目录）
+### 卸载
 
-同款经典样式的图形化向导：**欢迎 → 卸载选项 → 卸载中 → 完成**
+从「Windows 设置 → 应用 → 已安装的应用 → 星瑶Code」（或开始菜单「卸载 星瑶Code」）发起标准卸载：
 
-- 清理桌面快捷方式（GUI/CLI 及旧版 TUI 命名都尝试）、PATH、注册表卸载入口
-- 按安装范围自动适配：machine 安装会清理 HKLM 注册项、系统 PATH 与公共桌面（非管理员运行时自动 UAC 提权）
-- 可选删除 `~/.ycode` 用户配置与历史会话（默认保留，重装后可继续使用）
-- 完成后退出向导自动自销毁，清空安装目录残留
-
-也可从「Windows 设置 → 应用 → 已安装的应用 → Y-code」发起卸载。
+- 按安装清单完整删除程序文件、快捷方式及本安装器写入的 `PATH` 注册表项
+- 默认保留 `~/.ycode` 用户配置与历史会话，重装后可继续使用
 
 ## ⌨️ 斜杠命令（CLI）
 

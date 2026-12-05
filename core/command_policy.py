@@ -2,6 +2,7 @@ import fnmatch
 import os
 import re
 import shlex
+import sys
 
 from collections.abc import Mapping
 
@@ -349,16 +350,483 @@ def _dangerous_powershell_delete(segment, *, workdir=None, home=None):
     return recursive and forceful and (root_target or protected_target)
 
 
-def is_dangerous_command(command: str, *, workdir=None, home=None) -> bool:
+_PROTECTED_SELF_PROCESS_NAMES = frozenset({"y-code", "ycode", "xingyaocode"})
+
+
+def _normalize_process_name(raw: str) -> str:
+    text = str(raw or "").strip().strip("\"'")
+    if not text:
+        return ""
+    name = os.path.basename(text).lower()
+    if name.endswith(".exe"):
+        name = name[:-4]
+    return name
+
+
+def _protected_process_names(self_exe: str | None = None) -> frozenset[str]:
+    names = set(_PROTECTED_SELF_PROCESS_NAMES)
+    exe_path = getattr(sys, "executable", "") if self_exe is None else self_exe
+    exe_name = _normalize_process_name(exe_path)
+    if exe_name:
+        names.add(exe_name)
+    return frozenset(names)
+
+
+def _matches_protected_process(target: str, protected_names: frozenset[str]) -> bool:
+    raw = str(target or "").strip().strip("\"'")
+    if not raw:
+        return False
+    norm = _normalize_process_name(raw)
+    if not norm:
+        return False
+    if any(ch in norm for ch in ("*", "?", "[")):
+        for name in protected_names:
+            if fnmatch.fnmatchcase(name, norm) or fnmatch.fnmatchcase(f"{name}.exe", norm):
+                return True
+        return False
+    return norm in protected_names
+
+
+def _parse_int_targets(raw: str) -> list[int]:
+    results: list[int] = []
+    for part in str(raw or "").split(","):
+        cleaned = part.strip().strip("\"'")
+        if not cleaned:
+            continue
+        try:
+            results.append(int(cleaned))
+        except ValueError:
+            continue
+    return results
+
+
+def _split_tokens_loose(command: str) -> list[str]:
+    try:
+        return shlex.split(command, posix=False)
+    except ValueError:
+        return str(command or "").split()
+
+
+def _strip_outer_quotes(text: str) -> str:
+    stripped = text.strip()
+    if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in {"'", '"'}:
+        return stripped[1:-1]
+    return stripped
+
+
+def _split_unquoted(text: str, *, pipes_only: bool = False) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < length else ""
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if pipes_only:
+                if ch == "|" and nxt != "|":
+                    parts.append("".join(buf).strip())
+                    buf.clear()
+                    i += 1
+                    continue
+                if ch == "|" and nxt == "|":
+                    buf.append("||")
+                    i += 2
+                    continue
+            else:
+                if (ch == "&" and nxt == "&") or (ch == "|" and nxt == "|"):
+                    parts.append("".join(buf).strip())
+                    buf.clear()
+                    i += 2
+                    continue
+                if ch in {";", "&"}:
+                    parts.append("".join(buf).strip())
+                    buf.clear()
+                    i += 1
+                    continue
+        buf.append(ch)
+        i += 1
+    parts.append("".join(buf).strip())
+    return [part for part in parts if part]
+
+
+def _unwrap_shell_wrapper(segment: str) -> str:
+    current = str(segment or "").strip()
+    for _ in range(4):
+        tokens = _split_tokens_loose(current)
+        if not tokens:
+            break
+        exe = _normalize_process_name(tokens[0])
+        if exe == "sudo" and len(tokens) > 1:
+            current = " ".join(tokens[1:]).strip()
+            continue
+        if exe == "cmd" and len(tokens) >= 3 and tokens[1].lower() in {"/c", "/k"}:
+            rest = tokens[2:]
+            current = _strip_outer_quotes(rest[0]) if len(rest) == 1 else " ".join(rest)
+            continue
+        if exe in {"powershell", "pwsh"} and len(tokens) >= 2:
+            value_flags = {
+                "-executionpolicy",
+                "-ep",
+                "-windowstyle",
+                "-w",
+                "-inputformat",
+                "-if",
+                "-outputformat",
+                "-of",
+                "-version",
+                "-v",
+                "-configurationname",
+                "-workingdirectory",
+                "-wd",
+            }
+            idx = 1
+            unwrapped = None
+            while idx < len(tokens):
+                flag = tokens[idx].strip("\"'").lower()
+                if flag in {"-command", "-c"}:
+                    rest = tokens[idx + 1 :]
+                    if rest:
+                        unwrapped = (
+                            _strip_outer_quotes(rest[0])
+                            if len(rest) == 1
+                            else " ".join(rest)
+                        )
+                    break
+                if flag in value_flags:
+                    idx += 2
+                    continue
+                if flag.startswith("-"):
+                    idx += 1
+                    continue
+                break
+            if unwrapped is not None:
+                current = unwrapped.strip()
+                continue
+        if exe in _SHELL_EXECUTABLES and len(tokens) >= 3 and tokens[1].lower() == "-c":
+            rest = tokens[2:]
+            current = _strip_outer_quotes(rest[0]) if len(rest) == 1 else " ".join(rest)
+            continue
+        break
+    return current
+
+
+def _dangerous_stop_process_args(
+    args: list[str], *, self_pid: int, protected_names: frozenset[str]
+) -> bool:
+    expect_kind: str | None = None
+    saw_named_target = False
+    skip_value_flags = {
+        "-erroraction",
+        "-ea",
+        "-warningaction",
+        "-wa",
+        "-informationaction",
+        "-infa",
+        "-outvariable",
+        "-ov",
+        "-errorvariable",
+        "-ev",
+        "-inputobject",
+    }
+    for token in args:
+        cleaned = token.strip().strip("\"'")
+        lower = cleaned.lower()
+        if not cleaned:
+            continue
+        if lower in {"-id", "-pid", "/id", "/pid"}:
+            expect_kind = "id"
+            saw_named_target = True
+            continue
+        if lower.startswith(("-id:", "-pid:", "/id:", "/pid:")):
+            suffix = cleaned.split(":", 1)[1]
+            if self_pid in _parse_int_targets(suffix):
+                return True
+            expect_kind = None
+            saw_named_target = True
+            continue
+        if lower in {"-name", "-processname", "/name", "/processname"}:
+            expect_kind = "name"
+            saw_named_target = True
+            continue
+        if lower.startswith(("-name:", "-processname:", "/name:", "/processname:")):
+            suffix = cleaned.split(":", 1)[1]
+            if any(
+                _matches_protected_process(item, protected_names)
+                for item in suffix.split(",")
+            ):
+                return True
+            expect_kind = None
+            saw_named_target = True
+            continue
+        if lower in skip_value_flags:
+            expect_kind = "skip"
+            continue
+        if lower.startswith("-"):
+            expect_kind = None
+            continue
+        if expect_kind == "skip":
+            expect_kind = None
+            continue
+        if expect_kind == "id":
+            if self_pid in _parse_int_targets(cleaned):
+                return True
+            expect_kind = None
+            continue
+        if expect_kind == "name":
+            if any(
+                _matches_protected_process(item, protected_names)
+                for item in cleaned.split(",")
+            ):
+                return True
+            expect_kind = None
+            continue
+        if not saw_named_target and self_pid in _parse_int_targets(cleaned):
+            return True
+    return False
+
+
+def _dangerous_self_kill_command(
+    cmd_text: str, *, self_pid: int, protected_names: frozenset[str]
+) -> bool:
+    tokens = _split_tokens_loose(cmd_text)
+    while tokens and _normalize_process_name(tokens[0]) == "sudo":
+        tokens = tokens[1:]
+    if not tokens:
+        return False
+    exe = _normalize_process_name(tokens[0])
+    args = tokens[1:]
+
+    if exe == "taskkill":
+        expect_kind: str | None = None
+        for token in args:
+            cleaned = token.strip().strip("\"'")
+            lower = cleaned.lower()
+            if not cleaned:
+                continue
+            if lower in {"/pid", "-pid"}:
+                expect_kind = "pid"
+                continue
+            if lower.startswith(("/pid:", "-pid:")):
+                suffix = cleaned.split(":", 1)[1]
+                if self_pid in _parse_int_targets(suffix):
+                    return True
+                expect_kind = None
+                continue
+            if lower in {"/im", "-im"}:
+                expect_kind = "im"
+                continue
+            if lower.startswith(("/im:", "-im:")):
+                suffix = cleaned.split(":", 1)[1]
+                if _matches_protected_process(suffix, protected_names):
+                    return True
+                expect_kind = None
+                continue
+            if expect_kind == "pid":
+                if self_pid in _parse_int_targets(cleaned):
+                    return True
+                expect_kind = None
+                continue
+            if expect_kind == "im":
+                if _matches_protected_process(cleaned, protected_names):
+                    return True
+                expect_kind = None
+                continue
+        return False
+
+    if exe in {"stop-process", "spps"}:
+        return _dangerous_stop_process_args(
+            args, self_pid=self_pid, protected_names=protected_names
+        )
+
+    if exe == "kill":
+        if any(
+            token.strip("\"'").lower().split(":", 1)[0]
+            in {"-id", "-pid", "-name", "-processname"}
+            for token in args
+        ):
+            return _dangerous_stop_process_args(
+                args, self_pid=self_pid, protected_names=protected_names
+            )
+        after_double_dash = False
+        saw_signal = False
+        skip_next = False
+        for token in args:
+            cleaned = token.strip().strip("\"'")
+            if not cleaned:
+                continue
+            if skip_next:
+                skip_next = False
+                continue
+            if not after_double_dash:
+                if cleaned == "--":
+                    after_double_dash = True
+                    continue
+                lower = cleaned.lower()
+                if lower in {"-s", "-signal", "--signal"}:
+                    saw_signal = True
+                    skip_next = True
+                    continue
+                if lower.startswith("--signal="):
+                    saw_signal = True
+                    continue
+                if cleaned.startswith("-") and cleaned != "-1" and not saw_signal:
+                    saw_signal = True
+                    continue
+            for val in _parse_int_targets(cleaned):
+                if val in {self_pid, 0, -1}:
+                    return True
+        return False
+
+    if exe in {"pkill", "killall"}:
+        value_flags = {"-u", "-g", "-t", "-p", "-s", "--signal"}
+        skip_next = False
+        full_cmdline = False
+        for token in args:
+            cleaned = token.strip().strip("\"'")
+            if not cleaned:
+                continue
+            if skip_next:
+                skip_next = False
+                continue
+            if cleaned in {"-F", "--pidfile"}:
+                skip_next = True
+                continue
+            if cleaned == "-f" or cleaned == "--full":
+                full_cmdline = True
+                continue
+            if cleaned.lower() in value_flags:
+                skip_next = True
+                continue
+            if cleaned.startswith("-"):
+                continue
+            if _matches_protected_process(cleaned, protected_names):
+                return True
+            if full_cmdline:
+                lowered = cleaned.lower()
+                if any(name in lowered for name in protected_names):
+                    return True
+        return False
+
+    return False
+
+
+def _get_process_targets_self(
+    cmd_text: str, *, self_pid: int, protected_names: frozenset[str]
+) -> bool:
+    tokens = _split_tokens_loose(cmd_text)
+    if not tokens or _normalize_process_name(tokens[0]) not in {"get-process", "gps", "ps"}:
+        return False
+    expect_kind: str | None = None
+    saw_named_target = False
+    for token in tokens[1:]:
+        cleaned = token.strip().strip("\"'")
+        lower = cleaned.lower()
+        if not cleaned:
+            continue
+        if lower in {"-id", "-pid"}:
+            expect_kind = "id"
+            saw_named_target = True
+            continue
+        if lower.startswith(("-id:", "-pid:")):
+            if self_pid in _parse_int_targets(cleaned.split(":", 1)[1]):
+                return True
+            expect_kind = None
+            saw_named_target = True
+            continue
+        if lower in {"-name", "-processname"}:
+            expect_kind = "name"
+            saw_named_target = True
+            continue
+        if lower.startswith(("-name:", "-processname:")):
+            if any(
+                _matches_protected_process(item, protected_names)
+                for item in cleaned.split(":", 1)[1].split(",")
+            ):
+                return True
+            expect_kind = None
+            saw_named_target = True
+            continue
+        if lower.startswith("-"):
+            expect_kind = None
+            continue
+        if expect_kind == "id":
+            if self_pid in _parse_int_targets(cleaned):
+                return True
+            expect_kind = None
+            continue
+        if expect_kind == "name" or not saw_named_target:
+            if any(
+                _matches_protected_process(item, protected_names)
+                for item in cleaned.split(",")
+            ):
+                return True
+            expect_kind = None
+    return False
+
+
+def _dangerous_self_kill_pipeline(
+    segment: str, *, self_pid: int, protected_names: frozenset[str]
+) -> bool:
+    unwrapped = _unwrap_shell_wrapper(segment)
+    for sub_stmt in _split_unquoted(unwrapped):
+        stages = _split_unquoted(sub_stmt, pipes_only=True)
+        if any(
+            _dangerous_self_kill_command(
+                stage, self_pid=self_pid, protected_names=protected_names
+            )
+            for stage in stages
+        ):
+            return True
+        if len(stages) >= 2:
+            has_kill_sink = any(
+                (_split_tokens_loose(stage) and _normalize_process_name(_split_tokens_loose(stage)[0]) in {"stop-process", "spps", "kill"})
+                for stage in stages[1:]
+            )
+            if has_kill_sink and any(
+                _get_process_targets_self(
+                    stage, self_pid=self_pid, protected_names=protected_names
+                )
+                for stage in stages[:-1]
+            ):
+                return True
+    return False
+
+
+def is_dangerous_command(
+    command: str,
+    *,
+    workdir=None,
+    home=None,
+    self_pid: int | None = None,
+    self_exe: str | None = None,
+) -> bool:
     text = str(command or "").strip()
     if not text:
         return False
     if any(pattern.search(text) for pattern in _CATASTROPHIC_COMMAND_PATTERNS):
         return True
+    resolved_pid = os.getpid() if self_pid is None else int(self_pid)
+    protected_names = _protected_process_names(self_exe)
     return any(
         _dangerous_rm(segment, workdir=workdir, home=home)
         or _dangerous_windows_delete(segment, workdir=workdir, home=home)
         or _dangerous_powershell_delete(segment, workdir=workdir, home=home)
+        or _dangerous_self_kill_pipeline(
+            segment, self_pid=resolved_pid, protected_names=protected_names
+        )
         for segment in _shell_segments(text)
     )
 

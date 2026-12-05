@@ -1,6 +1,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![Version 1.4.4](https://img.shields.io/badge/Version-1.4.4-green.svg)](core/version.py)
+[![Version 1.4.5](https://img.shields.io/badge/Version-1.4.5-green.svg)](core/version.py)
 
 # Xingyao (Y-code)
 
@@ -218,41 +218,34 @@ venv\Scripts\python build_release.py --skip-frontend
 # Force a frontend rebuild
 venv\Scripts\python build_release.py --rebuild-frontend
 
-# Rebuild only the two install wizards (reuses existing payloads and uninstaller, ~2 min)
+# Rebuild only the Inno Setup installers (reuses existing dist/ycode payload)
 venv\Scripts\python build_release.py --setup-only
 ```
 
-Artifacts land in `dist/`: `Y-code.exe` (GUI), `ycode.exe` (CLI), `XingYaoCode-{version}.exe` (main installer, version number included automatically), and `ycode_uninstall.exe` (uninstall wizard). See [docs/BUILD.md](docs/BUILD.md) for details.
+Artifacts land in `dist/`: `Y-code.exe` (GUI), `ycode.exe` (CLI), `XingYaoCode-{version}.exe` (main installer built with Inno Setup 6, version number included automatically), and `Y-code-cli-{version}.exe` (standalone CLI installer). See [docs/BUILD.md](docs/BUILD.md) for details.
 
 ## 📦 Install and Uninstall (Windows)
 
-The release artifact is a graphical wizard in classic Windows installer style (NSIS MUI2), with a white header banner and Back / Next / Cancel buttons at the bottom.
+The release artifacts are built with **Inno Setup 6** (`lzma2/max` solid compression) and provide a DPI-aware modern Windows installation wizard.
 
 ### Installer (`XingYaoCode-{version}.exe`)
 
-Page flow: **Welcome → Install user → Path and options → Installing → Finished**
-
-- **Install-user selection**:
+- **Install-scope selection**:
 
 | Option | Install location | Privileges | Uninstall registry | PATH | Shortcuts |
 |------|---------|------|-----------|------|---------|
-| Install for me only (recommended) | `%LOCALAPPDATA%\Programs\Y-code` | No admin required | HKCU | User PATH | Personal desktop |
-| Install for all users | `%ProgramFiles%\Y-code` | Admin required (auto UAC elevation restart) | HKLM | System PATH | Public desktop |
+| Install for me only (recommended) | `%LOCALAPPDATA%\Programs\Y-code` | No admin required | HKCU | User PATH | Personal desktop & Start Menu |
+| Install for all users | `%ProgramFiles%\Y-code` | Admin required (auto UAC elevation) | HKLM | System PATH | Public desktop & Start Menu |
 
-- **Optional components**: Install the CLI alongside (checked by default) and create desktop shortcuts (checked by default).
-- **Reinstall detection**: Detects an existing installation, reuses its scope and path, locks the relevant options, and offers a overwrite install.
-- **Instant launch**: The core program package is embedded as a single-file zip payload, so the window appears in seconds after a double-click (the old scattered-file approach took 20–95 seconds).
+- **Optional tasks**: Install the CLI (`ycode` command) and create a desktop shortcut; Start Menu shortcuts are always created.
+- **Upgrade compatibility**: Gracefully closes running `Y-code` / `ycode` processes before install or uninstall, atomically seeds `~/.ycode/config.json` without overwriting existing settings, and cleans up legacy shortcuts and uninstall registry entries left by earlier tkinter installers.
 
-### Uninstaller (`ycode_uninstall.exe`, released into the install directory with the installer)
+### Uninstall
 
-A graphical wizard in the same classic style: **Welcome → Uninstall options → Uninstalling → Finished**
+Uninstall from "Windows Settings → Apps → Installed apps → 星瑶Code" (or the Start Menu "卸载 星瑶Code" entry):
 
-- Cleans desktop shortcuts (trying GUI/CLI and legacy TUI names), PATH, and registry uninstall entries.
-- Adapts to the install scope: a machine-wide install cleans HKLM entries, the system PATH, and the public desktop (auto UAC elevation when not running as admin).
-- Optionally deletes the `~/.ycode` user configuration and session history (kept by default so a reinstall can resume).
-- The wizard self-destructs on exit, clearing leftovers in the install directory.
-
-You can also uninstall from "Windows Settings → Apps → Installed apps → Y-code".
+- Cleanly removes installed files, shortcuts, and installer-managed `PATH` entries using the Inno Setup uninstall manifest.
+- Keeps `~/.ycode` user configuration and session history intact so a reinstall can resume.
 
 ## ⌨️ Slash Commands (CLI)
 

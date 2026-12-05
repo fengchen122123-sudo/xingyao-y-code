@@ -1301,3 +1301,26 @@ def test_remote_call_checks_admission_atomically_inside_transport_send(tmp_path)
         )
     assert raised.value.code == "computer_cancelled"
     assert sent_ops == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows JobObject API")
+def test_job_kernel32_declares_64bit_safe_signatures_and_creates_job():
+    import ctypes
+    from ctypes import wintypes
+
+    from core.computer.browser_backend import (
+        _close_job_handle,
+        _create_kill_on_close_job,
+        _job_kernel32,
+    )
+
+    kernel32 = _job_kernel32()
+    assert kernel32.CreateJobObjectW.restype is wintypes.HANDLE
+    assert kernel32.CreateJobObjectW.argtypes == [ctypes.c_void_p, wintypes.LPCWSTR]
+    assert kernel32.AssignProcessToJobObject.argtypes == [wintypes.HANDLE, wintypes.HANDLE]
+    assert kernel32.TerminateJobObject.argtypes == [wintypes.HANDLE, wintypes.UINT]
+    assert kernel32.CloseHandle.argtypes == [wintypes.HANDLE]
+
+    job = _create_kill_on_close_job()
+    assert job
+    _close_job_handle(job)

@@ -684,3 +684,27 @@ def test_periodic_install_supports_multiple_windows_independently(monkeypatch):
     assert frameless.enable_native_window_behaviors(form3) is True
     assert 303 not in frameless._PERIODIC_TIMERS
     assert len(created_timers) == 2
+
+
+def test_handle_to_int_prefers_64bit_and_falls_back_to_32bit():
+    big_handle = (1 << 40) + 0x1234
+    h64 = SimpleNamespace(
+        ToInt64=lambda: big_handle,
+        ToInt32=lambda: (_ for _ in ()).throw(AssertionError("should prefer ToInt64")),
+    )
+    h32 = SimpleNamespace(ToInt32=lambda: 456)
+
+    assert frameless._handle_to_int(h64) == big_handle
+    assert frameless._handle_to_int(h32) == 456
+    assert frameless._handle_to_int(None) == 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows EnumChildWindows signature")
+def test_enum_child_windows_signature_declared():
+    assert frameless._u32 is not None
+    assert frameless._u32.EnumChildWindows.argtypes == [
+        frameless._HWND,
+        frameless._ENUM_WINDOWS_PROC,
+        frameless._LPARAM,
+    ]
+    assert frameless._u32.EnumChildWindows.restype is frameless._BOOL

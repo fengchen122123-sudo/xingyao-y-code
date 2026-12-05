@@ -133,3 +133,59 @@ def test_legit_commands_not_caught_by_hardening():
         "echo hello | python -c \"import sys; print(sys.stdin.read())\"",
     ):
         assert not is_dangerous_command(command), command
+
+
+def test_self_kill_commands_are_rejected():
+    self_pid = 43210
+    frozen_exe = r"C:\Program Files\Y-code\Y-code.exe"
+    frozen_cases = (
+        f"taskkill /F /PID {self_pid}",
+        f"taskkill.exe /pid:{self_pid} /t",
+        "taskkill /F /IM Y-code.exe",
+        "taskkill /F /IM ycode.exe",
+        "taskkill /F /IM XingYaoCode.exe",
+        "taskkill /F /IM *",
+        "taskkill /F /IM *.exe",
+        "taskkill /F /IM Y-*",
+        f"Stop-Process -Id {self_pid} -Force",
+        "Stop-Process -Name Y-code -Force",
+        "Stop-Process -Name foo,Y-code",
+        "Get-Process Y-code | Stop-Process -Force",
+        f"Get-Process -Id {self_pid} | Stop-Process",
+        'powershell -Command "taskkill /F /IM Y-code.exe"',
+        f'cmd /c "taskkill /F /PID {self_pid}"',
+        f"kill -9 {self_pid}",
+        "pkill -f Y-code",
+        "killall ycode",
+    )
+    for command in frozen_cases:
+        assert is_dangerous_command(
+            command, self_pid=self_pid, self_exe=frozen_exe
+        ), command
+
+    # 源码环境运行下，当前解释器 python.exe 也受保护
+    assert is_dangerous_command(
+        "taskkill /F /IM python.exe",
+        self_pid=self_pid,
+        self_exe=r"E:\fch\Y-code_tui\venv\Scripts\python.exe",
+    )
+
+
+def test_unrelated_process_kill_commands_are_not_rejected():
+    self_pid = 43210
+    frozen_exe = r"C:\Program Files\Y-code\Y-code.exe"
+    safe_cases = (
+        "taskkill /F /PID 99999",
+        "taskkill /F /IM node.exe",
+        "taskkill /F /IM python.exe",
+        "Stop-Process -Id 1234",
+        "Stop-Process -Name notepad -Force",
+        "Get-Process node | Stop-Process",
+        "kill -9 99999",
+        "pkill -f my_worker.py",
+        'echo "taskkill /F /IM Y-code.exe"',
+    )
+    for command in safe_cases:
+        assert not is_dangerous_command(
+            command, self_pid=self_pid, self_exe=frozen_exe
+        ), command

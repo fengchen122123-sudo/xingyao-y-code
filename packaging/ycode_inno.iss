@@ -1,17 +1,43 @@
-; 星瑶Code 的 Inno Setup 安装脚本。
-; 从 packaging 目录解析相对路径；编译前需要先生成 ..\dist\ycode。
+﻿; 星瑶Code 的 Inno Setup 安装脚本。
+; 从 packaging 目录解析相对路径；编译前需要先生成 ..\dist\ycode 与向导位图。
+
+#ifndef AppVersion
+  #define AppVersion "1.4.5"
+#endif
+#ifndef VersionInfoVersion
+  #define VersionInfoVersion "1.4.5.0"
+#endif
+#ifndef InstallMode
+  #define InstallMode "full"
+#endif
+#ifndef OutputBaseFilename
+  #if InstallMode == "cli"
+    #define OutputBaseFilename "Y-code-cli-" + AppVersion
+  #else
+    #define OutputBaseFilename "XingYaoCode-" + AppVersion
+  #endif
+#endif
 
 [Setup]
 ; 固定 AppId 用于升级识别；花括号在 Inno 指令中需要写成双花括号。
 AppId={{F2C3B7A4-93B8-49E7-8F6F-9C5C5E9C143E}
+#if InstallMode == "cli"
+AppName=星瑶Code CLI
+AppVerName=星瑶Code CLI {#AppVersion}
+VersionInfoDescription=星瑶Code CLI Setup
+VersionInfoProductName=星瑶Code CLI
+UninstallDisplayName=星瑶Code CLI
+#else
 AppName=星瑶Code
-AppVersion=1.4.4
-AppVerName=星瑶Code 1.4.4
-AppPublisher=星瑶
-VersionInfoVersion=1.4.4.0
-VersionInfoCompany=星瑶
+AppVerName=星瑶Code {#AppVersion}
 VersionInfoDescription=星瑶Code Setup
 VersionInfoProductName=星瑶Code
+UninstallDisplayName=星瑶Code
+#endif
+AppVersion={#AppVersion}
+AppPublisher=星瑶
+VersionInfoVersion={#VersionInfoVersion}
+VersionInfoCompany=星瑶
 
 ; 默认用户级安装；用户可在对话框中切换为需要 UAC 的机器级安装。
 ; {autopf} 会按安装范围映射到 Program Files 或 %LOCALAPPDATA%\Programs。
@@ -20,43 +46,55 @@ PrivilegesRequiredOverridesAllowed=dialog
 DefaultDirName={autopf}\Y-code
 DefaultGroupName=星瑶Code
 
-; 安装包输出与压缩设置。
+; 安装包输出与压缩设置（对齐星渊：lzma2/max 固实压缩 + 64 位架构）。
 OutputDir=..\dist
-OutputBaseFilename=XingYaoCode-inno
-Compression=lzma2
+OutputBaseFilename={#OutputBaseFilename}
+Compression=lzma2/max
 SolidCompression=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 CloseApplications=yes
+RestartApplications=no
 
-; 安装器、卸载入口及向导侧栏使用星瑶品牌资源。
+; 安装器、卸载入口及向导侧栏使用星瑶品牌资源（向导位图由 build_release.py 现场绘制）。
 SetupIconFile=..\assets\ycode.ico
 UninstallDisplayIcon={app}\Y-code.exe
-WizardImageFile=..\assets\ycode-logo-168.png
-; 原图是 168×168 方形，居中显示以免拉伸成竖长侧栏图片。
-WizardImageStretch=no
+WizardImageFile=wizard_banner.bmp
+WizardSmallImageFile=wizard_small.bmp
+WizardImageStretch=yes
 
 [Languages]
-; 同时提供简体中文与英文安装界面。
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+; 使用内置简体中文语言文件与英文默认界面，不依赖编译机编译器目录。
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+#if InstallMode != "cli"
 [Tasks]
 ; 桌面入口和命令行入口相互独立，开始菜单入口始终安装。
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："
 Name: "cli"; Description: "安装命令行版（ycode 命令）"; GroupDescription: "附加任务："
+#endif
 
 [Files]
+#if InstallMode == "cli"
+; CLI 独立安装模式：包含 ycode.exe 及共享运行库，排除旧自写卸载器与配置文件。
+Source: "..\dist\ycode\*"; DestDir: "{app}"; Excludes: "Y-code-uninstall.exe,config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+#else
 ; GUI 及 onedir 运行库；命令行 EXE 由下面的独立条目按任务选择安装。
-Source: "..\dist\ycode\*"; DestDir: "{app}"; Excludes: "Y-code-uninstall.exe,ycode.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\ycode\*"; DestDir: "{app}"; Excludes: "Y-code-uninstall.exe,ycode.exe,config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\dist\ycode\ycode.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: IsTaskSelected('cli')
+#endif
 
 [InstallDelete]
 ; 旧版自写卸载器不能混入 Inno 管理的安装目录。
 Type: files; Name: "{app}\Y-code-uninstall.exe"
 
+#if InstallMode != "cli"
 [Icons]
 ; 标准程序组入口，由 {group} 自动适配用户级或机器级开始菜单。
 Name: "{group}\星瑶code"; Filename: "{app}\Y-code.exe"; WorkingDir: "{app}"
+Name: "{group}\卸载 星瑶Code"; Filename: "{uninstallexe}"
 ; 按需求在开始菜单 Programs 根目录创建对应范围的入口。
 Name: "{userprograms}\星瑶code"; Filename: "{app}\Y-code.exe"; WorkingDir: "{app}"; Check: not IsAdminInstallMode
 Name: "{commonprograms}\星瑶code"; Filename: "{app}\Y-code.exe"; WorkingDir: "{app}"; Check: IsAdminInstallMode
@@ -65,7 +103,8 @@ Name: "{autodesktop}\星瑶code"; Filename: "{app}\Y-code.exe"; WorkingDir: "{ap
 
 [Run]
 ; 仅在交互式安装完成页提供启动选项，不等待应用退出。
-Filename: "{app}\Y-code.exe"; Description: "启动星瑶Code"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Y-code.exe"; Description: "立即运行 星瑶Code"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+#endif
 
 [Code]
 const
@@ -126,7 +165,7 @@ function WriteFile(hFile: LongWord; lpBuffer: AnsiString;
 function CloseHandle(hObject: LongWord): Longint;
   external 'CloseHandle@kernel32.dll stdcall';
 
-function GetPathRootKey: HKEY;
+function GetPathRootKey: Integer;
 begin
   if IsAdminInstallMode then
     Result := HKEY_LOCAL_MACHINE
@@ -142,7 +181,7 @@ begin
     Result := 'Environment';
 end;
 
-function GetStateRootKey: HKEY;
+function GetStateRootKey: Integer;
 begin
   Result := GetPathRootKey;
 end;
@@ -321,7 +360,7 @@ end;
 
 procedure SaveCliPathState(const InstallDir: String);
 var
-  RootKey: HKEY;
+  RootKey: Integer;
 begin
   // 代码写入的状态由卸载事件读取并清除；只保存非敏感的安装路径。
   RootKey := GetStateRootKey;
@@ -333,7 +372,7 @@ end;
 
 procedure DeleteCliPathState;
 var
-  RootKey: HKEY;
+  RootKey: Integer;
 begin
   RootKey := GetStateRootKey;
   RegDeleteValue(RootKey, StateSubKey, 'CLIPathEnabled');
@@ -343,7 +382,7 @@ end;
 
 procedure RemoveConfiguredCliPath;
 var
-  RootKey: HKEY;
+  RootKey: Integer;
   Enabled: LongWord;
   InstallDir, OldPath, NewPath: String;
   ValueType: LongWord;
@@ -372,12 +411,21 @@ begin
   end;
 end;
 
+function IsCliSelected: Boolean;
+begin
+#if InstallMode == "cli"
+  Result := True;
+#else
+  Result := IsTaskSelected('cli');
+#endif
+end;
+
 procedure ConfigureCliPath;
 var
   InstallDir, PathValue: String;
   ValueType: LongWord;
 begin
-  if not IsTaskSelected('cli') then
+  if not IsCliSelected then
   begin
     // 升级时若取消命令行版，同时清理由本安装器先前添加的 PATH。
     RemoveConfiguredCliPath;
@@ -484,6 +532,67 @@ begin
   end;
 end;
 
+procedure StopRunningYCode;
+var
+  ResultCode: Integer;
+  PSCmd: String;
+begin
+  PSCmd := '-NoProfile -NonInteractive -WindowStyle Hidden -Command "' +
+    'foreach ($name in @(''Y-code'', ''ycode'')) { ' +
+    '  Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object { ' +
+    '    try { $_.CloseMainWindow() | Out-Null } catch {} ' +
+    '  } ' +
+    '}; ' +
+    'for ($i = 0; $i -lt 15; $i++) { ' +
+    '  $alive = Get-Process -Name ''Y-code'',''ycode'' -ErrorAction SilentlyContinue; ' +
+    '  if (-not $alive) { break }; ' +
+    '  Start-Sleep -Milliseconds 100 ' +
+    '}; ' +
+    'Get-Process -Name ''Y-code'',''ycode'' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
+    'Start-Sleep -Milliseconds 300"';
+  Exec('powershell.exe', PSCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningYCode;
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  StopRunningYCode;
+  Result := True;
+end;
+
+procedure DeleteLegacyUninstallKey(RootKey: Integer; const KeyName: String);
+var
+  SubKey: String;
+begin
+  SubKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + KeyName;
+  if RegKeyExists(RootKey, SubKey) then
+  begin
+    if RegDeleteKeyIncludingSubkeys(RootKey, SubKey) then
+      Log('已移除旧版卸载注册表项：' + SubKey)
+    else
+      Log('无法移除旧版卸载注册表项：' + SubKey);
+  end;
+end;
+
+procedure DeleteLegacyUninstallKeys;
+begin
+  // 清理旧版 tkinter 安装器写入的卸载入口，避免升级后「已安装的应用」出现双条目。
+  DeleteLegacyUninstallKey(HKEY_CURRENT_USER, 'Y-code');
+  DeleteLegacyUninstallKey(HKEY_CURRENT_USER, 'Y-code-CLI');
+  DeleteLegacyUninstallKey(HKEY_CURRENT_USER, 'Y-code-TUI');
+  if IsAdminInstallMode then
+  begin
+    DeleteLegacyUninstallKey(HKEY_LOCAL_MACHINE, 'Y-code');
+    DeleteLegacyUninstallKey(HKEY_LOCAL_MACHINE, 'Y-code-CLI');
+    DeleteLegacyUninstallKey(HKEY_LOCAL_MACHINE, 'Y-code-TUI');
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
@@ -498,6 +607,11 @@ begin
       DeleteLegacyShortcuts;
     except
       Log('旧版快捷方式清理失败：' + GetExceptionMessage);
+    end;
+    try
+      DeleteLegacyUninstallKeys;
+    except
+      Log('旧版卸载注册表清理失败：' + GetExceptionMessage);
     end;
     try
       ConfigureCliPath;
@@ -521,6 +635,11 @@ begin
       DeleteLegacyShortcuts;
     except
       Log('卸载时旧版快捷方式清理失败：' + GetExceptionMessage);
+    end;
+    try
+      DeleteLegacyUninstallKeys;
+    except
+      Log('卸载时旧版卸载注册表清理失败：' + GetExceptionMessage);
     end;
     DeleteCliPathState;
   end;
