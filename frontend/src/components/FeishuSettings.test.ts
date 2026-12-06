@@ -206,17 +206,17 @@ describe('FeishuSettings', () => {
     expect(text).toContain('收不到消息时依次查');
   });
 
-  it('配置说明可折叠', async () => {
+  it('配置说明默认收起且可展开折叠', async () => {
     mockApi();
     const wrapper = mountPage();
     await flushPromises();
 
     const guide = () => wrapper.find('[data-test="feishu-guide"]');
-    expect(guide().attributes('style') || '').not.toContain('display: none');
-    await wrapper.find('[data-test="feishu-guide-toggle"]').trigger('click');
     expect(guide().attributes('style')).toContain('display: none');
     await wrapper.find('[data-test="feishu-guide-toggle"]').trigger('click');
     expect(guide().attributes('style') || '').not.toContain('display: none');
+    await wrapper.find('[data-test="feishu-guide-toggle"]').trigger('click');
+    expect(guide().attributes('style')).toContain('display: none');
   });
 
   it('配置检查清单反映当前完成度', async () => {

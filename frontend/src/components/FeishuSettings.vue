@@ -314,7 +314,7 @@ const saving = ref(false);
 const toggling = ref(false);
 const testing = ref(false);
 const showSecret = ref(false);
-const showGuide = ref(true);
+const showGuide = ref(false);
 const message = ref('');
 const messageBad = ref(false);
 
