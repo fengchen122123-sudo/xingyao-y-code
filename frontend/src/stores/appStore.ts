@@ -538,6 +538,7 @@ export type SubpageType = 'skills' | 'mcp' | 'plugins' | 'models' | 'automations
 // 星流工作流：导入结果（成功条目 / 失败原因，exists=同名已存在待确认覆盖）
 export interface WorkflowImportedItem { name: string; path: string; }
 export interface WorkflowImportFailure { name: string; error: string; exists?: boolean; }
+export interface FollowupSuggestion { label: string; prompt: string; }
 
 const speedTracker = new StreamingSpeedTracker();
 
@@ -705,6 +706,7 @@ export const useAppStore = defineStore('app', {
     fileTreeReqSeq: 0,
     workspacePromptSuggestions: [] as WorkspacePromptSuggestion[],
     workspacePromptReqSeq: 0,
+    followupSuggestions: [] as FollowupSuggestion[],
     usedSkills: [] as string[],
     turnUndoStates: {} as Record<string, TurnUndoStateSummary>,
     turnUndoReqSeq: 0,
@@ -1195,6 +1197,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       runtime.modelName = this.activeModelName;
       runtime.permMode = this.permissionMode;
       runtime.usedSkills = this.usedSkills;
+      runtime.followupSuggestions = this.followupSuggestions;
       runtime.historyHasMore = this.historyHasMore;
       runtime.historyOldestId = this.historyOldestId;
       runtime.navItems = this.navItems;
@@ -1255,6 +1258,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       if (runtime.tokenUsage) this.tokenUsage = runtime.tokenUsage;
       this.turnStartedAt = runtime.turnStartedAt || 0;
       this.usedSkills = runtime.usedSkills || [];
+      this.followupSuggestions = runtime.followupSuggestions ?? [];
       // 模型选择随会话即时恢复（不等后端 switch_session 响应）：该会话显式
       // 选过模型才恢复，且该模型仍存在（未被删除）；否则保持当前值，
       // 由后端响应校正为该会话落库的绑定模型
@@ -4333,6 +4337,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.currentStreamingText = '';
       this.currentThinkingText = '';
       this.subagentTasks = [];
+      this.followupSuggestions = [];
       this.planData = { title: '', items: [], progress: 0 };
       this.tokenUsage = emptyTokenUsage();
       this.running = false;
@@ -4377,6 +4382,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.currentStreamingText = '';
       this.currentThinkingText = '';
       this.subagentTasks = [];
+      this.followupSuggestions = [];
       this.planData = { title: '', items: [], progress: 0 };
       this.tokenUsage = emptyTokenUsage();
       this.running = false;
@@ -5048,6 +5054,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
 
     async stopCurrentTurn() {
       const sessionName = this.currentSessionName;
+      this.followupSuggestions = [];
       const api = this._api();
       if (!api) return;
       // T12 修复：若后端未回发 turn_cancelled（进程异常退出/事件丢失），
@@ -5181,6 +5188,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       const willQueue = this.runningSessions.includes(this.currentSessionName);
       const attachList = (attachments || []).filter(p => p && p.trim());
       if (!text.trim() && !attachList.length) return;
+      this.followupSuggestions = [];
       const api = window.pywebview && window.pywebview.api;
       if (!api) {
         this.messages.push({ role: 'user', content: text.trim() });
@@ -5378,6 +5386,11 @@ navItems: [] as Array<{ id: number; preview: string }>,
         : this._getSessionRuntime(sessionName).messages;
       const idx = view.findIndex(m => m._msg_id === msgId);
       if (idx >= 0) view.splice(idx);
+      if (this.currentSessionName === sessionName) {
+        this.followupSuggestions = [];
+      } else {
+        this._getSessionRuntime(sessionName).followupSuggestions = [];
+      }
       // 本地历史已截断：右侧红点导航的索引要同步少掉被截断的条目，
       // 否则已删除的消息还能在导轨里点进去（索引是后端按库重建的）
       void this.refreshNavIndex(sessionName);
@@ -5942,6 +5955,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
         }
         this.running = true;
         this.usedSkills = [];
+        this.followupSuggestions = [];
         this.resumePlan = null;
         this.resumeBlockers = [];
         this.streamingSpeed = 0;
@@ -6480,6 +6494,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.currentStreamingText = '';
         this.currentThinkingText = '';
         this.subagentTasks = [];
+        this.followupSuggestions = [];
         this.refreshTokenUsage();
         // 对话结束后消息数已变化，刷新侧栏会话列表（否则计数停留在启动快照）
         this.refreshSessions();
@@ -6502,6 +6517,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.currentStreamingText = '';
         this.currentThinkingText = '';
         this.subagentTasks = [];
+        this.followupSuggestions = [];
         this.refreshTokenUsage();
         this.refreshSessions();
         void this.refreshNavIndex(eventSession || undefined);
@@ -6535,12 +6551,27 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.currentStreamingText = '';
         this.currentThinkingText = '';
         this.subagentTasks = [];
+        this.followupSuggestions = [];
         // Low 修复：turn_error 也补一次会话列表刷新（此前仅在公共终态块中
         // 按 runningSessions 为空兜底，与 turn_finish 重复且 turn_error 无覆盖）
         this.refreshSessions();
         void this.refreshNavIndex(eventSession || undefined);
         this._setSessionStatusDot(eventSession, 'red');
         void this.loadResumePlan(eventSession || this.currentSessionName);
+      } else if (type === 'followup_suggestions') {
+        if (!this.running) {
+          const rawItems = Array.isArray(data.items) ? data.items : [];
+          const normalized: FollowupSuggestion[] = [];
+          for (const raw of rawItems) {
+            if (!raw || typeof raw !== 'object') continue;
+            const label = String((raw as any).label || '').trim();
+            const prompt = String((raw as any).prompt || label).trim();
+            if (!label || !prompt) continue;
+            normalized.push({ label, prompt });
+            if (normalized.length >= 3) break;
+          }
+          this.followupSuggestions = normalized;
+        }
       } else if (type === 'token_usage') {
         this.tokenUsage = normalizeTokenUsage(data);
       } else if (type === 'token_usage_updated') {
@@ -7555,6 +7586,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
           this.currentStreamingText = '';
           this.currentThinkingText = '';
           this.usedSkills = [];
+          this.followupSuggestions = [];
           this._captureCurrentRuntime();
           this.notifyChat('已清空当前会话历史');
         } else {

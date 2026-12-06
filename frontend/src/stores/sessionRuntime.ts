@@ -1,4 +1,4 @@
-import type { ChatMessage } from './appStore';
+import type { ChatMessage, FollowupSuggestion } from './appStore';
 import type { PlanData, TokenUsage } from '../types/pywebview';
 import type { SubagentTaskSnapshot } from '../utils/toolTrace';
 import type { AttachmentItem } from '../types/composer';
@@ -23,6 +23,7 @@ export interface SessionRuntimeState {
   modelName?: string;
   permMode?: string;
   usedSkills?: string[];
+  followupSuggestions?: FollowupSuggestion[];
   streamingSpeed?: number;
   historyHasMore?: boolean;
   historyOldestId?: number | null;
@@ -54,6 +55,7 @@ export function createSessionRuntime(): SessionRuntimeState {
     thinkingText: '',
     running: false,
     subagentTasks: [],
+    followupSuggestions: [],
     planData: { title: '', items: [], progress: 0 },
   };
 }

@@ -149,6 +149,35 @@
         data-test="msg-metrics"
       >{{ tailMetricsText }}</span>
     </div>
+
+    <div v-if="followupChips.length" class="turn-followup-chips" data-test="turn-followup-chips">
+      <button
+        v-for="(chip, idx) in followupChips"
+        :key="`${idx}-${chip.label}`"
+        type="button"
+        class="turn-followup-chip"
+        data-test="turn-followup-chip"
+        :title="chip.prompt"
+        :disabled="sendingFollowup"
+        @click="sendFollowup(chip)"
+      >
+        <span class="tfc-label">{{ chip.label }}</span>
+        <svg
+          class="tfc-arrow"
+          width="11"
+          height="11"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5 12h14" /><path d="m12 5 7 7-7 7" />
+        </svg>
+      </button>
+    </div>
   </div>
 </template>
 
@@ -158,7 +187,7 @@ import AppIcon from './AppIcon.vue';
 import ChangedFilesPanel from './ChangedFilesPanel.vue';
 import FoldCard from './FoldCard.vue';
 import MessageBubble from './MessageBubble.vue';
-import { useAppStore } from '../stores/appStore';
+import { useAppStore, type FollowupSuggestion } from '../stores/appStore';
 import { formatDuration, formatTokenSpeed } from '../utils/tokenSpeed';
 import {
   collectFileChanges,
@@ -169,9 +198,11 @@ import {
 
 const props = withDefaults(defineProps<{
   group: TurnGroupInfo;
+  isLast?: boolean;
   runningElapsedText?: string;
   finalWorkTimeText?: string;
 }>(), {
+  isLast: false,
   runningElapsedText: '',
   finalWorkTimeText: '',
 });
@@ -401,6 +432,26 @@ async function regenerateTurn() {
     await store.editUserMessage(u, text, paths);
   } finally {
     regenerating.value = false;
+  }
+}
+
+const sendingFollowup = ref(false);
+const followupChips = computed(() => {
+  if (!props.isLast || props.group.running || store.running) return [];
+  if (props.group.state !== 'completed' || turnCancelled.value || !hasAssistant.value) return [];
+  return store.followupSuggestions || [];
+});
+
+async function sendFollowup(chip: FollowupSuggestion) {
+  if (sendingFollowup.value || store.running) return;
+  const prompt = String(chip.prompt || chip.label || '').trim();
+  if (!prompt) return;
+  sendingFollowup.value = true;
+  store.followupSuggestions = [];
+  try {
+    await store.sendMessage(prompt);
+  } finally {
+    sendingFollowup.value = false;
   }
 }
 </script>
@@ -635,5 +686,63 @@ async function regenerateTurn() {
   font-variant-numeric: tabular-nums;
   font-size: 12px;
   color: var(--xy-text-3, var(--text-faint));
+}
+.turn-followup-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+  animation: tfc-fadein 0.18s ease-out;
+}
+.turn-followup-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  max-width: 100%;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--xy-border, var(--border));
+  background: var(--xy-bg, var(--bg));
+  color: var(--xy-text, var(--text));
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.turn-followup-chip:hover:not(:disabled) {
+  background: var(--xy-surface, var(--bg2));
+  border-color: var(--xy-border-strong, var(--text-faint));
+}
+.turn-followup-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.tfc-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tfc-arrow {
+  flex-shrink: 0;
+  color: var(--xy-text-3, var(--text-faint));
+  transition: transform 0.15s, color 0.15s;
+}
+.turn-followup-chip:hover:not(:disabled) .tfc-arrow {
+  color: var(--xy-text, var(--text));
+  transform: translateX(2px);
+}
+@keyframes tfc-fadein {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 </style>

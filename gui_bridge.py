@@ -5159,6 +5159,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         except Exception:
             logger.warning("授权/沙盒放行随改名迁移失败 (%s -> %s)", old_name, final_name, exc_info=True)
         self._migrate_goal_state(old_name, final_name)
+        self._migrate_followup_state(old_name, final_name)
         if holds_turn_start_lock:
             self._migrate_message_queue_unlocked(old_name, final_name)
         else:
@@ -5530,6 +5531,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     "msg": "该会话正在运行回合，请先停止或等待完成后再清空历史",
                 }
             self._clear_session_last_error(target)
+            self._invalidate_followup_suggestions(target)
             deleted = self._memory.clear_session_messages(target)
             from core.llm import (
                 clear_session_window_usage,
@@ -7788,6 +7790,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 rewound = self._memory.rewind_to_message(target_session, target_msg_id)
                 if rewound is None:
                     return {"ok": False, "msg": "目标消息不存在"}
+                self._invalidate_followup_suggestions(target_session)
                 if self._message_queues.pop(target_session, None):
                     self._emit_message_queue_snapshot(target_session)
                 try:
@@ -8628,6 +8631,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         with self._bg_summary_lock:
             self._bg_summary_triggered.discard(target_session)
         self._user_cancelled_sessions.discard(target_session)
+        self._invalidate_followup_suggestions(target_session)
         cancel_event = threading.Event()
         self._cancel_events[target_session] = cancel_event
         turn_kwargs: dict = {}
@@ -9558,6 +9562,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     def stop_current_turn(self, session_name: str = "") -> Dict[str, Any]:
         try:
             target = session_name or self._current_session
+            self._invalidate_followup_suggestions(target)
             evt = self._cancel_events.get(target)
             if evt is None:
                 logger.warning(
@@ -10478,6 +10483,21 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 except Exception:
                     pass
             self._drain_message_queue(drain_session_name)
+            if (
+                not self._shutting_down
+                and not cancelled
+                and not error_state.get("terminal_message")
+                and not automation_run_id
+                and turn_source not in ("mcp", "feishu")
+                and drain_session_name
+                and not self._is_turn_active(drain_session_name)
+            ):
+                try:
+                    self._maybe_generate_followup_suggestions(
+                        drain_session_name, turn_id=turn_id
+                    )
+                except Exception:
+                    logger.debug("触发追问建议失败", exc_info=True)
 
     def _on_background_task_finished(self, task_id: str, command: str, returncode: int,
                                      session_id: str = "", log_tail: str = "") -> None:
@@ -11502,6 +11522,144 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             return
         self._rename_session_to_title(
             session_name, title, require_untitled=True
+        )
+
+    def _followup_state(self):
+        lock = getattr(self, "_followup_lock", None)
+        gen = getattr(self, "_followup_gen", None)
+        aliases = getattr(self, "_followup_aliases", None)
+        if lock is None or gen is None or aliases is None:
+            self._followup_lock = lock = threading.Lock()
+            self._followup_gen = gen = {}
+            self._followup_aliases = aliases = {}
+        return lock, gen, aliases
+
+    def _resolve_followup_session(self, session_name: str) -> str:
+        _lock, _gen, aliases = self._followup_state()
+        current = str(session_name or "")
+        for _ in range(8):
+            nxt = aliases.get(current)
+            if not nxt or nxt == current:
+                break
+            current = nxt
+        return current
+
+    def _invalidate_followup_suggestions(self, session_name: str) -> int:
+        if not session_name:
+            return 0
+        lock, gen, _aliases = self._followup_state()
+        with lock:
+            resolved = self._resolve_followup_session(session_name)
+            nxt = int(gen.get(resolved, 0)) + 1
+            gen[resolved] = nxt
+            return nxt
+
+    def _migrate_followup_state(self, old_name: str, final_name: str) -> None:
+        if not old_name or not final_name or old_name == final_name:
+            return
+        lock, gen, aliases = self._followup_state()
+        with lock:
+            aliases[old_name] = final_name
+            if old_name in gen:
+                gen[final_name] = max(int(gen.get(final_name, 0)), int(gen.pop(old_name)))
+
+    def _maybe_generate_followup_suggestions(
+        self, session_name: str, turn_id: str = ""
+    ) -> None:
+        if getattr(self, "_shutting_down", False) or not session_name:
+            return
+        if self._is_turn_active(session_name):
+            return
+        if session_name in self._goal_runs_map():
+            return
+        active = get_active_model(session_name) or {}
+        if not str(active.get("litellm_model") or "").strip():
+            return
+        gen = self._invalidate_followup_suggestions(session_name)
+
+        def _job():
+            try:
+                self._run_followup_suggestions_job(session_name, gen, active, turn_id)
+            except Exception:
+                logger.debug("生成追问建议异常", exc_info=True)
+
+        threading.Thread(
+            target=_job,
+            name=f"followup-suggest-{session_name}",
+            daemon=True,
+        ).start()
+
+    def _run_followup_suggestions_job(
+        self,
+        session_name: str,
+        gen: int,
+        active: Dict[str, Any],
+        turn_id: str = "",
+    ) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
+        lock, gen_map, _aliases = self._followup_state()
+        with lock:
+            current_name = self._resolve_followup_session(session_name)
+            if int(gen_map.get(current_name, 0)) != gen:
+                return
+        if self._is_turn_active(current_name):
+            return
+
+        try:
+            history = self._memory.get_history(current_name)
+        except Exception:
+            logger.debug("读取会话历史以生成追问建议失败", exc_info=True)
+            return
+
+        from core.session_title import message_text
+
+        user_text = ""
+        assistant_text = ""
+        for msg in reversed(history):
+            if msg.get("role") == "assistant" and not assistant_text:
+                cand = message_text(msg.get("content", "")).strip()
+                if cand:
+                    assistant_text = cand
+            elif msg.get("role") == "user" and not user_text:
+                raw_user = message_text(msg.get("content", ""))
+                try:
+                    from core.agent_service import strip_context_suffix
+
+                    user_text = str(strip_context_suffix(raw_user)).strip()
+                except Exception:
+                    user_text = str(raw_user).strip()
+                if assistant_text:
+                    break
+        if not assistant_text:
+            return
+
+        from core.followup_suggestions import generate_followup_suggestions
+
+        items = generate_followup_suggestions(
+            str(active.get("litellm_model") or ""),
+            str(active.get("api_key") or ""),
+            str(active.get("base_url") or ""),
+            user_text,
+            assistant_text,
+        )
+        if not items or getattr(self, "_shutting_down", False):
+            return
+
+        with lock:
+            current_name = self._resolve_followup_session(session_name)
+            if int(gen_map.get(current_name, 0)) != gen:
+                return
+        if self._is_turn_active(current_name):
+            return
+
+        self.emit_event(
+            "followup_suggestions",
+            {
+                "session_name": current_name,
+                "turn_id": turn_id,
+                "items": items,
+            },
         )
 
     def get_token_usage_statistics(self, days: int = 30) -> Dict[str, Any]:

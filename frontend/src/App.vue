@@ -169,6 +169,7 @@
                 v-for="(group, gIdx) in messageGroups"
                 :key="groupKey(group)"
                 :group="group"
+                :is-last="gIdx === messageGroups.length - 1"
                 :running-elapsed-text="group.running && workElapsed >= 1 ? fmtWorkTime(workElapsed) : ''"
                 :final-work-time-text="gIdx === messageGroups.length - 1 && !group.running && finalWorkTime !== null ? fmtWorkTime(finalWorkTime) : ''"
               />
