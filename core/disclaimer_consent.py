@@ -8,8 +8,8 @@ _STORE_LOCK = threading.Lock()
 
 _STORE_VERSION = 1
 
-DISCLAIMER_VERSION = "v1.0"
-DISCLAIMER_UPDATED_AT = "2026-09-11"
+DISCLAIMER_VERSION = "v1.1"
+DISCLAIMER_UPDATED_AT = "2026-12-06"
 
 
 class DisclaimerConsentError(ValueError):

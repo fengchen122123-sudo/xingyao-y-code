@@ -5,6 +5,7 @@ import pytest
 
 import config
 from core.disclaimer_consent import (
+    DISCLAIMER_UPDATED_AT,
     DISCLAIMER_VERSION,
     accept_disclaimer,
     get_disclaimer_consent,
@@ -61,13 +62,13 @@ def test_version_bump_requires_reacceptance(monkeypatch):
     accept_disclaimer()
     assert needs_acceptance() is False
 
-    monkeypatch.setattr("core.disclaimer_consent.DISCLAIMER_VERSION", "v1.1")
+    monkeypatch.setattr("core.disclaimer_consent.DISCLAIMER_VERSION", "v2.0")
     assert needs_acceptance() is True
     snapshot = get_disclaimer_consent()
     assert snapshot["accepted"] is False
     assert snapshot["needs_acceptance"] is True
-    assert snapshot["accepted_version"] == "v1.0"
-    assert snapshot["disclaimer_version"] == "v1.1"
+    assert snapshot["accepted_version"] == DISCLAIMER_VERSION
+    assert snapshot["disclaimer_version"] == "v2.0"
 
 
 def test_is_disclaimer_version_accepted_semantics():
@@ -83,9 +84,9 @@ def test_is_disclaimer_version_accepted_semantics():
 
 
 def test_accept_records_server_side_version(monkeypatch):
-    monkeypatch.setattr("core.disclaimer_consent.DISCLAIMER_VERSION", "v1.1")
+    monkeypatch.setattr("core.disclaimer_consent.DISCLAIMER_VERSION", "v2.0")
     snapshot = accept_disclaimer()
-    assert snapshot["accepted_version"] == "v1.1"
+    assert snapshot["accepted_version"] == "v2.0"
 
 
 def test_accepted_flag_without_version_is_not_valid():
@@ -135,3 +136,26 @@ def test_cli_consent_not_asked_again_once_accepted(monkeypatch, main_module):
     main_module._ensure_cli_disclaimer_consent()
 
     assert asked == []
+
+
+def test_inno_setup_license_file_stays_in_sync():
+    root = Path(__file__).resolve().parent.parent
+    iss_text = (root / "packaging" / "ycode_inno.iss").read_text(encoding="utf-8-sig")
+    assert "LicenseFile=LICENSE_DISCLAIMER.txt" in iss_text
+
+    license_path = root / "packaging" / "LICENSE_DISCLAIMER.txt"
+    raw = license_path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    assert b"\r\n" in raw
+
+    text = raw.decode("utf-8-sig")
+    assert DISCLAIMER_VERSION in text
+    assert DISCLAIMER_UPDATED_AT in text
+    for anchor in (
+        "官方快捷登录",
+        "远程访问、第三方扩展与自动化风险",
+        "高风险关键系统",
+        "适用中华人民共和国法律",
+        "十、适用法律与可分割性",
+    ):
+        assert anchor in text

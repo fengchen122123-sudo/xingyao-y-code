@@ -974,7 +974,11 @@ def step_build_inno_setup(project_dir, version, *, mode="full"):
     packaging_dir = os.path.join(project_dir, "packaging")
     script_path = os.path.join(packaging_dir, "ycode_inno.iss")
     isl_path = os.path.join(packaging_dir, "ChineseSimplified.isl")
+    license_path = os.path.join(packaging_dir, "LICENSE_DISCLAIMER.txt")
+    if not os.path.isfile(license_path):
+        raise FileNotFoundError(f"缺少安装包许可条款文件: {license_path}")
     _ensure_utf8_bom(script_path)
+    _ensure_utf8_bom(license_path)
     if os.path.isfile(isl_path):
         _ensure_utf8_bom(isl_path)
 

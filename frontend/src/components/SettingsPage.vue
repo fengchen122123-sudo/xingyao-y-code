@@ -553,8 +553,20 @@
             </span>
           </div>
 
-          <article v-for="(clause, i) in disclaimerClauses" :key="i" class="disclaimer-clause">
-            <h3>{{ clause.title }}</h3>
+          <article
+            v-for="(clause, i) in disclaimerClauses"
+            :key="i"
+            class="disclaimer-clause"
+            :class="{ 'disclaimer-clause--key': clause.key }"
+          >
+            <h3>
+              {{ clause.title }}
+              <span
+                v-if="clause.key"
+                data-test="disclaimer-key-tag"
+                class="disclaimer-key-tag"
+              >重大利害条款</span>
+            </h3>
             <ol class="disclaimer-list">
               <li v-for="(item, j) in clause.items" :key="j">{{ item }}</li>
             </ol>
@@ -2130,7 +2142,17 @@ onMounted(async () => {
 .disclaimer-status--accepted { background: rgba(34, 197, 94, 0.12); color: #22c55e; border: 1px solid rgba(34, 197, 94, 0.28); }
 .disclaimer-status--pending { background: rgba(234, 179, 8, 0.12); color: #eab308; border: 1px solid rgba(234, 179, 8, 0.28); }
 .disclaimer-clause { padding-top: 22px; }
-.disclaimer-clause h3 { margin: 0 0 10px; font-size: 14px; }
+.disclaimer-clause h3 { margin: 0 0 10px; font-size: 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.disclaimer-clause--key { border-left: 2px solid var(--red); padding-left: 12px; }
+.disclaimer-clause--key h3 { color: var(--red); }
+.disclaimer-key-tag {
+  padding: 1px 7px;
+  border: 1px solid var(--red);
+  border-radius: 999px;
+  color: var(--red);
+  font-size: 11px;
+  font-weight: 400;
+}
 .disclaimer-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
 .disclaimer-list li { color: var(--text-dim); font-size: 12.5px; line-height: 1.85; }
 .disclaimer-foot { margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--border); }

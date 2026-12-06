@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 
 import SettingsPage from './SettingsPage.vue';
+import { DISCLAIMER_CLAUSES, DISCLAIMER_VERSION } from '../data/disclaimer';
 import { useAppStore } from '../stores/appStore';
 
 
@@ -555,14 +556,22 @@ describe('SettingsPage', () => {
 
     expect(wrapper.get('.settings-header h1').text()).toBe('免责条款');
     const doc = wrapper.get('[data-test="disclaimer-doc"]');
-    expect(wrapper.findAll('.disclaimer-clause').length).toBe(8);
-    expect(wrapper.get('[data-test="disclaimer-version"]').text()).toBe('v1.0');
-    // 关键法定免责边界必须存在，防止后续编辑误删
+    expect(wrapper.findAll('.disclaimer-clause').length).toBe(DISCLAIMER_CLAUSES.length);
+    expect(DISCLAIMER_CLAUSES.length).toBe(10);
+    expect(wrapper.get('[data-test="disclaimer-version"]').text()).toBe(DISCLAIMER_VERSION);
+    expect(DISCLAIMER_VERSION).toBe('v1.1');
+    const expectedKeyCount = DISCLAIMER_CLAUSES.filter((c) => c.key).length;
+    expect(wrapper.findAll('[data-test="disclaimer-key-tag"]').length).toBe(expectedKeyCount);
+    // 关键法定免责边界与 v1.1 新增条款必须存在，防止后续编辑误删
     const text = doc.text();
     expect(text).toContain('不提供、不运营任何生成式人工智能模型服务');
+    expect(text).toContain('官方快捷登录');
+    expect(text).toContain('远程访问、第三方扩展与自动化风险');
+    expect(text).toContain('高风险关键系统');
     expect(text).toContain('责任限制');
     expect(text).toContain('法律允许的最大范围内');
     expect(text).toContain('按「现状」提供');
+    expect(text).toContain('适用中华人民共和国法律');
   });
 
   it('displays the micro error banner (Option B) when model test fails and allows copying/dismissing', async () => {

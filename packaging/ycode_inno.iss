@@ -63,6 +63,7 @@ UninstallDisplayIcon={app}\Y-code.exe
 WizardImageFile=wizard_banner.bmp
 WizardSmallImageFile=wizard_small.bmp
 WizardImageStretch=yes
+LicenseFile=LICENSE_DISCLAIMER.txt
 
 [Languages]
 ; 使用内置简体中文语言文件与英文默认界面，不依赖编译机编译器目录。
