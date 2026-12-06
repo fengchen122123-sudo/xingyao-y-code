@@ -2,10 +2,10 @@
 ; 从 packaging 目录解析相对路径；编译前需要先生成 ..\dist\ycode 与向导位图。
 
 #ifndef AppVersion
-  #define AppVersion "1.4.5"
+  #define AppVersion "1.4.6"
 #endif
 #ifndef VersionInfoVersion
-  #define VersionInfoVersion "1.4.5.0"
+  #define VersionInfoVersion "1.4.6.0"
 #endif
 #ifndef InstallMode
   #define InstallMode "full"
@@ -63,6 +63,7 @@ UninstallDisplayIcon={app}\Y-code.exe
 WizardImageFile=wizard_banner.bmp
 WizardSmallImageFile=wizard_small.bmp
 WizardImageStretch=yes
+LicenseFile=LICENSE_DISCLAIMER.txt
 
 [Languages]
 ; 使用内置简体中文语言文件与英文默认界面，不依赖编译机编译器目录。
@@ -121,6 +122,12 @@ const
   GENERIC_WRITE = $40000000;
   CREATE_NEW = 1;
   INVALID_HANDLE_VALUE = $FFFFFFFF;
+  // 刷新 Windows Explorer 图标缓存所用的 Shell 常量。
+  SHCNE_UPDATEITEM = $00002000;
+  SHCNE_ASSOCCHANGED = $08000000;
+  SHCNF_IDLIST = $0000;
+  SHCNF_PATHW = $0005;
+  SHCNF_FLUSH = $1000;
   StateSubKey = 'Software\星瑶\星瑶Code\Inno';
 
 // 直接调用 Unicode Win32 API，以保留 PATH 原有的注册表字符串类型。
@@ -164,6 +171,14 @@ function WriteFile(hFile: LongWord; lpBuffer: AnsiString;
 
 function CloseHandle(hObject: LongWord): Longint;
   external 'CloseHandle@kernel32.dll stdcall';
+
+procedure SHChangeNotifyPath(wEventId: Longint; uFlags: LongWord;
+  dwItem1: String; dwItem2: LongWord);
+  external 'SHChangeNotify@shell32.dll stdcall';
+
+procedure SHChangeNotifyNull(wEventId: Longint; uFlags: LongWord;
+  dwItem1, dwItem2: LongWord);
+  external 'SHChangeNotify@shell32.dll stdcall';
 
 function GetPathRootKey: Integer;
 begin
@@ -532,6 +547,34 @@ begin
   end;
 end;
 
+procedure NotifyShellItemUpdated(const ItemPath: String);
+begin
+  if (ItemPath <> '') and FileExists(ItemPath) then
+    SHChangeNotifyPath(SHCNE_UPDATEITEM, SHCNF_PATHW or SHCNF_FLUSH, ItemPath, 0);
+end;
+
+procedure RefreshIconCache;
+begin
+  // 通知 Windows Explorer 刷新图标缓存，避免同路径覆盖升级后仍显示旧图标。
+  NotifyShellItemUpdated(ExpandConstant('{app}\Y-code.exe'));
+  NotifyShellItemUpdated(ExpandConstant('{userdesktop}\星瑶code.lnk'));
+  NotifyShellItemUpdated(ExpandConstant('{userprograms}\星瑶code.lnk'));
+  if IsAdminInstallMode then
+  begin
+    NotifyShellItemUpdated(ExpandConstant('{commondesktop}\星瑶code.lnk'));
+    NotifyShellItemUpdated(ExpandConstant('{commonprograms}\星瑶code.lnk'));
+  end;
+#if InstallMode != "cli"
+  try
+    NotifyShellItemUpdated(ExpandConstant('{group}\星瑶code.lnk'));
+  except
+    // 未创建程序组时跳过
+  end;
+#endif
+  SHChangeNotifyNull(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, 0, 0);
+  Log('已通知 Windows Shell 刷新图标缓存。');
+end;
+
 procedure StopRunningYCode;
 var
   ResultCode: Integer;
@@ -617,6 +660,11 @@ begin
       ConfigureCliPath;
     except
       Log('PATH 配置失败：' + GetExceptionMessage);
+    end;
+    try
+      RefreshIconCache;
+    except
+      Log('刷新图标缓存失败：' + GetExceptionMessage);
     end;
   end;
 end;

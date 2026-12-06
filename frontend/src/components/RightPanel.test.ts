@@ -111,6 +111,88 @@ it('文本预览：kind=text 时仍渲染代码块，不出现 <img>', async () 
   wrapper.unmount();
 });
 
+it('压缩包预览：kind=archive 时渲染条目列表并支持筛选', async () => {
+  const store = useAppStore();
+  store.filePreview = {
+    show: true,
+    path: 'D:\\proj\\bundle.zip',
+    kind: 'archive',
+    format: 'zip',
+    content: '',
+    dataUrl: '',
+    truncated: false,
+    loading: false,
+    archiveStats: { totalEntries: 2, totalFiles: 2, totalDirs: 0, totalUncompressed: 2048 },
+    archiveEntries: [
+      { name: 'src/main.py', is_dir: false, size: 1024 },
+      { name: 'README.md', is_dir: false, size: 1024 },
+    ],
+  };
+  const wrapper = mount(RightPanel, { global: { stubs: { teleport: true } } });
+
+  expect(wrapper.findAll('[data-test="archive-entry"]')).toHaveLength(2);
+  await wrapper.get('[data-test="archive-filter-input"]').setValue('main.py');
+  expect(wrapper.findAll('[data-test="archive-entry"]')).toHaveLength(1);
+  expect(wrapper.get('[data-test="archive-entry"]').text()).toContain('src/main.py');
+  wrapper.unmount();
+});
+
+it('表格预览：kind=table 时渲染工作表标签与数据网格，支持切换工作表', async () => {
+  const store = useAppStore();
+  store.filePreview = {
+    show: true,
+    path: 'D:\\proj\\sales.xlsx',
+    kind: 'table',
+    format: 'xlsx',
+    content: '',
+    dataUrl: '',
+    truncated: false,
+    loading: false,
+    tableSheets: [
+      { name: '一月', rows: [['品名', '数量'], ['苹果', '10']], total_rows: 2, total_cols: 2 },
+      { name: '二月', rows: [['品名', '数量'], ['橘子', '20']], total_rows: 2, total_cols: 2 },
+    ],
+  };
+  const wrapper = mount(RightPanel, { global: { stubs: { teleport: true } } });
+
+  expect(wrapper.get('[data-test="preview-table"]').text()).toContain('苹果');
+  const tabs = wrapper.findAll('[data-test="table-sheet-tab"]');
+  expect(tabs).toHaveLength(2);
+  await tabs[1].trigger('click');
+  expect(wrapper.get('[data-test="preview-table"]').text()).toContain('橘子');
+  wrapper.unmount();
+});
+
+it('音视频预览：kind=audio 与 kind=video 分别渲染对应播放器', () => {
+  const store = useAppStore();
+  store.filePreview = {
+    show: true,
+    path: 'D:\\proj\\demo.mp4',
+    kind: 'video',
+    content: '',
+    dataUrl: 'data:video/mp4;base64,AAA',
+    truncated: false,
+    loading: false,
+  };
+  const wVid = mount(RightPanel, { global: { stubs: { teleport: true } } });
+  expect(wVid.find('video.fp-video').exists()).toBe(true);
+  wVid.unmount();
+
+  store.filePreview = {
+    show: true,
+    path: 'D:\\proj\\voice.mp3',
+    kind: 'audio',
+    content: '',
+    dataUrl: 'data:audio/mpeg;base64,BBB',
+    size: 4096,
+    truncated: false,
+    loading: false,
+  };
+  const wAud = mount(RightPanel, { global: { stubs: { teleport: true } } });
+  expect(wAud.find('audio.fp-audio').exists()).toBe(true);
+  wAud.unmount();
+});
+
 it('中性入口展开面板：无页签先显示选择页卡片，点卡片开出对应页签', async () => {
   const store = useAppStore();
   const wrapper = mount(RightPanel);

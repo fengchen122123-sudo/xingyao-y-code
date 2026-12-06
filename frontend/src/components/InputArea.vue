@@ -20,7 +20,7 @@
         data-test="queue-item"
       >
         <span class="queue-badge">{{ idx + 1 }}</span>
-        <span class="queue-text" :title="item.text">{{ item.text }}</span>
+        <span class="queue-text" :title="queueItemLabel(item)">{{ queueItemLabel(item) }}</span>
         <button
           class="queue-btn queue-jump-btn"
           data-test="queue-jump-btn"
@@ -119,13 +119,6 @@
             title="切换权限模式"
             @click.stop="togglePermDropdown"
           ><span class="perm-dot" aria-hidden="true"></span><AppIcon class="perm-icon" name="shield" :size="13" :stroke-width="2" /><span class="perm-label">{{ formatPermMode(store.permissionMode) }}</span></button>
-          <button
-            data-test="sandbox-button"
-            class="chip-btn sandbox-btn"
-            :class="{ 'sandbox-open': store.sandboxEnabled }"
-            :title="store.sandboxEnabled ? '沙盒已解除：允许访问工作目录外文件（点击恢复限制）' : '沙盒已开启：仅允许访问工作目录内文件（点击解除限制）'"
-            @click.stop="store.setSandbox(!store.sandboxEnabled)"
-          ><span class="sb-dot" aria-hidden="true"></span><span class="sandbox-label-full">{{ store.sandboxEnabled ? '沙盒已解除' : '沙盒限制中' }}</span><span class="sandbox-label-short">{{ store.sandboxEnabled ? '开' : '限' }}</span></button>
           <span
             ref="ctxRingRef"
             class="ctx-ring"
@@ -414,6 +407,17 @@ async function onPickInputChange(e: Event) {
   if (files.length) await uploadFiles(files);
 }
 
+function queueItemLabel(item: QueuedMessage): string {
+  const txt = (item.text || '').trim();
+  const count = item.attachments?.length || 0;
+  if (!count) return txt;
+  const first = item.attachments![0];
+  const sep = Math.max(first.lastIndexOf('\\'), first.lastIndexOf('/'));
+  const firstName = sep >= 0 ? first.slice(sep + 1) : first;
+  const attachTag = count === 1 ? `[附件] ${firstName}` : `[${count} 个附件] ${firstName}`;
+  return txt ? `${txt} · ${attachTag}` : attachTag;
+}
+
 function handleSend() {
   if (sendStopMode.value) {
     store.stopCurrentTurn();
@@ -426,11 +430,13 @@ function handleSend() {
     store.notifyChat('附件路径加载中，请稍候…');
     return;
   }
-  const paths = attachments.value.map(a => a.path);
+  const itemsSnapshot = [...attachments.value];
+  const paths = itemsSnapshot.map(a => a.path);
   if (!text.trim() && !paths.length) return;
   inputVal.value = '';
   clearAttachments();
-  store.sendMessage(text, paths);
+  if (itemsSnapshot.length) store.sendMessage(text, paths, itemsSnapshot);
+  else store.sendMessage(text, paths);
 }
 
 async function undoQueue(item: QueuedMessage) {
@@ -613,14 +619,12 @@ async function undoQueue(item: QueuedMessage) {
   padding: 0;
   flex-shrink: 0;
 }
-.permission-mode-btn,
-.sandbox-btn {
+.permission-mode-btn {
   flex-shrink: 0;
   padding: 0 10px;
   font-weight: 500;
 }
-.perm-dot,
-.sb-dot {
+.perm-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -699,23 +703,6 @@ async function undoQueue(item: QueuedMessage) {
 .ctx-ring-pct {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
-}
-
-.sandbox-btn {
-  background: var(--xy-green-soft, color-mix(in srgb, var(--green) 12%, transparent));
-  color: var(--xy-green, var(--green));
-}
-.sandbox-btn:hover {
-  background: color-mix(in srgb, var(--xy-green, var(--green)) 18%, transparent);
-  color: var(--xy-green, var(--green));
-}
-.sandbox-btn.sandbox-open {
-  background: var(--xy-amber-soft, color-mix(in srgb, var(--orange) 12%, transparent));
-  color: var(--xy-amber, var(--orange));
-}
-.sandbox-btn.sandbox-open:hover {
-  background: color-mix(in srgb, var(--xy-amber, var(--orange)) 18%, transparent);
-  color: var(--xy-amber, var(--orange));
 }
 
 .model-chevron {
@@ -798,8 +785,7 @@ async function undoQueue(item: QueuedMessage) {
 }
 
 .perm-icon,
-.model-icon,
-.sandbox-label-short {
+.model-icon {
   display: none;
 }
 
@@ -828,25 +814,12 @@ async function undoQueue(item: QueuedMessage) {
     display: inline-flex;
   }
 }
-@container composer (max-width: 560px) {
-  .sandbox-label-full {
-    display: none;
-  }
-  .sandbox-label-short {
-    display: inline;
-  }
-}
 @container composer (max-width: 470px) {
   .snip-btn {
     display: none;
   }
   #input-bar :deep(.reasoning-label),
   #input-bar :deep(.reasoning-chevron) {
-    display: none;
-  }
-}
-@container composer (max-width: 325px) {
-  .sandbox-btn {
     display: none;
   }
 }
@@ -908,17 +881,12 @@ async function undoQueue(item: QueuedMessage) {
   .permission-mode-btn .permission-chevron,
   .model-chip .model-label,
   .model-chip .model-chevron,
-  .sandbox-label-full,
-  .sb-dot,
   .ctx-ring-pct {
     display: none;
   }
   .perm-icon,
   .model-icon {
     display: inline-flex;
-  }
-  .sandbox-label-short {
-    display: inline;
   }
 }
 </style>

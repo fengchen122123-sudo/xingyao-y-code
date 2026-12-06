@@ -47,7 +47,13 @@ from core.secretary_dispatches import (
     DispatchStore,
 )
 from core import project_profile
-from core.project_prompt_suggestions import build_workspace_prompt_suggestions
+from core.project_prompt_suggestions import (
+    build_workspace_prompt_suggestions,
+    collect_recent_git_commits,
+    collect_workspace_prompt_context,
+    compute_workspace_prompt_fingerprint,
+    generate_workspace_prompt_suggestions,
+)
 from core.gui_theme import ThemeError, get_repository as get_gui_theme_repository
 from core.gui_terminal import PtyTerminalError, clamp_terminal_size, create_pty_terminal
 from gui_git_mixin import GitBridgeMixin
@@ -100,6 +106,14 @@ logger = logging.getLogger(__name__)
 _STALL_TIMEOUT_SECONDS = 1800.0
 _STOP_WATCHDOG_SECONDS = 60.0
 _STALL_POLL_SECONDS = 10.0
+_WORKSPACE_PROMPT_CACHE_TTL_SECONDS = 1200.0
+_WORKSPACE_PROMPT_CACHE_MAX_ENTRIES = 32
+_WORKSPACE_PROMPT_FAIL_BACKOFF_SECONDS = 60.0
+_WORKSPACE_PROMPT_AI_DEBOUNCE_SECONDS = 0.15
+
+
+def _normalize_workspace_prompt_key(path: str) -> str:
+    return str(path or "").replace("/", "\\").rstrip("\\").lower()
 
 
 def _force_finish_reason(idle_seconds: float, stop_requested: bool) -> Optional[str]:
@@ -341,6 +355,7 @@ PERMISSION_TIMEOUT_SECONDS = 300
 
 FILE_PREVIEW_MAX_BYTES = 256 * 1024
 IMAGE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024
+MEDIA_PREVIEW_MAX_BYTES = 40 * 1024 * 1024
 PDF_PREVIEW_MAX_BYTES = 32 * 1024 * 1024
 DOCX_PREVIEW_MAX_BYTES = 32 * 1024 * 1024
 DOCX_PREVIEW_MIME = (
@@ -355,6 +370,22 @@ IMAGE_PREVIEW_MIME = {
     ".bmp": "image/bmp",
     ".ico": "image/x-icon",
     ".svg": "image/svg+xml",
+    ".avif": "image/avif",
+}
+AUDIO_PREVIEW_MIME = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+}
+VIDEO_PREVIEW_MIME = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".m4v": "video/mp4",
+    ".ogv": "video/ogg",
 }
 
 FILE_TREE_MAX_DEPTH = 4
@@ -3809,16 +3840,19 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 role = msg.get("role")
                 if role in ("user", "assistant", "tool"):
                     content = msg.get("content") or ""
+                    user_attachments: List[Dict[str, Any]] = []
                     if role == "user":
                         if is_observation_protocol_message(msg):
                             continue
                         if is_system_injected_user_text(content):
                             continue
                         content = strip_context_suffix(content)
+                        from core.input_parser import extract_user_message_display
+                        content, user_attachments = extract_user_message_display(content)
                     elif role == "assistant":
                         content = sanitize_protocol_text(content)
                     link = turn_links.get(msg.get("_msg_id"))
-                    msgs.append({
+                    msg_item: Dict[str, Any] = {
                         "role": role,
                         "_msg_id": msg.get("_msg_id"),
                         "content": content,
@@ -3835,7 +3869,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                         # 权威回合归属（旧消息无关联时为空串，前端回退启发式分组）
                         "turn_id": (link or {}).get("turn_id") or "",
                         "position_kind": (link or {}).get("position_kind") or "",
-                    })
+                    }
+                    if user_attachments:
+                        msg_item["attachments"] = user_attachments
+                    msgs.append(msg_item)
             if before_id is None:
                 err_info = self._get_session_last_error(session_name)
                 if err_info and err_info.get("message"):
@@ -3907,10 +3944,20 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     continue
                 if is_system_injected_user_text(str(it.get("text") or "")):
                     continue
-                text = strip_context_suffix(str(it.get("text") or ""))
-                text = re.sub(r"\s+", " ", text).strip()
+                raw_text = strip_context_suffix(str(it.get("text") or ""))
+                from core.input_parser import extract_user_message_display
+                clean_nav, nav_atts = extract_user_message_display(raw_text)
+                text = re.sub(r"\s+", " ", str(clean_nav or "")).strip()
                 if not text:
-                    text = "[图片]"
+                    if nav_atts:
+                        first_name = str(nav_atts[0].get("name") or "")
+                        text = (
+                            f"[文件] {first_name}"
+                            if len(nav_atts) == 1
+                            else f"[{len(nav_atts)} 个文件] {first_name}"
+                        )
+                    else:
+                        text = "[图片]"
                 if len(text) > self._NAV_PREVIEW_MAX:
                     text = text[: self._NAV_PREVIEW_MAX] + "…"
                 items.append({"id": it["id"], "preview": text})
@@ -4015,6 +4062,16 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             ).start()
             initial_msgs, init_has_more, init_oldest_id = \
                 self._load_session_messages(self._current_session)
+            initial_bound_perm = (
+                self._memory.get_session_permission_mode(self._current_session)
+                if self._current_session
+                else None
+            )
+            initial_permission_mode = (
+                self._effective_permission_mode(self._current_session)
+                if (initial_bound_perm or initial_msgs)
+                else "confirm"
+            )
             return {
                 "models": models,
                 "providers": providers,
@@ -4024,11 +4081,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 # 副模型配置：启动时同步给前端，避免设置页显示"无/全勾选"假象
                 "secondary_model_id": str(config_data.get("secondary_model_id") or ""),
                 "secondary_model_roles": get_secondary_roles(),
-                # 当前会话生效的权限档位（会话绑定优先，回退全局默认）
-                "permission_mode": self._effective_permission_mode(self._current_session),
+                # 当前会话生效的权限档位（新对话默认「变更前确认」，已绑定会话按绑定值恢复）
+                "permission_mode": initial_permission_mode,
                 # 决策模型总开关：未开启时前端不展示「自动决策」权限档位
                 "decision_enabled": self._is_decision_model_enabled(),
-                "allow_outside_workspace": bool(config_data.get("allow_outside_workspace", False)),
                 "system_settings": self.get_system_settings(),
                 "persona_settings": self.get_persona_settings(),
                 "disclaimer": self.get_disclaimer_consent(),
@@ -4316,33 +4372,166 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         self,
         workdir: str,
         git_snapshot: Optional[Dict[str, Any]] = None,
+        force_refresh: bool = False,
     ) -> Dict[str, Any]:
-        """按工作区项目特征生成新会话推荐提示词（只读，不修改磁盘或切换目录）。"""
+        """按工作区项目或自由对话特征生成新会话推荐提示词（只读，不修改磁盘或切换目录）。"""
         try:
             raw = str(workdir or "").strip()
-            if not raw or raw.upper() == "GLOBAL":
-                return {"ok": True, "workdir": raw, "suggestions": []}
-            path = _resolve_real_path(raw)
-            if not os.path.isdir(path):
-                return {"ok": True, "workdir": raw, "suggestions": []}
-            recent_titles: List[str] = []
-            try:
-                rows = self._memory.get_all_sessions(
-                    workdir=path, sources=["GUI"], include_empty=False
-                )
-                recent_titles = [
-                    str(r.get("title") or r.get("name") or "").strip()
-                    for r in (rows or [])[:3]
-                    if str(r.get("title") or r.get("name") or "").strip()
-                ]
-            except Exception:
-                recent_titles = []
-            suggestions = build_workspace_prompt_suggestions(
+            if not raw:
+                return {
+                    "ok": True,
+                    "workdir": raw,
+                    "suggestions": [],
+                    "source": "heuristic",
+                    "refreshing": False,
+                }
+            is_global = raw.upper() == "GLOBAL"
+            if is_global:
+                path = "GLOBAL"
+                snap = None
+            else:
+                path = _resolve_real_path(raw)
+                if not os.path.isdir(path):
+                    return {
+                        "ok": True,
+                        "workdir": raw,
+                        "suggestions": [],
+                        "source": "heuristic",
+                        "refreshing": False,
+                    }
+                snap = git_snapshot if isinstance(git_snapshot, dict) else None
+
+            (
+                recent_sessions,
+                active_plan_items,
+                memory_notes,
+                recent_projects,
+            ) = self._collect_workspace_prompt_memory(path, is_global=is_global)
+            recent_titles = [s["title"] for s in recent_sessions if s.get("title")]
+            heuristic_items = build_workspace_prompt_suggestions(
                 path,
-                git_snapshot=git_snapshot if isinstance(git_snapshot, dict) else None,
+                git_snapshot=snap,
                 recent_session_titles=recent_titles,
             )
-            return {"ok": True, "workdir": path, "suggestions": suggestions}
+            base_context = collect_workspace_prompt_context(
+                path,
+                git_snapshot=snap,
+                recent_sessions=recent_sessions,
+                active_plan_items=active_plan_items,
+                memory_notes=memory_notes,
+                recent_projects=recent_projects,
+            )
+            fingerprint = compute_workspace_prompt_fingerprint(path, base_context)
+
+            active: Dict[str, Any] = {}
+            try:
+                active = (
+                    get_active_model(getattr(self, "_current_session", None))
+                    or get_active_model(None)
+                    or {}
+                )
+            except Exception:
+                active = {}
+            can_run_ai = bool(str(active.get("litellm_model") or "").strip()) and not getattr(
+                self, "_shutting_down", False
+            )
+
+            lock, cache, gen, inflight, failed_until = self._workspace_prompt_state()
+            norm_key = _normalize_workspace_prompt_key(path)
+            now = time.monotonic()
+            force = bool(force_refresh)
+            avoid_labels: Optional[List[str]] = None
+
+            with lock:
+                cached = cache.get(norm_key)
+                if (
+                    not force
+                    and cached
+                    and cached.get("fingerprint") == fingerprint
+                    and (now - float(cached.get("created_at") or 0.0))
+                    < _WORKSPACE_PROMPT_CACHE_TTL_SECONDS
+                ):
+                    return {
+                        "ok": True,
+                        "workdir": path,
+                        "suggestions": list(cached.get("suggestions") or []),
+                        "source": "ai",
+                        "refreshing": False,
+                    }
+
+                if not can_run_ai:
+                    return {
+                        "ok": True,
+                        "workdir": path,
+                        "suggestions": heuristic_items,
+                        "source": "heuristic",
+                        "refreshing": False,
+                    }
+
+                if not force:
+                    if float(failed_until.get((norm_key, fingerprint), 0.0)) > now:
+                        return {
+                            "ok": True,
+                            "workdir": path,
+                            "suggestions": heuristic_items,
+                            "source": "heuristic",
+                            "refreshing": False,
+                        }
+                    if inflight.get(norm_key) == fingerprint:
+                        return {
+                            "ok": True,
+                            "workdir": path,
+                            "suggestions": heuristic_items,
+                            "source": "heuristic",
+                            "refreshing": True,
+                        }
+                else:
+                    failed_until.pop((norm_key, fingerprint), None)
+                    base_items = (
+                        (cached.get("suggestions") if cached else None)
+                        or heuristic_items
+                    )
+                    avoid_labels = [
+                        str(item.get("label") or "").strip()
+                        for item in base_items
+                        if isinstance(item, dict) and str(item.get("label") or "").strip()
+                    ]
+
+                my_gen = int(gen.get(norm_key, 0)) + 1
+                gen[norm_key] = my_gen
+                inflight[norm_key] = fingerprint
+
+                if force and cached and cached.get("suggestions"):
+                    immediate_items = list(cached["suggestions"])
+                    immediate_source = "ai"
+                else:
+                    immediate_items = heuristic_items
+                    immediate_source = "heuristic"
+
+            threading.Thread(
+                target=self._run_workspace_prompt_ai_job,
+                args=(
+                    path,
+                    norm_key,
+                    my_gen,
+                    fingerprint,
+                    base_context,
+                    dict(active),
+                ),
+                kwargs={
+                    "avoid_labels": avoid_labels,
+                    "force_refresh": force,
+                },
+                name="workspace-prompt-ai",
+                daemon=True,
+            ).start()
+            return {
+                "ok": True,
+                "workdir": path,
+                "suggestions": immediate_items,
+                "source": immediate_source,
+                "refreshing": True,
+            }
         except Exception as e:
             logger.exception("get_workspace_prompt_suggestions 失败")
             return {"ok": False, "msg": str(e), "suggestions": []}
@@ -4960,6 +5149,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             new_name = f"session_{uuid.uuid4().hex[:6]}"
             target_workdir = workdir or _resolve_real_path(os.getcwd())
             self._memory.create_session_explicit(new_name, workdir=target_workdir, source=source)
+            self._memory.set_session_permission_mode(new_name, "confirm")
             self._set_current_session(new_name)
             # 全局 session_token_usage 不按会话隔离，旧会话的 latest_total 会
             # 残留到新会话；新建后立即按空历史重算为 0，避免窗口占比虚高
@@ -4970,6 +5160,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 "title": title,
                 "display_name": title,
                 "workdir": target_workdir,
+                "permission_mode": "confirm",
             }
         except Exception as e:
             logger.exception("create_session 失败")
@@ -4988,6 +5179,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 new_name, workdir="GLOBAL", source="SECRETARY",
                 secretary_name=secretary_name, secretary_persona=secretary_persona,
             )
+            self._memory.set_session_permission_mode(new_name, "confirm")
             # 新会话名此前不可能进过缓存，这里失效是为并发路径兜底（同名复用等），
             # 成本一次字典 pop，却能让首轮工具提示 / 标题立刻拿到新名字
             secretary.invalidate_secretary_cache(new_name)
@@ -5159,6 +5351,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         except Exception:
             logger.warning("授权/沙盒放行随改名迁移失败 (%s -> %s)", old_name, final_name, exc_info=True)
         self._migrate_goal_state(old_name, final_name)
+        self._migrate_followup_state(old_name, final_name)
         if holds_turn_start_lock:
             self._migrate_message_queue_unlocked(old_name, final_name)
         else:
@@ -5530,6 +5723,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     "msg": "该会话正在运行回合，请先停止或等待完成后再清空历史",
                 }
             self._clear_session_last_error(target)
+            self._invalidate_followup_suggestions(target)
             deleted = self._memory.clear_session_messages(target)
             from core.llm import (
                 clear_session_window_usage,
@@ -5717,9 +5911,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
     def _effective_permission_mode(self, session_name: str) -> str:
         mode = ""
-        if session_name:
+        memory = getattr(self, "_memory", None)
+        if session_name and memory is not None:
             try:
-                bound = self._memory.get_session_permission_mode(session_name)
+                bound = memory.get_session_permission_mode(session_name)
                 if bound:
                     mode = bound
             except Exception:
@@ -5820,15 +6015,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         return _emit
 
     def set_sandbox_enabled(self, enabled: bool) -> Dict[str, Any]:
-        """沙盒开关：是否允许访问工作目录之外的文件（写 config，CLI/GUI 双端热生效）。"""
-        try:
-            from config import save_config_value
-
-            save_config_value("allow_outside_workspace", bool(enabled))
-            return {"ok": True, "allow_outside_workspace": bool(enabled)}
-        except Exception as e:
-            logger.exception("set_sandbox_enabled 失败")
-            return {"ok": False, "msg": str(e)}
+        """兼容存根：全局沙盒开关已与权限模式合并，不再写入 allow_outside_workspace。"""
+        return {
+            "ok": False,
+            "msg": "全局沙盒开关已与权限模式合并，请切换为「完全访问」模式放行工作区外访问",
+        }
 
     def get_system_settings(self) -> Dict[str, Any]:
         """返回可扩展的系统级设置快照；不得包含凭据。"""
@@ -6853,10 +7044,9 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.exception("推送网页搜索组件进度事件失败")
 
     def get_permission_rules(self) -> Dict[str, Any]:
-        """返回当前项目的持久化白名单（含沙盒开关状态），供设置页展示。"""
+        """返回当前项目的持久化白名单与当前会话权限状态，供设置页展示。"""
         try:
             from core import permission_store
-            from core.model_manager import load_config
             from core.tools import is_session_sandbox_bypass_enabled
 
             rules = permission_store.project_rules()
@@ -6869,8 +7059,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             return {
                 "ok": True,
                 "workdir": permission_store.canonical_workdir(),
-                "allow_outside_workspace": bool(load_config().get("allow_outside_workspace", False)),
-                "session_sandbox_bypass": is_session_sandbox_bypass_enabled(),
+                "permission_mode": self._effective_permission_mode(self._current_session),
+                "session_sandbox_bypass": is_session_sandbox_bypass_enabled(self._current_session),
                 "commands": [_rule_text(rule) for rule in sorted(rules["commands"])],
                 "write_files": sorted(rules["write_files"]),
                 "edit_files": sorted(rules["edit_files"]),
@@ -7788,6 +7978,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 rewound = self._memory.rewind_to_message(target_session, target_msg_id)
                 if rewound is None:
                     return {"ok": False, "msg": "目标消息不存在"}
+                self._invalidate_followup_suggestions(target_session)
                 if self._message_queues.pop(target_session, None):
                     self._emit_message_queue_snapshot(target_session)
                 try:
@@ -8628,10 +8819,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         with self._bg_summary_lock:
             self._bg_summary_triggered.discard(target_session)
         self._user_cancelled_sessions.discard(target_session)
+        self._invalidate_followup_suggestions(target_session)
         cancel_event = threading.Event()
         self._cancel_events[target_session] = cancel_event
         turn_kwargs: dict = {}
-        if display_text:
+        if display_text or attachments:
             turn_kwargs["display_text"] = display_text
         if pending_workdir:
             # 懒创建会话：前端 pending 新会话在首条消息时才落库，
@@ -8666,7 +8858,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         return [
             {
                 "id": str(item.get("id") or ""),
-                "text": str(item.get("display_text") or item.get("text") or ""),
+                "text": (
+                    str(item.get("display_text") or "")
+                    if item.get("attachments")
+                    else str(item.get("display_text") or item.get("text") or "")
+                ),
                 "attachments": [str(p) for p in (item.get("attachments") or [])],
             }
             for item in queue
@@ -9558,6 +9754,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     def stop_current_turn(self, session_name: str = "") -> Dict[str, Any]:
         try:
             target = session_name or self._current_session
+            self._invalidate_followup_suggestions(target)
             evt = self._cancel_events.get(target)
             if evt is None:
                 logger.warning(
@@ -10007,8 +10204,14 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             ).start()
 
         self._clear_session_last_error(session_name)
-        turn_start_data = {"user_text": user_text, "session_name": session_name}
-        if display_text and display_text != user_text:
+        file_attachments = self._build_attachment_metas(attachments)
+        has_explicit_attachments = bool(attachments)
+        turn_start_data: Dict[str, Any] = {"user_text": user_text, "session_name": session_name}
+        if has_explicit_attachments:
+            turn_start_data["display_text"] = display_text
+            if file_attachments:
+                turn_start_data["attachments"] = file_attachments
+        elif display_text and display_text != user_text:
             turn_start_data["display_text"] = display_text
         if internal_kind:
             turn_start_data["internal"] = internal_kind
@@ -10030,7 +10233,13 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             self._active_turn_snapshots[session_name] = {
                 "session_name": session_name,
                 "user_text": user_text,
-                "display_text": display_text or user_text,
+                "display_text": (
+                    display_text
+                    if has_explicit_attachments
+                    else (display_text or user_text)
+                ),
+                "has_explicit_attachments": has_explicit_attachments,
+                "attachments": file_attachments,
                 "started_at_ms": int(time.time() * 1000),
                 "thinking_text": "",
                 "streaming_text": "",
@@ -10478,6 +10687,21 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 except Exception:
                     pass
             self._drain_message_queue(drain_session_name)
+            if (
+                not self._shutting_down
+                and not cancelled
+                and not error_state.get("terminal_message")
+                and not automation_run_id
+                and turn_source not in ("mcp", "feishu")
+                and drain_session_name
+                and not self._is_turn_active(drain_session_name)
+            ):
+                try:
+                    self._maybe_generate_followup_suggestions(
+                        drain_session_name, turn_id=turn_id
+                    )
+                except Exception:
+                    logger.debug("触发追问建议失败", exc_info=True)
 
     def _on_background_task_finished(self, task_id: str, command: str, returncode: int,
                                      session_id: str = "", log_tail: str = "") -> None:
@@ -11502,6 +11726,368 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             return
         self._rename_session_to_title(
             session_name, title, require_untitled=True
+        )
+
+    def _workspace_prompt_state(self):
+        lock = getattr(self, "_workspace_prompt_lock", None)
+        cache = getattr(self, "_workspace_prompt_cache", None)
+        gen = getattr(self, "_workspace_prompt_gen", None)
+        inflight = getattr(self, "_workspace_prompt_inflight", None)
+        failed_until = getattr(self, "_workspace_prompt_failed_until", None)
+        if (
+            lock is None
+            or cache is None
+            or gen is None
+            or inflight is None
+            or failed_until is None
+        ):
+            self._workspace_prompt_lock = lock = threading.Lock()
+            self._workspace_prompt_cache = cache = {}
+            self._workspace_prompt_gen = gen = {}
+            self._workspace_prompt_inflight = inflight = {}
+            self._workspace_prompt_failed_until = failed_until = {}
+        return lock, cache, gen, inflight, failed_until
+
+    def _collect_workspace_prompt_memory(
+        self, path: str, *, is_global: bool = False
+    ) -> tuple[List[Dict[str, str]], List[str], List[str], List[str]]:
+        recent_sessions: List[Dict[str, str]] = []
+        active_plan_items: List[str] = []
+        memory_notes: List[str] = []
+        recent_projects: List[str] = []
+        memory = getattr(self, "_memory", None)
+        if memory is None:
+            return recent_sessions, active_plan_items, memory_notes, recent_projects
+        try:
+            rows = memory.get_all_sessions(
+                workdir=None if is_global else path,
+                sources=["GUI"],
+                include_empty=False,
+            )
+        except Exception:
+            rows = []
+
+        if is_global:
+            target_rows: List[Dict[str, Any]] = []
+            seen_proj: set[str] = set()
+            for row in rows or []:
+                if not isinstance(row, dict):
+                    continue
+                row_wd = str(row.get("workdir") or "").strip()
+                if not row_wd or row_wd.upper() == "GLOBAL":
+                    target_rows.append(row)
+                else:
+                    proj_name = Path(row_wd).name or row_wd
+                    key = proj_name.casefold()
+                    if key not in seen_proj and len(recent_projects) < 4:
+                        seen_proj.add(key)
+                        recent_projects.append(proj_name[:40])
+            try:
+                from core.memory_kairos import _read_memory_index_for_dream
+
+                raw_index = _read_memory_index_for_dream() or ""
+                for line in raw_index.splitlines():
+                    clean = line.strip().lstrip("-*• ").strip()
+                    if clean and not clean.startswith("#"):
+                        memory_notes.append(clean[:80])
+                    if len(memory_notes) >= 6:
+                        break
+            except Exception:
+                memory_notes = []
+        else:
+            target_rows = [row for row in (rows or []) if isinstance(row, dict)]
+
+        from core.session_title import message_text
+
+        try:
+            from core.agent_service import strip_context_suffix
+        except Exception:
+            strip_context_suffix = None
+
+        latest_session_key = ""
+        for row in target_rows[:3]:
+            sess_key = str(row.get("name") or row.get("title") or "").strip()
+            title = str(row.get("title") or row.get("name") or "").strip()
+            if not title and not sess_key:
+                continue
+            if not latest_session_key and sess_key:
+                latest_session_key = sess_key
+            user_excerpt = ""
+            assistant_excerpt = ""
+            if sess_key and hasattr(memory, "get_history"):
+                try:
+                    history = memory.get_history(sess_key) or []
+                    for msg in reversed(history):
+                        role = msg.get("role")
+                        if role == "assistant" and not assistant_excerpt:
+                            cand = message_text(msg.get("content", "")).strip()
+                            if cand:
+                                assistant_excerpt = cand[:180]
+                        elif role == "user" and not user_excerpt:
+                            raw_user = message_text(msg.get("content", ""))
+                            if strip_context_suffix is not None:
+                                try:
+                                    raw_user = str(strip_context_suffix(raw_user))
+                                except Exception:
+                                    raw_user = str(raw_user)
+                            user_excerpt = raw_user.strip()[:120]
+                        if user_excerpt and assistant_excerpt:
+                            break
+                except Exception:
+                    pass
+            recent_sessions.append(
+                {
+                    "title": title,
+                    "user_excerpt": user_excerpt,
+                    "assistant_excerpt": assistant_excerpt,
+                }
+            )
+
+        if latest_session_key:
+            try:
+                from core.plan import get_plan_manager_for
+
+                snapshot = get_plan_manager_for(latest_session_key).snapshot() or []
+                active_statuses = {"pending", "in_progress", "blocked"}
+                for item in snapshot:
+                    if not isinstance(item, dict):
+                        continue
+                    if str(item.get("status") or "") not in active_statuses:
+                        continue
+                    text = str(item.get("title") or item.get("content") or "").strip()
+                    if text:
+                        active_plan_items.append(text[:80])
+                    if len(active_plan_items) >= 4:
+                        break
+            except Exception:
+                pass
+        return recent_sessions, active_plan_items, memory_notes, recent_projects
+
+    def _run_workspace_prompt_ai_job(
+        self,
+        path: str,
+        norm_key: str,
+        my_gen: int,
+        fingerprint: str,
+        base_context: Dict[str, Any],
+        active: Dict[str, Any],
+        *,
+        avoid_labels: Optional[List[str]] = None,
+        force_refresh: bool = False,
+    ) -> None:
+        try:
+            if not force_refresh and _WORKSPACE_PROMPT_AI_DEBOUNCE_SECONDS > 0:
+                time.sleep(_WORKSPACE_PROMPT_AI_DEBOUNCE_SECONDS)
+            if getattr(self, "_shutting_down", False):
+                return
+
+            lock, cache, gen, inflight, failed_until = self._workspace_prompt_state()
+            with lock:
+                if int(gen.get(norm_key, 0)) != my_gen:
+                    return
+
+            enriched_context = copy.deepcopy(base_context)
+            git_ctx = enriched_context.get("git")
+            if isinstance(git_ctx, dict) and path != "GLOBAL":
+                git_ctx["recent_commits"] = collect_recent_git_commits(
+                    Path(path), limit=3
+                )
+
+            items = generate_workspace_prompt_suggestions(
+                str(active.get("litellm_model") or ""),
+                str(active.get("api_key") or ""),
+                str(active.get("base_url") or ""),
+                enriched_context,
+                avoid_labels=avoid_labels,
+            )
+
+            with lock:
+                if int(gen.get(norm_key, 0)) != my_gen:
+                    return
+                if inflight.get(norm_key) == fingerprint:
+                    inflight.pop(norm_key, None)
+                now = time.monotonic()
+                if items:
+                    cache[norm_key] = {
+                        "fingerprint": fingerprint,
+                        "suggestions": items,
+                        "created_at": now,
+                    }
+                    if len(cache) > _WORKSPACE_PROMPT_CACHE_MAX_ENTRIES:
+                        oldest_key = min(
+                            cache,
+                            key=lambda k: float(cache[k].get("created_at") or 0.0),
+                        )
+                        if oldest_key != norm_key:
+                            cache.pop(oldest_key, None)
+                    failed_until.pop((norm_key, fingerprint), None)
+                elif not force_refresh:
+                    failed_until[(norm_key, fingerprint)] = (
+                        now + _WORKSPACE_PROMPT_FAIL_BACKOFF_SECONDS
+                    )
+
+            if getattr(self, "_shutting_down", False):
+                return
+            self.emit_event(
+                "workspace_prompt_suggestions_updated",
+                {
+                    "workdir": path,
+                    "suggestions": items if items else None,
+                    "source": "ai" if items else "heuristic",
+                    "refreshing": False,
+                },
+            )
+        except Exception:
+            logger.debug("异步生成工作区智能提示失败", exc_info=True)
+            try:
+                lock, _cache, gen, inflight, failed_until = self._workspace_prompt_state()
+                with lock:
+                    if int(gen.get(norm_key, 0)) == my_gen:
+                        if inflight.get(norm_key) == fingerprint:
+                            inflight.pop(norm_key, None)
+                        if not force_refresh:
+                            failed_until[(norm_key, fingerprint)] = (
+                                time.monotonic() + _WORKSPACE_PROMPT_FAIL_BACKOFF_SECONDS
+                            )
+            except Exception:
+                pass
+
+    def _followup_state(self):
+        lock = getattr(self, "_followup_lock", None)
+        gen = getattr(self, "_followup_gen", None)
+        aliases = getattr(self, "_followup_aliases", None)
+        if lock is None or gen is None or aliases is None:
+            self._followup_lock = lock = threading.Lock()
+            self._followup_gen = gen = {}
+            self._followup_aliases = aliases = {}
+        return lock, gen, aliases
+
+    def _resolve_followup_session(self, session_name: str) -> str:
+        _lock, _gen, aliases = self._followup_state()
+        current = str(session_name or "")
+        for _ in range(8):
+            nxt = aliases.get(current)
+            if not nxt or nxt == current:
+                break
+            current = nxt
+        return current
+
+    def _invalidate_followup_suggestions(self, session_name: str) -> int:
+        if not session_name:
+            return 0
+        lock, gen, _aliases = self._followup_state()
+        with lock:
+            resolved = self._resolve_followup_session(session_name)
+            nxt = int(gen.get(resolved, 0)) + 1
+            gen[resolved] = nxt
+            return nxt
+
+    def _migrate_followup_state(self, old_name: str, final_name: str) -> None:
+        if not old_name or not final_name or old_name == final_name:
+            return
+        lock, gen, aliases = self._followup_state()
+        with lock:
+            aliases[old_name] = final_name
+            if old_name in gen:
+                gen[final_name] = max(int(gen.get(final_name, 0)), int(gen.pop(old_name)))
+
+    def _maybe_generate_followup_suggestions(
+        self, session_name: str, turn_id: str = ""
+    ) -> None:
+        if getattr(self, "_shutting_down", False) or not session_name:
+            return
+        if self._is_turn_active(session_name):
+            return
+        if session_name in self._goal_runs_map():
+            return
+        active = get_active_model(session_name) or {}
+        if not str(active.get("litellm_model") or "").strip():
+            return
+        gen = self._invalidate_followup_suggestions(session_name)
+
+        def _job():
+            try:
+                self._run_followup_suggestions_job(session_name, gen, active, turn_id)
+            except Exception:
+                logger.debug("生成追问建议异常", exc_info=True)
+
+        threading.Thread(
+            target=_job,
+            name=f"followup-suggest-{session_name}",
+            daemon=True,
+        ).start()
+
+    def _run_followup_suggestions_job(
+        self,
+        session_name: str,
+        gen: int,
+        active: Dict[str, Any],
+        turn_id: str = "",
+    ) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
+        lock, gen_map, _aliases = self._followup_state()
+        with lock:
+            current_name = self._resolve_followup_session(session_name)
+            if int(gen_map.get(current_name, 0)) != gen:
+                return
+        if self._is_turn_active(current_name):
+            return
+
+        try:
+            history = self._memory.get_history(current_name)
+        except Exception:
+            logger.debug("读取会话历史以生成追问建议失败", exc_info=True)
+            return
+
+        from core.session_title import message_text
+
+        user_text = ""
+        assistant_text = ""
+        for msg in reversed(history):
+            if msg.get("role") == "assistant" and not assistant_text:
+                cand = message_text(msg.get("content", "")).strip()
+                if cand:
+                    assistant_text = cand
+            elif msg.get("role") == "user" and not user_text:
+                raw_user = message_text(msg.get("content", ""))
+                try:
+                    from core.agent_service import strip_context_suffix
+
+                    user_text = str(strip_context_suffix(raw_user)).strip()
+                except Exception:
+                    user_text = str(raw_user).strip()
+                if assistant_text:
+                    break
+        if not assistant_text:
+            return
+
+        from core.followup_suggestions import generate_followup_suggestions
+
+        items = generate_followup_suggestions(
+            str(active.get("litellm_model") or ""),
+            str(active.get("api_key") or ""),
+            str(active.get("base_url") or ""),
+            user_text,
+            assistant_text,
+        )
+        if not items or getattr(self, "_shutting_down", False):
+            return
+
+        with lock:
+            current_name = self._resolve_followup_session(session_name)
+            if int(gen_map.get(current_name, 0)) != gen:
+                return
+        if self._is_turn_active(current_name):
+            return
+
+        self.emit_event(
+            "followup_suggestions",
+            {
+                "session_name": current_name,
+                "turn_id": turn_id,
+                "items": items,
+            },
         )
 
     def get_token_usage_statistics(self, days: int = 30) -> Dict[str, Any]:
@@ -12695,8 +13281,13 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
             real_path = _resolve_real_path(path)
             workspace = self._session_workdir(self._current_session)
+            perm_mode = self._effective_permission_mode(self._current_session)
             allowed, deny_msg = gui_path_access_allowed(
-                real_path, workspace, action="preview", session_id=self._current_session
+                real_path,
+                workspace,
+                action="preview",
+                session_id=self._current_session,
+                permission_mode=perm_mode,
             )
             if not allowed and not _is_app_preview_artifact(real_path):
                 return {"ok": False, "msg": deny_msg}
@@ -12721,6 +13312,32 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     "data_url": f"data:{IMAGE_PREVIEW_MIME[ext]};base64,{b64}",
                     "path": real_path,
                 }
+            if ext in AUDIO_PREVIEW_MIME or ext in VIDEO_PREVIEW_MIME:
+                is_video = ext in VIDEO_PREVIEW_MIME
+                mime = VIDEO_PREVIEW_MIME[ext] if is_video else AUDIO_PREVIEW_MIME[ext]
+                if size > MEDIA_PREVIEW_MAX_BYTES:
+                    label = "视频" if is_video else "音频"
+                    return {"ok": False, "msg": (
+                        f"{label}过大（{size / 1024 / 1024:.1f} MB，"
+                        f"上限 {MEDIA_PREVIEW_MAX_BYTES // 1024 // 1024} MB），请使用「在系统中打开」"
+                    )}
+                import base64
+                with open(real_path, "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode("ascii")
+                return {
+                    "ok": True,
+                    "kind": "video" if is_video else "audio",
+                    "mime": mime,
+                    "size": size,
+                    "data_url": f"data:{mime};base64,{b64}",
+                    "path": real_path,
+                }
+            if ext == ".xlsx":
+                from core.file_preview_parsers import parse_xlsx_preview
+                return parse_xlsx_preview(real_path)
+            if ext in (".csv", ".tsv"):
+                from core.file_preview_parsers import parse_csv_preview
+                return parse_csv_preview(real_path, max_bytes=FILE_PREVIEW_MAX_BYTES)
             if ext == ".docx":
                 # docx 走前端 docx-preview 直接渲染（解析 OOXML 生成 DOM），不再由
                 # core.office_preview 调 Word COM 转 PDF：省掉 10~25 秒的冷启动，
@@ -12777,19 +13394,18 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     "size": size,
                     "path": real_path,
                 }
+            from core.file_preview_parsers import is_archive_preview_path, parse_archive_preview
+            if is_archive_preview_path(real_path):
+                return parse_archive_preview(real_path)
             truncated = size > FILE_PREVIEW_MAX_BYTES
             with open(real_path, "rb") as f:
                 raw = f.read(FILE_PREVIEW_MAX_BYTES)
-            if b"\x00" in raw:
-                return {"ok": False, "msg": "二进制文件不支持预览，可在系统中打开"}
-            for encoding in ("utf-8", "gbk"):
-                try:
-                    content = raw.decode(encoding)
-                    break
-                except UnicodeDecodeError:
-                    content = None
+            from core.input_parser import decode_text_bytes
+            content, enc_tag = decode_text_bytes(raw, truncated=truncated)
             if content is None:
-                return {"ok": False, "msg": "无法识别文件编码（仅支持 UTF-8 / GBK 文本）"}
+                if enc_tag == "binary":
+                    return {"ok": False, "msg": "二进制文件不支持预览，可在系统中打开"}
+                return {"ok": False, "msg": "无法识别文件编码（支持 UTF-8 / UTF-16 / GBK 文本）"}
             return {"ok": True, "content": content, "truncated": truncated, "path": real_path}
         except Exception as e:
             logger.exception("read_file_preview 失败")
@@ -12802,8 +13418,13 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
             real_path = _resolve_real_path(path)
             workspace = self._session_workdir(self._current_session)
+            perm_mode = self._effective_permission_mode(self._current_session)
             allowed, deny_msg = gui_path_access_allowed(
-                real_path, workspace, action="preview", session_id=self._current_session
+                real_path,
+                workspace,
+                action="preview",
+                session_id=self._current_session,
+                permission_mode=perm_mode,
             )
             if not allowed and not _is_app_preview_artifact(real_path):
                 return {"ok": False, "msg": deny_msg}
@@ -12829,8 +13450,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     # 输出路径同样要过路径策略：桥层可能被非常规调用，不能让
                     # 「保存编辑」变成往任意可写目录写文件的口子
                     out_ok, out_msg = gui_path_access_allowed(
-                        target_path, workspace, action="preview",
+                        target_path,
+                        workspace,
+                        action="preview",
                         session_id=self._current_session,
+                        permission_mode=perm_mode,
                     )
                     if not out_ok:
                         return {"ok": False, "msg": f"输出路径不允许: {out_msg}"}
@@ -12855,8 +13479,13 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
             real_path = _resolve_real_path(path)
             workspace = self._session_workdir(self._current_session)
+            perm_mode = self._effective_permission_mode(self._current_session)
             allowed, deny_msg = gui_path_access_allowed(
-                real_path, workspace, action="open", session_id=self._current_session
+                real_path,
+                workspace,
+                action="open",
+                session_id=self._current_session,
+                permission_mode=perm_mode,
             )
             if not allowed:
                 return {"ok": False, "msg": deny_msg}
@@ -12944,8 +13573,13 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             if not os.path.isfile(real_path):
                 return {"ok": False, "msg": f"文件不存在: {real_path}"}
             workspace = self._session_workdir(self._current_session)
+            perm_mode = self._effective_permission_mode(self._current_session)
             allowed, deny_msg = gui_path_access_allowed(
-                real_path, workspace, action="preview", session_id=self._current_session
+                real_path,
+                workspace,
+                action="preview",
+                session_id=self._current_session,
+                permission_mode=perm_mode,
             )
             if not allowed:
                 return {"ok": False, "msg": deny_msg}
@@ -13079,17 +13713,152 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
     UPLOAD_MAX_BYTES = 50 * 1024 * 1024
 
-    def _save_bytes_to_temp(self, raw: bytes, ext: str) -> str:
+    _WINDOWS_RESERVED_FILENAMES = frozenset({
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    })
+
+    @classmethod
+    def _sanitize_upload_filename(cls, name: str, fallback_ext: str = ".bin") -> str:
+        """净化上传文件名：保留原始人类可读名称，剔除路径穿越与非法字符。"""
+        base = os.path.basename(str(name or "").replace("\\", "/")).strip()
+        base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base).strip(" .")
+        if not base or base in (".", ".."):
+            return ""
+        stem, ext = os.path.splitext(base)
+        stem = stem.strip(" .")
+        ext = re.sub(r'[<>:"/\\|?*\x00-\x1f\s]', "", ext)[:20]
+        if not stem:
+            return ""
+        if stem.upper() in cls._WINDOWS_RESERVED_FILENAMES:
+            stem = f"_{stem}"
+        if len(stem) > 100:
+            stem = stem[:100].rstrip(" .")
+        return f"{stem}{ext or fallback_ext}"
+
+    @staticmethod
+    def _build_attachment_metas(paths: Optional[List[str]]) -> List[Dict[str, Any]]:
+        """把本回合的非图片附件路径转为前端已发送气泡渲染所需元数据。"""
+        if not paths:
+            return []
+        from core.input_parser import _is_image_file
+
+        metas: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw_p in paths:
+            p = str(raw_p or "").strip()
+            if not p or _is_image_file(p):
+                continue
+            try:
+                norm_key = os.path.normcase(os.path.realpath(p))
+            except Exception:
+                norm_key = p
+            if norm_key in seen:
+                continue
+            seen.add(norm_key)
+            name = os.path.basename(p) or p
+            ext = os.path.splitext(name)[1].lstrip(".").lower()
+            size = None
+            try:
+                if os.path.isfile(p):
+                    size = os.path.getsize(p)
+            except OSError:
+                size = None
+            metas.append({
+                "path": p,
+                "name": name,
+                "ext": ext,
+                "size": size,
+                "kind": "file",
+            })
+        return metas
+
+    @staticmethod
+    def _read_windows_clipboard_files() -> Tuple[List[str], int]:
+        """读取 Windows 剪贴板 CF_HDROP 文件列表，返回 (文件路径列表, 跳过的文件夹数)。"""
+        if sys.platform != "win32":
+            return [], 0
+        CF_HDROP = 15
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+        user32.IsClipboardFormatAvailable.argtypes = [ctypes.wintypes.UINT]
+        user32.IsClipboardFormatAvailable.restype = ctypes.wintypes.BOOL
+        user32.OpenClipboard.argtypes = [ctypes.wintypes.HWND]
+        user32.OpenClipboard.restype = ctypes.wintypes.BOOL
+        user32.GetClipboardData.argtypes = [ctypes.wintypes.UINT]
+        user32.GetClipboardData.restype = ctypes.wintypes.HANDLE
+        user32.CloseClipboard.argtypes = []
+        user32.CloseClipboard.restype = ctypes.wintypes.BOOL
+        shell32.DragQueryFileW.argtypes = [
+            ctypes.wintypes.HANDLE,
+            ctypes.wintypes.UINT,
+            ctypes.wintypes.LPWSTR,
+            ctypes.wintypes.UINT,
+        ]
+        shell32.DragQueryFileW.restype = ctypes.wintypes.UINT
+
+        if not user32.IsClipboardFormatAvailable(CF_HDROP):
+            return [], 0
+
+        opened = False
+        for _ in range(3):
+            if user32.OpenClipboard(None):
+                opened = True
+                break
+            time.sleep(0.015)
+        if not opened:
+            return [], 0
+
+        files: List[str] = []
+        skipped_dirs = 0
+        try:
+            hdrop = user32.GetClipboardData(CF_HDROP)
+            if not hdrop:
+                return [], 0
+            count = int(shell32.DragQueryFileW(hdrop, 0xFFFFFFFF, None, 0))
+            for idx in range(count):
+                length = int(shell32.DragQueryFileW(hdrop, idx, None, 0))
+                if length <= 0:
+                    continue
+                buf = ctypes.create_unicode_buffer(length + 1)
+                shell32.DragQueryFileW(hdrop, idx, buf, length + 1)
+                p = buf.value.strip()
+                if not p:
+                    continue
+                if os.path.isfile(p):
+                    files.append(p)
+                elif os.path.isdir(p):
+                    skipped_dirs += 1
+        finally:
+            user32.CloseClipboard()
+        return files, skipped_dirs
+
+    def get_clipboard_files(self) -> Dict[str, Any]:
+        """桌面端读取剪贴板中复制的本地文件路径（CF_HDROP），保留原始路径与文件名。"""
+        try:
+            paths, skipped_dirs = self._read_windows_clipboard_files()
+            return {"ok": True, "paths": paths, "skipped_dirs": skipped_dirs}
+        except Exception:
+            logger.debug("get_clipboard_files 失败", exc_info=True)
+            return {"ok": True, "paths": [], "skipped_dirs": 0}
+
+    def _save_bytes_to_temp(self, raw: bytes, ext: str, original_name: str = "") -> str:
         import tempfile
 
         paste_dir = os.path.join(tempfile.gettempdir(), "ycode_paste")
         os.makedirs(paste_dir, exist_ok=True)
         ts = time.strftime("%Y%m%d_%H%M%S")
         ms = int(time.time() * 1000) % 1000
-        path = os.path.join(
-            paste_dir,
-            f"upload_{ts}_{ms:03d}_{uuid.uuid4().hex[:6]}{ext}",
-        )
+        token = f"upload_{ts}_{ms:03d}_{uuid.uuid4().hex[:6]}"
+        safe_name = self._sanitize_upload_filename(original_name, fallback_ext=ext or ".bin")
+        if safe_name:
+            # 放入独立子目录，既防同名冲突又完整保留原始文件名
+            sub_dir = os.path.join(paste_dir, token)
+            os.makedirs(sub_dir, exist_ok=True)
+            path = os.path.join(sub_dir, safe_name)
+        else:
+            path = os.path.join(paste_dir, f"{token}{ext or '.bin'}")
         with open(path, "wb") as f:
             f.write(raw)
         from core.tools import register_paste_file
@@ -13097,7 +13866,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         return path
 
     def upload_file(self, name: str, data_b64: str) -> Dict[str, Any]:
-        """手机/平板端经 WS RPC 上传文件（base64），落盘后返回路径供作为附件发送。"""
+        """上传/粘贴文件（base64），落盘并保留原始文件名后返回路径供作为附件发送。"""
         try:
             raw = base64.b64decode(data_b64 or "", validate=True)
         except Exception:
@@ -13105,9 +13874,9 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         try:
             if len(raw) > self.UPLOAD_MAX_BYTES:
                 return {"ok": False, "msg": "文件超过 50MB，无法上传"}
-            base = os.path.basename(str(name or "file"))
+            base = os.path.basename(str(name or "file").replace("\\", "/"))
             _, ext = os.path.splitext(base)
-            path = self._save_bytes_to_temp(raw, ext or ".bin")
+            path = self._save_bytes_to_temp(raw, ext or ".bin", original_name=base)
             return {"ok": True, "path": path}
         except Exception as e:
             logger.exception("upload_file 失败")
@@ -13540,9 +14309,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             health = tokenrhythm_auth.session_health() or {}
             if bool(health.get("ok")):
                 return None
-            logger.warning(
-                "基元律动会话不可用，已拦截发消息：%s", str(health.get("reason") or "")
-            )
+            reason = str(health.get("reason") or "")
+            if reason == getattr(tokenrhythm_auth, "_HEALTH_REASON_NETWORK", ""):
+                logger.warning("基元律动会话校验遇到网络/服务临时异常，本次放行：%s", reason)
+                return None
+            logger.warning("基元律动会话不可用，已拦截发消息：%s", reason)
             return {"ok": False, "msg": self._TR_NEED_LOGIN_MSG, "need_login": True}
         except Exception:
             logger.warning("基元律动会话守门校验失败，本次放行", exc_info=True)

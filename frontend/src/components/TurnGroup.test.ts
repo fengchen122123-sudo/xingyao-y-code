@@ -422,4 +422,70 @@ describe('TurnGroup', () => {
     expect(w2.find('.assistant-name').exists()).toBe(false);
     w2.unmount();
   });
+
+  it('最新已完成回合渲染 3 条横向胶囊追问建议，点击直接发送并收起', async () => {
+    const store = useAppStore();
+    const sendSpy = vi.spyOn(store, 'sendMessage').mockResolvedValue();
+    store.followupSuggestions = [
+      { label: '继续操作电脑修改', prompt: '继续操作电脑，按这 4 步打开 Step Studio 修改并验证' },
+      { label: '先看三处代码改动', prompt: '先把三处改动的代码方案列给我确认' },
+      { label: '改用本地导出包修改', prompt: '我手上有本地导出包，怎么发路径给你' },
+    ];
+    const group: TurnGroupInfo = {
+      userMsg: user('看下项目'),
+      middle: [],
+      tail: [assistant({ content: '请回一句「继续操作电脑」。' })],
+      running: false,
+      state: 'completed',
+      turnId: 't-1',
+    };
+    const wrapper = mount(TurnGroup, { props: { group, isLast: true } });
+
+    const chips = wrapper.findAll('[data-test="turn-followup-chip"]');
+    expect(chips).toHaveLength(3);
+    expect(chips[0].text()).toContain('继续操作电脑修改');
+    expect(chips[0].attributes('title')).toBe('继续操作电脑，按这 4 步打开 Step Studio 修改并验证');
+
+    await chips[0].trigger('click');
+    await flushPromises();
+
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy).toHaveBeenCalledWith('继续操作电脑，按这 4 步打开 Step Studio 修改并验证');
+    expect(store.followupSuggestions).toEqual([]);
+    expect(wrapper.find('[data-test="turn-followup-chips"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('非最后一轮、运行中或取消/异常回合不渲染追问建议胶囊', () => {
+    const store = useAppStore();
+    store.followupSuggestions = [
+      { label: '继续修改', prompt: '继续按上面方案修改' },
+    ];
+
+    const completed: TurnGroupInfo = {
+      userMsg: user('问'),
+      middle: [],
+      tail: [assistant({ content: '答' })],
+      running: false,
+      state: 'completed',
+      turnId: '',
+    };
+    const wNotLast = mount(TurnGroup, { props: { group: completed, isLast: false } });
+    expect(wNotLast.find('[data-test="turn-followup-chips"]').exists()).toBe(false);
+    wNotLast.unmount();
+
+    const wRunning = mount(TurnGroup, { props: { group: { ...completed, running: true }, isLast: true } });
+    expect(wRunning.find('[data-test="turn-followup-chips"]').exists()).toBe(false);
+    wRunning.unmount();
+
+    const wCancelled = mount(TurnGroup, {
+      props: { group: { ...completed, tail: [assistant({ content: '答', cancelled: true })] }, isLast: true },
+    });
+    expect(wCancelled.find('[data-test="turn-followup-chips"]').exists()).toBe(false);
+    wCancelled.unmount();
+
+    const wError = mount(TurnGroup, { props: { group: { ...completed, state: 'error' }, isLast: true } });
+    expect(wError.find('[data-test="turn-followup-chips"]').exists()).toBe(false);
+    wError.unmount();
+  });
 });

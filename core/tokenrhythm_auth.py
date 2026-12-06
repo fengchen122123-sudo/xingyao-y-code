@@ -76,6 +76,7 @@ _LOCK = threading.RLock()
 _CLIENT: httpx.Client | None = None
 _STATE: dict[str, Any] = {
     "logged_in": False,
+    "user": None,
     "challenge_id": None,
     "challenge_phone": None,
     "terms_version": None,
@@ -92,6 +93,7 @@ _HEALTH_CACHE: dict[str, Any] = {"result": None, "at": 0.0}
 _HEALTH_REASON_NO_LOGIN = "未登录基元律动账号"
 _HEALTH_REASON_EXPIRED = "登录已失效，请重新登录"
 _HEALTH_REASON_NETWORK = "会话校验失败（网络异常，可稍后重试）"
+_TRANSIENT_HTTP_STATUSES = frozenset({408, 429})
 
 # 会话 cookie 的指纹：只有相对上次落盘发生变化时才重新加密写文件。
 # 服务端会在请求之间轮换 tr_session，而旧实现只在登录那一刻存一次盘，
@@ -99,16 +101,16 @@ _HEALTH_REASON_NETWORK = "会话校验失败（网络异常，可稍后重试）
 _COOKIE_DIGEST = ""
 
 # 会话保活：服务端没有 refresh 端点，客户端只能靠「定期活动」维持会话，
-# 并在服务端下发新 cookie 时回写。间隔默认 25 分钟，设为 0 可关闭。
+# 并在服务端下发新 cookie 时回写。间隔默认 10 分钟，设为 0 可关闭。
 _KEEPALIVE_ENV = "YCODE_TR_KEEPALIVE_MINUTES"
-_KEEPALIVE_DEFAULT_MINUTES = 25.0
+_KEEPALIVE_DEFAULT_MINUTES = 10.0
 _KEEPALIVE_MIN_SECONDS = 60.0
 _KEEPALIVE_THREAD: threading.Thread | None = None
 _KEEPALIVE_LOCK = threading.Lock()
 _KEEPALIVE_STOP = threading.Event()
-# 主线程与保活线程都可能触发回写：串行化文件写入，避免两个 write_text
-# 同时 truncate 写出半截密文（那会导致下次启动恢复失败）。
+# 主线程与保活线程都可能触发回写：串行化文件写入，避免并发 truncate 写出半截密文。
 _SESSION_WRITE_LOCK = threading.Lock()
+_BINDING_WRITE_LOCK = threading.Lock()
 
 
 class TokenRhythmAuthError(RuntimeError):
@@ -128,48 +130,92 @@ class TokenRhythmAuthError(RuntimeError):
         self.status = status
 
 
+def _atomic_write_text(path: Path, content: str, lock: threading.Lock) -> None:
+    """串行化 + 临时文件原子替换落盘，避免中途强退写出半截密文。"""
+    with lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.parent / f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            tmp.write_text(content, encoding="utf-8")
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, path)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _snapshot_cookies(client: httpx.Client) -> list[dict[str, Any]]:
+    """提取未过期 cookie 并按同域去重（保留最新 / 有效期更长的一条）。"""
+    now = time.time()
+    jar = list(getattr(getattr(client, "cookies", None), "jar", None) or ())
+    dedup: dict[tuple[str, str, str], tuple[int, dict[str, Any]]] = {}
+    for idx, cookie in enumerate(jar):
+        name = str(getattr(cookie, "name", "") or "")
+        value = str(getattr(cookie, "value", "") or "")
+        if not name or not value:
+            continue
+        expires = getattr(cookie, "expires", None)
+        exp_val: int | float | None = None
+        if expires is not None:
+            try:
+                exp_float = float(expires)
+                if exp_float <= now:
+                    continue
+                exp_val = int(exp_float) if exp_float.is_integer() else exp_float
+            except (TypeError, ValueError):
+                continue
+        domain = str(getattr(cookie, "domain", "") or "")
+        path = str(getattr(cookie, "path", "") or "/")
+        host = domain.lower().lstrip(".")
+        dedup_domain = "tokenrhythm.studio" if host == "tokenrhythm.studio" else domain
+        key = (dedup_domain, path, name)
+        entry = {
+            "name": name,
+            "value": value,
+            "domain": domain,
+            "path": path,
+            "expires": exp_val,
+        }
+        prev = dedup.get(key)
+        if prev is None:
+            dedup[key] = (idx, entry)
+            continue
+        prev_idx, prev_entry = prev
+        prev_exp = prev_entry.get("expires")
+        if prev_exp is not None and exp_val is not None:
+            if (float(exp_val), idx) >= (float(prev_exp), prev_idx):
+                dedup[key] = (idx, entry)
+        else:
+            dedup[key] = (idx, entry)
+    return [pair[1] for pair in dedup.values()]
+
+
 def _save_session(client: httpx.Client) -> bool:
     """把当前会话 cookie 加密写入本地，供下次启动恢复登录态。
 
     只保存 name/value/domain/path/expires；cookie 等同于账号凭证，整体经
-    DPAPI 加密（绑定当前 Windows 用户）后再落盘。已过期的 cookie 不写。
+    DPAPI 加密（绑定当前 Windows 用户）后再原子落盘。已过期的 cookie 不写。
     保存失败只记日志，绝不影响本次登录结果；返回是否真的写了盘。
     """
+    global _COOKIE_DIGEST
     try:
-        now = time.time()
-        cookies: list[dict[str, Any]] = []
-        for cookie in client.cookies.jar:
-            expires = cookie.expires
-            if expires is not None:
-                try:
-                    if float(expires) <= now:
-                        continue
-                except (TypeError, ValueError):
-                    continue
-            cookies.append(
-                {
-                    "name": cookie.name,
-                    "value": cookie.value,
-                    "domain": cookie.domain,
-                    "path": cookie.path,
-                    "expires": expires,
-                }
-            )
+        cookies = _snapshot_cookies(client)
         if not cookies:
             return False
         from core.credentials import protect_secret
 
+        now = time.time()
         payload = json.dumps(
             {"v": 1, "saved_at": int(now), "cookies": cookies}, ensure_ascii=False
         )
         encrypted = protect_secret(payload)
-        _SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with _SESSION_WRITE_LOCK:
-            _SESSION_FILE.write_text(encrypted, encoding="utf-8")
-            try:
-                os.chmod(_SESSION_FILE, 0o600)
-            except OSError:
-                pass
+        _atomic_write_text(_SESSION_FILE, encrypted, _SESSION_WRITE_LOCK)
+        _COOKIE_DIGEST = _cookie_digest(client)
         return True
     except Exception:  # noqa: BLE001 - 持久化失败不能影响登录主流程
         logger.warning("基元律动会话保存失败（不影响本次登录）", exc_info=True)
@@ -177,10 +223,11 @@ def _save_session(client: httpx.Client) -> bool:
 
 
 def _cookie_digest(client: httpx.Client) -> str:
-    """cookie jar 的稳定指纹：只用于判断是否需要回写，不落盘也不进日志。"""
+    """cookie jar 的稳定指纹：含 expires 以便滑动续期也能触发回写。"""
+    cookies = _snapshot_cookies(client)
     parts = sorted(
-        f"{cookie.domain}\x00{cookie.path}\x00{cookie.name}\x00{cookie.value}"
-        for cookie in client.cookies.jar
+        f"{c['domain']}\x00{c['path']}\x00{c['name']}\x00{c['value']}\x00{c['expires']}"
+        for c in cookies
     )
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
@@ -188,21 +235,20 @@ def _cookie_digest(client: httpx.Client) -> str:
 def _save_session_if_changed(client: httpx.Client) -> None:
     """cookie jar 相对上次落盘有变化才重新加密写文件。
 
-    每个请求都做一次 DPAPI 加密代价过高，而服务端只在轮换会话时下发新
-    cookie，所以用指纹去重；写盘失败只记 debug 日志，绝不影响本次请求。
+    每个请求都做一次 DPAPI 加密代价过高，而服务端只在轮换会话或滑动续期时
+    更新 cookie，所以用指纹去重；写盘失败只记 debug 日志，绝不影响本次请求。
     """
-    global _COOKIE_DIGEST
     try:
         digest = _cookie_digest(client)
         if digest == _COOKIE_DIGEST:
             return
-        if _save_session(client):
-            _COOKIE_DIGEST = digest
+        _save_session(client)
     except Exception:  # noqa: BLE001 - 回写失败不能影响请求结果
         logger.debug("基元律动会话回写失败", exc_info=True)
 
 
 def _load_session(client: httpx.Client) -> bool:
+    global _COOKIE_DIGEST
     try:
         if not _SESSION_FILE.exists():
             return False
@@ -223,19 +269,30 @@ def _load_session(client: httpx.Client) -> bool:
             if not name or not value:
                 continue
             expires = item.get("expires")
+            exp_int: int | None = None
             if expires is not None:
                 try:
-                    if float(expires) <= now:
+                    exp_float = float(expires)
+                    if exp_float <= now:
                         continue
+                    exp_int = int(exp_float)
                 except (TypeError, ValueError):
                     continue
+            domain = str(item.get("domain") or "tokenrhythm.studio")
+            path = str(item.get("path") or "/")
             client.cookies.set(
                 name,
                 value,
-                domain=str(item.get("domain") or "tokenrhythm.studio"),
-                path=str(item.get("path") or "/"),
+                domain=domain,
+                path=path,
             )
+            if exp_int is not None:
+                for ck in getattr(client.cookies, "jar", ()) or ():
+                    if ck.name == name and ck.domain == domain and ck.path == path:
+                        ck.expires = exp_int
             restored = True
+        if restored:
+            _COOKIE_DIGEST = _cookie_digest(client)
         return restored
     except Exception:  # noqa: BLE001 - 恢复失败按未登录处理
         logger.warning("基元律动会话恢复失败，按未登录处理", exc_info=True)
@@ -267,19 +324,39 @@ def _keepalive_interval_seconds() -> float:
 def _keepalive_loop(interval: float) -> None:
     """低频探活：维持服务端会话活跃，并借响应把轮换后的 cookie 回写。
 
+    - 按墙钟时间 + ≤30s 短切片等待，休眠唤醒后能迅速补发保活；
+    - 遇到网络/5xx 等临时故障时缩短到 60s 重试，绝不误清本地会话；
     - 未登录 / 未恢复会话时直接跳过，空闲进程不会产生任何请求；
-    - 网络异常由 session_health 内部区分，绝不误清本地会话；
     - 任何异常都在线程内吞掉，保活失败不能把主进程带崩。
     """
-    while not _KEEPALIVE_STOP.wait(interval):
+    last_ping = time.time()
+    wait_seconds = interval
+    while not _KEEPALIVE_STOP.wait(min(wait_seconds, 30.0)):
+        now = time.time()
+        if now < last_ping:
+            last_ping = now
+        if now - last_ping < wait_seconds:
+            continue
         with _LOCK:
             active = bool(_STATE.get("logged_in") or _STATE.get("restored"))
         if not active:
+            last_ping = now
+            wait_seconds = interval
             continue
+        last_ping = now
         try:
-            session_health(force=True)
+            health = session_health(force=True)
+            if (
+                isinstance(health, dict)
+                and not health.get("ok")
+                and health.get("reason") == _HEALTH_REASON_NETWORK
+            ):
+                wait_seconds = min(interval, 60.0)
+            else:
+                wait_seconds = interval
         except Exception:  # noqa: BLE001 - 保活线程绝不向外抛
             logger.debug("基元律动会话保活异常", exc_info=True)
+            wait_seconds = min(interval, 60.0)
 
 
 def _ensure_keepalive() -> None:
@@ -334,6 +411,7 @@ def _reset_state() -> None:
         _STATE.update(
             {
                 "logged_in": False,
+                "user": None,
                 "challenge_id": None,
                 "challenge_phone": None,
                 "terms_version": None,
@@ -348,6 +426,13 @@ def _reset_state() -> None:
     _COOKIE_DIGEST = ""
     if client is not None:
         try:
+            cookies = getattr(client, "cookies", None)
+            clear_fn = getattr(cookies, "clear", None)
+            if callable(clear_fn):
+                clear_fn()
+        except Exception:
+            pass
+        try:
             client.close()
         except Exception:
             pass
@@ -356,13 +441,22 @@ def _reset_state() -> None:
 def logout() -> dict:
     """退出登录：先删掉服务端那枚专属 Key，再清本地绑定 / 会话 / 进程内状态。
 
-    顺序固定：``POST /api/api-keys/{id}/delete`` → 清 binding → 清会话文件与进程
-    状态。删 Key 失败（网络异常 / 用户已在控制台删掉 / 会话已失效）只记 warning，
-    绝不阻断退出——否则用户会被卡在登录态；日志只出现 key_id，绝不出现 Key 明文。
+    顺序固定：``POST /api/api-keys/{id}/delete`` → 记录未删成待清队列 →
+    清当前激活绑定 → 清会话文件与进程状态。删 Key 失败时把 key_id 记入对应账号
+    的 pending_deletes，下次该账号重新登录时自动补删，避免 Key 越积越多触发上限。
     """
-    binding = _load_binding() or {}
-    key_id = str(binding.get("key_id") or "").strip()
+    store = _load_binding_store()
+    active = store.get("active") or {}
+    account_id = str(active.get("account_id") or "").strip()
+    key_id = str(active.get("key_id") or "").strip()
     deleted = _delete_api_key(key_id) if key_id else False
+    if account_id:
+        store["accounts"].pop(account_id, None)
+        if key_id and not deleted:
+            bucket = store["pending_deletes"].setdefault(account_id, [])
+            if key_id not in bucket:
+                bucket.append(key_id)
+        _save_binding_store(store)
     providers_removed = _delete_tr_providers()
     _clear_binding()
     _reset_state()
@@ -526,6 +620,7 @@ def password_login(account: str, password: str) -> dict:
 
     with _LOCK:
         _STATE["logged_in"] = True
+        _STATE["user"] = user
         _STATE["challenge_id"] = None
         _STATE["challenge_phone"] = None
     _save_session(_get_client())
@@ -648,6 +743,7 @@ def sms_login(phone: str, code: str, invite_code: str | None = None) -> dict:
 
     with _LOCK:
         _STATE["logged_in"] = True
+        _STATE["user"] = user
         _STATE["challenge_id"] = None
         _STATE["challenge_phone"] = None
     _save_session(_get_client())
@@ -659,6 +755,7 @@ def sms_login(phone: str, code: str, invite_code: str | None = None) -> dict:
 def account_status() -> dict:
     with _LOCK:
         logged_in = bool(_STATE.get("logged_in"))
+        cached_user = _STATE.get("user")
     _get_client()
     with _LOCK:
         restored = bool(_STATE.get("restored"))
@@ -668,30 +765,40 @@ def account_status() -> dict:
             return {"logged_in": False}
         try:
             payload = _request("GET", _ME_PATH)
-        except TokenRhythmAuthError:
-            _clear_session()
-            return {"logged_in": False}
+        except TokenRhythmAuthError as error:
+            if _is_transient_failure(error):
+                return {"logged_in": False, "reason": str(error), "transient": True}
+            _expire_session()
+            return {"logged_in": False, "reason": str(error)}
         user = _user_from(payload)
         if not user:
-            _clear_session()
+            _expire_session()
             return {"logged_in": False}
         with _LOCK:
             _STATE["logged_in"] = True
+            _STATE["user"] = user
         return {"logged_in": True, "user": user}
 
     try:
         payload = _request("GET", "/api/auth/me")
     except TokenRhythmAuthError as error:
-        with _LOCK:
-            _STATE["logged_in"] = False
-        _clear_session()
+        if _is_transient_failure(error):
+            result: dict[str, Any] = {
+                "logged_in": True,
+                "reason": str(error),
+                "transient": True,
+            }
+            if isinstance(cached_user, dict):
+                result["user"] = cached_user
+            return result
+        _expire_session()
         return {"logged_in": False, "reason": str(error)}
     user = _user_from(payload)
     if not user:
-        with _LOCK:
-            _STATE["logged_in"] = False
-        _clear_session()
+        _expire_session()
         return {"logged_in": False}
+    with _LOCK:
+        _STATE["user"] = user
     return {"logged_in": True, "user": user}
 
 
@@ -789,10 +896,32 @@ def _is_network_failure(error: BaseException) -> bool:
     return str(error).startswith(("网络请求失败", "请求基元律动服务失败"))
 
 
+def _is_transient_failure(error: BaseException) -> bool:
+    """区分「网络或服务端临时故障」与「服务端明确否决了会话」。"""
+    if _is_network_failure(error):
+        return True
+    status = getattr(error, "status", None)
+    return isinstance(status, int) and (
+        status >= 500 or status in _TRANSIENT_HTTP_STATUSES
+    )
+
+
 def _expire_session() -> None:
+    global _COOKIE_DIGEST
     with _LOCK:
         _STATE["logged_in"] = False
         _STATE["restored"] = False
+        _STATE["user"] = None
+        client = _CLIENT
+    _COOKIE_DIGEST = ""
+    if client is not None:
+        try:
+            cookies = getattr(client, "cookies", None)
+            clear_fn = getattr(cookies, "clear", None)
+            if callable(clear_fn):
+                clear_fn()
+        except Exception:
+            pass
     _clear_session()
     _invalidate_health_cache()
 
@@ -818,12 +947,13 @@ def session_health(force: bool = False) -> dict:
     try:
         payload = _request("GET", _ME_PATH)
     except TokenRhythmAuthError as error:
-        if _is_network_failure(error):
-            logger.warning("基元律动会话校验失败（网络异常）：%s", type(error).__name__)
-            return _remember_health(
-                {"ok": False, "logged_in": logged_in, "reason": _HEALTH_REASON_NETWORK},
-                now,
-            )
+        if _is_transient_failure(error):
+            logger.warning("基元律动会话校验失败（网络或服务临时异常）：%s", type(error).__name__)
+            return {
+                "ok": False,
+                "logged_in": logged_in,
+                "reason": _HEALTH_REASON_NETWORK,
+            }
         logger.info("基元律动登录已失效，已清理本地会话")
         _expire_session()
         return _remember_health(
@@ -831,9 +961,11 @@ def session_health(force: bool = False) -> dict:
         )
     except Exception as error:  # noqa: BLE001 - 任何异常都不能把对话入口打崩
         logger.warning("基元律动会话校验异常：%s", type(error).__name__)
-        return _remember_health(
-            {"ok": False, "logged_in": logged_in, "reason": _HEALTH_REASON_NETWORK}, now
-        )
+        return {
+            "ok": False,
+            "logged_in": logged_in,
+            "reason": _HEALTH_REASON_NETWORK,
+        }
 
     user = _user_from(payload)
     if not user:
@@ -845,6 +977,7 @@ def session_health(force: bool = False) -> dict:
 
     with _LOCK:
         _STATE["logged_in"] = True
+        _STATE["user"] = user
     return _remember_health({"ok": True, "logged_in": True, "reason": ""}, now)
 
 
@@ -1415,6 +1548,21 @@ def _extract_plain_key(data: Any) -> str:
 
 
 _KEY_ID_FIELDS = ("id", "keyId", "apiKeyId")
+_KEY_LIMIT_STATUSES = frozenset({400, 403, 409, 422, 429})
+_KEY_LIMIT_KEYWORDS = (
+    "limit",
+    "quota",
+    "max",
+    "exceed",
+    "too_many",
+    "too many",
+    "上限",
+    "最多",
+    "超出",
+    "已满",
+    "数量",
+)
+_MAX_KEY_RECLAIM_ATTEMPTS = 5
 
 
 def _create_api_key() -> tuple[str, str]:
@@ -1432,6 +1580,30 @@ def _create_api_key() -> tuple[str, str]:
     if isinstance(data, dict):
         key_id = str(_first_field(data, _KEY_ID_FIELDS) or "").strip()
     return key, key_id
+
+
+def _is_key_limit_error(error: TokenRhythmAuthError) -> bool:
+    if error.status is not None and error.status not in _KEY_LIMIT_STATUSES:
+        return False
+    if error.status is None and not _is_error_code(str(error.code or "")):
+        return False
+    haystack = " ".join(
+        part for part in (str(error.code or ""), str(error.server_message or ""), str(error)) if part
+    ).lower()
+    return any(kw in haystack for kw in _KEY_LIMIT_KEYWORDS)
+
+
+def _key_sort_key(item: dict, index: int) -> tuple[int, float, str, int]:
+    raw = item.get("created_at")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return (0, float(raw), "", index)
+    text = str(raw or "").strip()
+    if text:
+        parsed = _parse_expires_at(text)
+        if parsed is not None:
+            return (0, parsed.timestamp(), text, index)
+        return (1, 0.0, text, index)
+    return (2, 0.0, "", index)
 
 
 def _delete_api_key(key_id: str) -> bool:
@@ -1467,14 +1639,14 @@ def _delete_api_key(key_id: str) -> bool:
     return True
 
 
-def _account_key_ids() -> set[str]:
+def _fetch_account_keys() -> list[dict[str, Any]] | None:
     try:
         payload = _request("GET", "/api/api-keys")
     except TokenRhythmAuthError as error:
         logger.warning(
             "基元律动 API Key 列表读取失败：%s", error.server_message or error
         )
-        return set()
+        return None
     data = payload.get("data")
     items: Any = data
     if isinstance(data, dict):
@@ -1485,84 +1657,231 @@ def _account_key_ids() -> set[str]:
                 items = value
                 break
     if not isinstance(items, list):
-        return set()
-    ids: set[str] = set()
+        return []
+    keys: list[dict[str, Any]] = []
     for item in items:
         if not isinstance(item, dict):
             continue
         key_id = str(_first_field(item, _KEY_ID_FIELDS) or "").strip()
-        if key_id:
-            ids.add(key_id)
-    return ids
-
-
-def _save_binding(data: dict) -> bool:
-    """把「账号 ⇄ 厂商/Key」绑定关系加密写入本地；失败只记日志，返回是否写成功。
-
-    只存账号 id / 昵称、厂商 id、Key id 与绑定时间，绝不存 Key 明文，也不存
-    cookie / 密码。落盘走 core.credentials.protect_secret（Windows DPAPI，绑定
-    当前 Windows 用户）。
-    """
-    try:
-        payload = {
-            "v": 1,
-            "account_id": str(data.get("account_id") or "").strip(),
-            "account_name": str(data.get("account_name") or "").strip(),
-            "provider_id": str(data.get("provider_id") or "").strip(),
-            "key_id": str(data.get("key_id") or "").strip(),
-            "bound_at": _as_int(data.get("bound_at"), int(time.time())),
-        }
-        from core.credentials import protect_secret
-
-        _BINDING_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _BINDING_FILE.write_text(
-            protect_secret(json.dumps(payload, ensure_ascii=False)), encoding="utf-8"
+        if not key_id:
+            continue
+        keys.append(
+            {
+                "id": key_id,
+                "name": str(item.get("name") or "").strip(),
+                "created_at": item.get("createdAt") or item.get("created_at") or "",
+            }
         )
-        try:
-            os.chmod(_BINDING_FILE, 0o600)
-        except OSError:
-            pass
-        return True
-    except Exception:  # noqa: BLE001 - 落盘失败不能影响绑定主流程
-        logger.warning("基元律动账号绑定信息保存失败（不影响本次绑定）", exc_info=True)
-        return False
+    return keys
 
 
-def _load_binding() -> dict | None:
+def _account_keys() -> list[dict[str, Any]]:
+    return _fetch_account_keys() or []
+
+
+def _account_key_ids() -> set[str]:
+    return {item["id"] for item in _account_keys() if item.get("id")}
+
+
+def _create_api_key_with_reclaim() -> tuple[str, str]:
+    """创建专属 Key；若触发账号数量上限，仅回收最旧的同名「星瑶Code」Key 后重试。"""
+    try:
+        return _create_api_key()
+    except TokenRhythmAuthError as first_error:
+        if not _is_key_limit_error(first_error):
+            raise
+        keys = _account_keys()
+        candidates = [
+            (idx, item)
+            for idx, item in enumerate(keys)
+            if str(item.get("name") or "").strip() == API_KEY_NAME
+            and str(item.get("id") or "").strip()
+        ]
+        if not candidates:
+            raise
+        candidates.sort(key=lambda pair: _key_sort_key(pair[1], pair[0]))
+        last_error: TokenRhythmAuthError = first_error
+        for _idx, item in candidates[:_MAX_KEY_RECLAIM_ATTEMPTS]:
+            kid = str(item["id"]).strip()
+            if not _delete_api_key(kid):
+                continue
+            try:
+                return _create_api_key()
+            except TokenRhythmAuthError as retry_error:
+                last_error = retry_error
+                if not _is_key_limit_error(retry_error):
+                    raise
+        raise last_error
+
+
+def _empty_binding_store() -> dict[str, Any]:
+    return {"active": None, "accounts": {}, "pending_deletes": {}}
+
+
+def _normalize_active_binding(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    account_id = str(raw.get("account_id") or "").strip()
+    if not account_id:
+        return None
+    return {
+        "v": _as_int(raw.get("v"), 1),
+        "account_id": account_id,
+        "account_name": str(raw.get("account_name") or "").strip(),
+        "provider_id": str(raw.get("provider_id") or "").strip(),
+        "key_id": str(raw.get("key_id") or "").strip(),
+        "bound_at": _as_int(raw.get("bound_at"), 0),
+    }
+
+
+def _normalize_vault_accounts(raw: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return {}
+    accounts: dict[str, dict[str, Any]] = {}
+    for aid, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        account_id = str(entry.get("account_id") or aid or "").strip()
+        key_id = str(entry.get("key_id") or "").strip()
+        api_key = str(entry.get("api_key") or "").strip()
+        if not account_id or not key_id or not api_key:
+            continue
+        accounts[account_id] = {
+            "account_id": account_id,
+            "account_name": str(entry.get("account_name") or "").strip(),
+            "key_id": key_id,
+            "api_key": api_key,
+            "bound_at": _as_int(entry.get("bound_at"), 0),
+        }
+    return accounts
+
+
+def _normalize_pending_deletes(raw: Any) -> dict[str, list[str]]:
+    if not isinstance(raw, dict):
+        return {}
+    pending: dict[str, list[str]] = {}
+    for aid, ids in raw.items():
+        account_id = str(aid or "").strip()
+        if not account_id or not isinstance(ids, list):
+            continue
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in ids:
+            kid = str(item or "").strip()
+            if kid and kid not in seen:
+                seen.add(kid)
+                cleaned.append(kid)
+        if cleaned:
+            pending[account_id] = cleaned
+    return pending
+
+
+def _load_binding_store() -> dict[str, Any]:
     try:
         if not _BINDING_FILE.exists():
-            return None
+            return _empty_binding_store()
         from core.credentials import unprotect_secret
 
         raw = unprotect_secret(_BINDING_FILE.read_text(encoding="utf-8").strip())
         data = json.loads(raw)
     except Exception:  # noqa: BLE001 - 读不出来就当作没绑定过
         logger.warning("基元律动账号绑定信息读取失败，按未绑定处理", exc_info=True)
-        return None
+        return _empty_binding_store()
     if not isinstance(data, dict):
-        return None
-    account_id = str(data.get("account_id") or "").strip()
-    if not account_id:
-        return None
+        return _empty_binding_store()
     return {
-        "v": _as_int(data.get("v"), 1),
-        "account_id": account_id,
-        "account_name": str(data.get("account_name") or "").strip(),
-        "provider_id": str(data.get("provider_id") or "").strip(),
-        "key_id": str(data.get("key_id") or "").strip(),
-        "bound_at": _as_int(data.get("bound_at"), 0),
+        "active": _normalize_active_binding(data),
+        "accounts": _normalize_vault_accounts(data.get("accounts")),
+        "pending_deletes": _normalize_pending_deletes(data.get("pending_deletes")),
     }
+
+
+def _save_binding_store(store: dict[str, Any]) -> bool:
+    """保存多账号绑定仓库；整体经 DPAPI 加密后原子落盘。"""
+    try:
+        active = _normalize_active_binding(store.get("active"))
+        accounts = _normalize_vault_accounts(store.get("accounts"))
+        pending_deletes = _normalize_pending_deletes(store.get("pending_deletes"))
+        if active is None and not accounts and not pending_deletes:
+            with _BINDING_WRITE_LOCK:
+                _BINDING_FILE.unlink(missing_ok=True)
+            return True
+        payload: dict[str, Any] = {
+            "v": _as_int(active.get("v"), 1) if active else 1,
+            "account_id": active["account_id"] if active else "",
+            "account_name": active["account_name"] if active else "",
+            "provider_id": active["provider_id"] if active else "",
+            "key_id": active["key_id"] if active else "",
+            "bound_at": active["bound_at"] if active else 0,
+        }
+        if accounts:
+            payload["accounts"] = accounts
+        if pending_deletes:
+            payload["pending_deletes"] = pending_deletes
+        from core.credentials import protect_secret
+
+        encrypted = protect_secret(json.dumps(payload, ensure_ascii=False))
+        _atomic_write_text(_BINDING_FILE, encrypted, _BINDING_WRITE_LOCK)
+        return True
+    except Exception:  # noqa: BLE001 - 落盘失败不能影响绑定主流程
+        logger.warning("基元律动账号绑定信息保存失败（不影响本次绑定）", exc_info=True)
+        return False
+
+
+def _save_binding(data: dict) -> bool:
+    """把「账号 ⇄ 厂商/Key」绑定关系加密写入本地；保留多账号仓库与待删队列。"""
+    store = _load_binding_store()
+    account_id = str(data.get("account_id") or "").strip()
+    if account_id:
+        bound_at = _as_int(data.get("bound_at"), int(time.time()))
+        key_id = str(data.get("key_id") or "").strip()
+        active = {
+            "v": 1,
+            "account_id": account_id,
+            "account_name": str(data.get("account_name") or "").strip(),
+            "provider_id": str(data.get("provider_id") or "").strip(),
+            "key_id": key_id,
+            "bound_at": bound_at,
+        }
+        store["active"] = active
+        api_key = str(data.get("api_key") or "").strip()
+        if key_id and api_key:
+            store["accounts"][account_id] = {
+                "account_id": account_id,
+                "account_name": active["account_name"],
+                "key_id": key_id,
+                "api_key": api_key,
+                "bound_at": bound_at,
+            }
+    else:
+        store["active"] = None
+    return _save_binding_store(store)
+
+
+def _load_binding() -> dict | None:
+    return _load_binding_store()["active"]
 
 
 def _clear_binding() -> None:
     try:
-        _BINDING_FILE.unlink(missing_ok=True)
+        store = _load_binding_store()
+        if not store["accounts"] and not store["pending_deletes"]:
+            with _BINDING_WRITE_LOCK:
+                _BINDING_FILE.unlink(missing_ok=True)
+            return
+        store["active"] = None
+        _save_binding_store(store)
     except OSError:
         logger.warning("基元律动账号绑定信息清理失败", exc_info=True)
 
 
 def _remember_binding(
-    account: dict, provider_id: str, key_id: str = "", bound_at: int = 0
+    account: dict,
+    provider_id: str,
+    key_id: str = "",
+    bound_at: int = 0,
+    *,
+    api_key: str = "",
 ) -> None:
     _save_binding(
         {
@@ -1571,6 +1890,7 @@ def _remember_binding(
             "provider_id": provider_id,
             "key_id": key_id,
             "bound_at": bound_at or int(time.time()),
+            "api_key": api_key,
         }
     )
     _mark_provider_managed(provider_id)
@@ -1706,29 +2026,56 @@ def _bind_result(
     return result
 
 
-def _reuse_bound_key(account: dict, binding: dict, provider_name: str) -> dict | None:
+def _reuse_bound_key(
+    account: dict,
+    binding: dict,
+    provider_name: str,
+    *,
+    server_key_ids: set[str],
+    checked_secrets: dict[str, bool],
+) -> tuple[dict | None, str]:
     key_id = str(binding.get("key_id") or "").strip()
     if not key_id:
-        return None
-    if key_id not in _account_key_ids():
+        return None, ""
+    if key_id not in server_key_ids:
         logger.info("基元律动绑定 Key 已不在账号下（key=%s），将重新创建", key_id)
-        return None
+        return None, ""
     provider = _find_provider(_load_providers(), binding.get("provider_id") or "")
-    if provider is None or not _provider_key_usable(provider):
-        logger.info("基元律动绑定厂商缺失或 Key 已失效（key=%s），将重新创建", key_id)
-        return None
+    if provider is None:
+        logger.info("基元律动绑定厂商缺失（key=%s）", key_id)
+        return None, key_id
+    plain_key = _existing_key(provider)
+    usable = False
+    if plain_key:
+        if plain_key in checked_secrets:
+            usable = checked_secrets[plain_key]
+        else:
+            usable = _verify_api_key(
+                str(provider.get("base_url") or API_BASE_URL), plain_key
+            )
+            checked_secrets[plain_key] = usable
+    if not usable:
+        logger.info("基元律动绑定 Key 已失效（key=%s），将清理后重新创建", key_id)
+        return None, key_id
     provider_id = str(provider.get("id") or "").strip()
     _rename_provider(provider, provider_name)
     _remember_binding(
-        account, provider_id, key_id, _as_int(binding.get("bound_at"), 0)
-    )
-    return _bind_result(
         account,
-        created=False,
-        provider_id=provider_id,
-        reason="复用当前账号已绑定的 Key",
-        provider_name=provider_name,
-        key_created=False,
+        provider_id,
+        key_id,
+        _as_int(binding.get("bound_at"), 0),
+        api_key=plain_key,
+    )
+    return (
+        _bind_result(
+            account,
+            created=False,
+            provider_id=provider_id,
+            reason="复用当前账号已绑定的 Key",
+            provider_name=provider_name,
+            key_created=False,
+        ),
+        "",
     )
 
 
@@ -1805,30 +2152,142 @@ def _delete_tr_providers(keep_id: str = "") -> int:
 def ensure_bound() -> dict:
     account = _current_account()
     provider_name = _bound_provider_name(account["name"])
+    account_id = account["id"]
 
-    binding = _load_binding() or {}
+    store = _load_binding_store()
+    binding = store.get("active") or {}
     bound_account_id = str(binding.get("account_id") or "").strip()
-    account_switched = bool(bound_account_id) and bound_account_id != account["id"]
+    account_switched = bool(bound_account_id) and bound_account_id != account_id
     old_key_deleted = False
 
+    # Step A：排空当前账号历史退出时未删成功的遗留 Key（此时已持有当前账号有效会话）
+    pending_for_account = list(store["pending_deletes"].get(account_id) or [])
+    if pending_for_account:
+        remaining: list[str] = []
+        for kid in pending_for_account:
+            if not _delete_api_key(kid):
+                remaining.append(kid)
+        if remaining:
+            store["pending_deletes"][account_id] = remaining
+        else:
+            store["pending_deletes"].pop(account_id, None)
+        _save_binding_store(store)
+
+    # Step B：跨账号切换时，先把旧账号可用 Key 归档进仓库，再从配置移除旧厂商；
+    # 绝不用新账号 cookie 去删旧账号 Key（必失败且白丢本地归档）。
     if account_switched:
-        # 旧账号的 Key 属于旧账号，不能留下：先删 Key → 再删旧厂商 → 最后清绑定
         old_key_id = str(binding.get("key_id") or "").strip()
         dropped_provider_id = str(binding.get("provider_id") or "").strip()
-        old_key_deleted = _delete_api_key(old_key_id)
+        existing_vault = store["accounts"].get(bound_account_id) or {}
+        if old_key_id and not existing_vault.get("api_key"):
+            old_provider = _find_provider(_load_providers(), dropped_provider_id)
+            old_plain_key = _existing_key(old_provider) if old_provider is not None else ""
+            if old_plain_key:
+                store["accounts"][bound_account_id] = {
+                    "account_id": bound_account_id,
+                    "account_name": str(binding.get("account_name") or "").strip(),
+                    "key_id": old_key_id,
+                    "api_key": old_plain_key,
+                    "bound_at": _as_int(binding.get("bound_at"), 0),
+                }
+        store["active"] = None
+        _save_binding_store(store)
         _delete_tr_providers()
         _delete_provider_quietly(dropped_provider_id)
-        _clear_binding()
         binding = {}
-    elif binding:
-        reused = _reuse_bound_key(account, binding, provider_name)
+
+    server_keys_cache: list[dict[str, Any]] | None = None
+
+    def _get_server_key_ids() -> set[str]:
+        nonlocal server_keys_cache
+        if server_keys_cache is None:
+            fetched = _fetch_account_keys()
+            server_keys_cache = fetched if fetched is not None else []
+        ids = {item["id"] for item in server_keys_cache if item.get("id")}
+        # 若待删队列里某些 Key 已经不在服务端，直接清掉以免反复重试
+        if store["pending_deletes"].get(account_id):
+            filtered = [k for k in store["pending_deletes"][account_id] if k in ids]
+            if filtered != store["pending_deletes"][account_id]:
+                if filtered:
+                    store["pending_deletes"][account_id] = filtered
+                else:
+                    store["pending_deletes"].pop(account_id, None)
+                _save_binding_store(store)
+        return ids
+
+    # Step C：复用当前账号已绑定的 Key（先查当前激活绑定，再查多账号仓库）
+    checked_secrets: dict[str, bool] = {}
+    dead_key_id = ""
+    if not account_switched and binding:
+        reused, maybe_dead = _reuse_bound_key(
+            account,
+            binding,
+            provider_name,
+            server_key_ids=_get_server_key_ids(),
+            checked_secrets=checked_secrets,
+        )
         if reused is not None:
             return reused
+        dead_key_id = maybe_dead
+
+    vault = store["accounts"].get(account_id)
+    if vault:
+        v_key_id = str(vault.get("key_id") or "").strip()
+        v_secret = str(vault.get("api_key") or "").strip()
+        server_ids = _get_server_key_ids()
+        if v_key_id and v_secret and v_key_id in server_ids:
+            if v_secret in checked_secrets:
+                usable = checked_secrets[v_secret]
+            else:
+                usable = _verify_api_key(API_BASE_URL, v_secret)
+                checked_secrets[v_secret] = usable
+            if usable:
+                if dead_key_id and dead_key_id != v_key_id:
+                    _delete_api_key(dead_key_id)
+                _delete_tr_providers()
+                try:
+                    from core import model_manager
+
+                    provider_id = str(
+                        model_manager.add_provider(
+                            provider_name, API_BASE_URL, v_secret, "openai"
+                        )
+                        or ""
+                    ).strip()
+                except Exception as error:
+                    raise TokenRhythmAuthError(
+                        f"恢复账号模型厂商配置失败：{error}"
+                    ) from error
+                _remember_binding(
+                    account,
+                    provider_id,
+                    v_key_id,
+                    _as_int(vault.get("bound_at"), 0),
+                    api_key=v_secret,
+                )
+                return _bind_result(
+                    account,
+                    created=False,
+                    provider_id=provider_id,
+                    reason="复用当前账号已绑定的 Key",
+                    provider_name=provider_name,
+                    account_switched=account_switched,
+                    key_created=False,
+                    old_key_deleted=old_key_deleted,
+                )
+            if not dead_key_id:
+                dead_key_id = v_key_id
+        store["accounts"].pop(account_id, None)
+        _save_binding_store(store)
+
+    # Step D：清理当前账号已损坏/失配的旧 Key，再创建新 Key（超上限时自动回收最旧同名 Key）
+    if dead_key_id:
+        _delete_api_key(dead_key_id)
 
     # 走到这里必须新建一枚专属 Key：不复用本地任何已有 Key（含用户手动填的）。
     # 建之前先清掉本地所有基元律动厂商，保证配置里始终只有一条「基元律动（账号）」。
     _delete_tr_providers()
-    new_key, key_id = _create_api_key()
+    new_key, key_id = _create_api_key_with_reclaim()
 
     target: dict | None = None
     if not account_switched and binding:
@@ -1851,7 +2310,7 @@ def ensure_bound() -> dict:
             raise TokenRhythmAuthError(
                 f"API Key 已创建，但写入模型厂商配置失败：{error}"
             ) from error
-        _remember_binding(account, provider_id, key_id)
+        _remember_binding(account, provider_id, key_id, api_key=new_key)
         return _bind_result(
             account,
             created=True,
@@ -1875,7 +2334,7 @@ def ensure_bound() -> dict:
             f"API Key 已创建，但新增模型厂商失败：{error}"
         ) from error
 
-    _remember_binding(account, provider_id, key_id)
+    _remember_binding(account, provider_id, key_id, api_key=new_key)
     return _bind_result(
         account,
         created=True,

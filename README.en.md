@@ -1,6 +1,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![Version 1.4.5](https://img.shields.io/badge/Version-1.4.5-green.svg)](core/version.py)
+[![Version 1.4.6](https://img.shields.io/badge/Version-1.4.6-green.svg)](core/version.py)
 
 # Xingyao (Y-code)
 
@@ -770,8 +770,9 @@ xingyao-y-code/
 ├── build_release.py        # Windows release build pipeline
 ├── publish_release.py      # Release upload script
 ├── ycode.spec              # PyInstaller spec for both entry points
-├── ycode_setup.py          # Windows install wizard (classic style, user/machine scopes)
-├── ycode_setup.spec        # Install wizard build spec (reference for manual builds)
+├── packaging/              # Inno Setup 6 installer config & license
+│   ├── ycode_inno.iss      # Inno Setup 6 installer script (GUI + CLI)
+│   └── LICENSE_DISCLAIMER.txt # Full disclaimer shown in the installer wizard
 ├── ycode_uninstall.py      # Windows uninstall wizard (classic-style GUI)
 ├── ycode_uninstall.spec    # Uninstall wizard build spec
 └── README.md               # Chinese version (this is README.en.md)
@@ -936,14 +937,15 @@ Issues and pull requests are welcome:
 
 ## ⚖️ Disclaimer
 
-By using this software you confirm that you have read and agree to the following points (the full terms consist of 8 chapters, viewable in the app under "Settings → Legal → Disclaimer"; both the installer and the first launch prompt for confirmation):
+By using this software you confirm that you have read and agree to the following points (the full terms consist of 10 chapters, viewable in the app under "Settings → Legal → Disclaimer"; both the installer and the first launch prompt for confirmation):
 
-- **Nature of the software**: This software is an AI coding assistant that runs on your local device. It does not provide or operate any generative AI model service; you choose, configure, and communicate directly with model services yourself.
-- **AI-generated content**: Models generate content probabilistically and it may be inaccurate, incomplete, or outdated. This software makes no guarantee regarding its truthfulness, accuracy, completeness, legality, or fitness, and generated content does not constitute professional advice of any kind.
-- **Your responsibility**: Before adopting, executing, or distributing generated content, you should review, verify, and test it yourself and bear full responsibility for the outcome. The software can read and write files, execute commands, and control your computer — confirm the scope of impact yourself and back up your data.
-- **Data and privacy**: Configuration, session records, and memory data are stored on your local device by default. During use, session content is sent directly to the model service provider you configured.
-- **Compliant use**: You may not use this software for activities that violate laws or regulations, nor to generate or distribute illegal or harmful information.
-- **Limitation of liability**: **To the maximum extent permitted by law**, the copyright holders and contributors of this software are not liable for any damages arising from the use of or inability to use this software (including but not limited to direct or indirect losses such as data loss, device damage, business interruption, lost profits, and third-party claims). The software is provided "as is", without warranty of any kind, express or implied.
+- **Nature of the software**: This software is an AI coding assistant that runs on your local device. It does not provide, operate, or control any generative AI model service; you choose, configure, and communicate directly with model services yourself. Where built-in official quick-login entries for third-party providers are offered, they only serve as a convenience to configure your API Key and check your personal quota — accounts, billing, and services remain solely operated by and the responsibility of those third parties.
+- **AI-generated content**: AI models (including LLMs, multimodal, and image generation models) generate content probabilistically and output may be inaccurate, incomplete, or outdated. This software makes no guarantee regarding its truthfulness, accuracy, completeness, legality, or fitness, and generated content does not constitute professional advice of any kind.
+- **Your responsibility**: Before adopting, executing, or distributing generated content, you should review, verify, and test it yourself and bear full responsibility for the outcome. The software can read and write files, execute commands, operate web pages, and control your computer — confirm the scope of impact yourself, back up your data, and ensure any custom assets you import do not infringe third-party rights.
+- **Data and privacy**: Configuration, session records, and memory data are stored on your local device by default, and are not proactively uploaded to the developer except for necessary requests to your configured services, web search, or update checks. Session content and screenshots captured by computer control are sent to the model provider you select; mask sensitive data beforehand and do not save credentials on public or untrusted devices.
+- **Remote access, extensions & automation**: Enabling Feishu, Cloud Relay, or LAN collaboration, loading third-party Plugins / MCP servers / Skills / Hooks (including indirect prompt injection risks), and using auto-approval, scheduled tasks, or concurrent subagents—along with all resulting operational risks and third-party API fees—are solely at your own risk and cost.
+- **Compliant use & prohibited scenarios**: You may not use this software for illegal activities, nor in high-risk critical systems (such as medical life support, nuclear facilities, aerospace, traffic control, high-frequency financial trading, or core industrial control).
+- **Limitation of liability & governing law**: **To the maximum extent permitted by law**, the copyright holders and contributors of this software are not liable for any damages arising from the use of or inability to use this software (including but not limited to direct or indirect losses such as data loss, device damage, business interruption, API cost loss, lost profits, and third-party claims). The software is provided "as is", without warranty of any kind, express or implied, without prejudice to statutory liabilities that cannot be excluded under applicable law. These terms are governed by the laws of the People's Republic of China.
 
 ## 📄 License
 

@@ -19,12 +19,12 @@
           v-for="(clause, i) in DISCLAIMER_CLAUSES"
           :key="i"
           class="gate-clause"
-          :class="{ 'gate-clause--key': isKeyClause(clause.title) }"
+          :class="{ 'gate-clause--key': clause.key }"
         >
           <h3>
             {{ clause.title }}
             <span
-              v-if="isKeyClause(clause.title)"
+              v-if="clause.key"
               data-test="disclaimer-key-tag"
               class="gate-key-tag"
             >重大利害条款</span>
@@ -74,11 +74,7 @@ const submitting = ref(false);
 const error = ref('');
 
 // 《民法典》第 496 条要求对「免除或减轻自身责任等与对方有重大利害关系的条款」
-// 作显著提示。这两个章节正是免责/限责内容，必须单独强调——藏在正文里等于没提示。
-const KEY_CLAUSE_TITLES = ['二、AI 生成内容', '七、责任限制'];
-function isKeyClause(title: string): boolean {
-  return KEY_CLAUSE_TITLES.includes(title);
-}
+// 作显著提示。各重大利害章节在 disclaimer.ts 中以 key: true 统一标记。
 
 function api(): any {
   return (window as any).pywebview?.api;

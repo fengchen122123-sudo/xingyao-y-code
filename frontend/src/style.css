@@ -824,17 +824,62 @@ html:not([data-gui-theme-id]) .kimi-footer-workdir {
   font-family: inherit;
   font-size: 12px;
   line-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   cursor: pointer;
   transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.kimi-prompt-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kimi-prompt-sparkle {
+  color: var(--accent, var(--xy-accent, currentColor));
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+
+.kimi-prompt-chip.is-ai {
+  animation: fadein 0.22s ease;
 }
 
 .kimi-prompt-chip:hover {
   color: var(--xy-text, var(--text));
   border-color: var(--xy-border-strong, var(--text-faint));
   background: var(--xy-surface, var(--bg2));
+}
+
+.kimi-prompt-refresh-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--xy-border, var(--border));
+  background: transparent;
+  color: var(--xy-text-3, var(--text-faint));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.kimi-prompt-refresh-btn:hover:not(:disabled) {
+  color: var(--xy-text, var(--text));
+  border-color: var(--xy-border-strong, var(--text-faint));
+  background: var(--xy-surface, var(--bg2));
+}
+
+.kimi-prompt-refresh-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 @keyframes fadein {
@@ -1155,7 +1200,6 @@ body.light .fp-pre .hljs-deletion { color: #82071e; }
   #statusbar .si.status-token,
   #statusbar .si.status-permission,
   #statusbar .si.status-skill,
-  #statusbar .si.status-sandbox,
   #statusbar [data-test="status-charset"] {
     display: none !important;
   }

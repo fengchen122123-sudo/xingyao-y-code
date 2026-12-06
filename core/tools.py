@@ -439,8 +439,9 @@ def _outside_workspace_allowed():
     if is_session_sandbox_bypass_enabled():
         return True
     try:
-        from core.model_manager import load_config
-        return bool(load_config().get("allow_outside_workspace", False))
+        from core import app_context
+
+        return str(app_context.get_permission_mode() or "").strip().lower() == "full"
     except Exception:
         return False
 
@@ -450,6 +451,13 @@ def _resolve_workspace_path(file_path, *, allow_trusted_read=False):
     if _outside_workspace_allowed():
         return candidate
     if allow_trusted_read:
+        try:
+            from core import app_context
+
+            if str(app_context.get_permission_mode() or "").strip().lower() == "plan":
+                return candidate
+        except Exception:
+            pass
         try:
             from core.skills import is_trusted_read_path
             if is_trusted_read_path(str(candidate)):
@@ -489,7 +497,7 @@ def _resolve_workspace_path(file_path, *, allow_trusted_read=False):
     if candidate != workspace and workspace not in candidate.parents:
         raise ValueError(
             f"路径越界：只允许访问当前工作目录（{workspace}）内的文件: {file_path}"
-            "（用户可通过 /sandbox on 开放工作目录外访问）"
+            "（可切换为「完全访问」模式，或在确认时选择本任务内放行）"
         )
     return candidate
 

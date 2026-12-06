@@ -807,8 +807,8 @@ def _confirm_prompt_text(prompt: dict | None) -> str:
             f"<style fg='{t['text']}'>{_esc(_agent_name())}申请访问工作目录之外的路径: {_esc(args.get('path', ''))}</style>\n"
         )
         text += (
-            f"<style fg='{t['text_muted']}'>    （沙盒模式下默认仅限工作目录内；"
-            "可选择在本任务内放行，或用 /sandbox on 长期开放）</style>\n"
+            f"<style fg='{t['text_muted']}'>    （当前权限模式默认仅限工作目录内；"
+            "可选择在本任务内放行，或用 /permission full 切换为完全访问）</style>\n"
         )
     elif func == "undo_turn":
         # 按回合撤销权限卡：预检影响摘要 + 未覆盖副作用 + 后续回合语义依赖警告
@@ -965,18 +965,22 @@ def _ensure_cli_disclaimer_consent() -> None:
     print("=" * width)
     print(f"  免责条款确认（{DISCLAIMER_VERSION}）")
     print("=" * width)
-    print("  本软件是本地 AI 编程辅助工具，自身不提供、不运营任何生成式")
-    print("  人工智能模型服务；模型服务由你自行配置。")
+    print("  本软件是本地 AI 编程辅助工具，自身不提供、不运营也不控制")
+    print("  任何生成式人工智能模型服务；模型服务由你自行配置（软件内")
+    print("  如提供官方快捷登录，仅方便配 Key 与查额度，第三方独立负责）。")
     print()
-    print("  · AI 生成内容可能不准确、不完整或已过时，需你自行审查验证；")
-    print("  · 软件可读写文件、执行命令，请确认影响范围并自行备份数据；")
-    print("  · 会话内容将按你的配置发送至所选模型服务提供者；")
-    print("  · 不得利用本软件从事违反法律法规的活动。")
+    print("  · AI 生成内容（含文本、代码与图像等）需你自行审查验证；")
+    print("  · 软件可读写文件、执行命令及操控浏览器/桌面，请做好备份并")
+    print("    注意截屏/已登录会话中的敏感信息；")
+    print("  · 开启飞书/云中转/局域网、加载第三方插件/MCP/Hooks 或启用")
+    print("    自动审批/定时任务的风险及 API 费用消耗均由你自行承担；")
+    print("  · 严禁用于违法活动及医疗、核设施、交通、金融核心等高风险系统。")
     print()
     print("  在法律允许的最大范围内，作者不对使用本软件造成的任何损失")
     print("  承担责任；本软件按「现状」提供，不作任何明示或默示担保。")
+    print("  本条款适用中华人民共和国法律，不影响法定不可免除之责任。")
     print()
-    print("  完整条款（共 8 章）：GUI「设置 → 法律 → 免责条款」")
+    print("  完整条款（共 10 章）：GUI「设置 → 法律 → 免责条款」")
     print("=" * width)
     print()
     try:
@@ -1052,7 +1056,6 @@ COMMAND_COMPLETIONS = [
     ("/theme", "切换配色主题 (Nord, Cyberpunk, Matrix等)"),
     ("/permission", "切换安全权限级别 (confirm/accept_edits/auto_decision/plan/full)"),
     ("/turns", "设置单任务最大模型轮次 (10-1000)"),
-    ("/sandbox", "沙盒开关 (on:工作目录外直接放行/off:仅限目录内)"),
     ("/whitelist", "管理项目白名单 (list/add/remove/clear)"),
     ("/clear", "清理当前屏幕"),
     ("/exit", "退出 星瑶Code"),
@@ -1995,14 +1998,19 @@ def print_logo(clear_screen=True):
         "full": "完全访问",
     }
     perm_label = perm_map.get(current_permission_mode, current_permission_mode)
-    try:
-        from core.model_manager import load_config
+    if current_permission_mode == "full":
+        perm_summary = f"{perm_label} · 目录外放行"
+    else:
+        try:
+            from core.tools import is_session_sandbox_bypass_enabled
 
-        sandbox_open = bool(load_config().get("allow_outside_workspace", False))
-        sandbox_label = "目录外放行" if sandbox_open else "沙盒限制"
-    except Exception:
-        sandbox_label = "沙盒限制"
-    perm_summary = f"{perm_label} · {sandbox_label}"
+            perm_summary = (
+                f"{perm_label} · 本任务放行目录外"
+                if is_session_sandbox_bypass_enabled()
+                else f"{perm_label} · 限工作区内"
+            )
+        except Exception:
+            perm_summary = f"{perm_label} · 限工作区内"
     caps_summary = _collect_home_capabilities()
     agent_title = _agent_name()
 
@@ -3524,9 +3532,8 @@ def handle_slash_command(command_text):
         _help_row("/changes [N]", "查看最近 N 个回合的文件变更汇总（默认 3）")
         _help_row("/theme", "列出当前所有可用的终端单主色主题")
         _help_row("/theme <主题名称>", "切换主题（cyan, matrix, nord, cyberpunk, dracula, lava, sunset, amber, white, starlight）")
-        _help_row("/permission <confirm|accept_edits|auto_decision|plan|full>", "切换权限级别（confirm | accept_edits | auto_decision | plan | full）")
+        _help_row("/permission <confirm|accept_edits|auto_decision|plan|full>", "切换权限级别（full=完全访问含工作区外，其余默认限工作区内）")
         _help_row("/turns <轮次>", "设置单任务最大模型轮次（10-1000，无参查看当前值）")
-        _help_row("/sandbox <on|off>", "沙盒开关（on=目录外直接放行 | off=仅限工作目录内）")
         _help_row("/whitelist list|add|remove|clear", "管理当前项目白名单（command/write/edit）")
         _help_row("/usage", "查看 Token 用量统计（按模型区分：今日/近7天/近30天）")
         _help_row("/usage <日期> [截止日期]", "查询指定单日或区间的 Token 用量（例: /usage 2026-08-01 2026-08-05）")
@@ -4118,24 +4125,11 @@ def handle_slash_command(command_text):
         ))
 
     elif cmd == "/sandbox":
-        from core.model_manager import load_config
-        if len(parts) > 1:
-            mode_name = parts[1].lower().strip("<>\"'")
-            if mode_name in ("on", "off"):
-                from config import save_config_value
-                enabled = (mode_name == "on")
-                save_config_value("allow_outside_workspace", enabled)
-                if enabled:
-                    print_formatted_text(HTML("<ansigreen>✔ 沙盒限制已解除：允许访问工作目录以外的文件</ansigreen>"))
-                else:
-                    print_formatted_text(HTML("<ansigreen>✔ 沙盒限制已开启：只允许访问当前工作目录</ansigreen>"))
-            else:
-                print_formatted_text(HTML(f"<ansired>❌ 未知参数「{_esc(mode_name)}」，可选：on, off</ansired>"))
-        else:
-            enabled = bool(load_config().get("allow_outside_workspace", False))
-            status = "已开放（工作目录外读写直接放行，不再询问）" if enabled else "已开启（仅限工作目录内）"
-            print_formatted_text(HTML(f"<b><ansicyan>沙盒状态：{status}</ansicyan></b>"))
-            print_formatted_text(HTML("用法: <ansiyellow>/sandbox &lt;on|off&gt;</ansiyellow>（on=工作目录外直接放行，off=仅限工作目录内）"))
+        print_formatted_text(HTML(
+            "<ansiyellow>ℹ 全局沙盒开关已与权限模式合并：</ansiyellow>"
+            "切换到 <ansicyan>/permission full</ansicyan>（完全访问）即可自动放行工作区外访问；"
+            "其他模式默认限制在当前工作区内，遇越界时可在弹窗选择本任务内放行。"
+        ))
 
     elif cmd == "/whitelist":
         from core import permission_grants, permission_store

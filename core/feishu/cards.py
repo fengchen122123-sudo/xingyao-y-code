@@ -178,6 +178,7 @@ ACTION_LABELS = {
     "search_files": "搜索文件",
     "fetch_url": "访问网络",
     "external_directory": "访问项目外目录",
+    "sandbox_outside_access": "访问工作区外路径",
     "undo_turn": "撤销回合",
     "ask_user": "提问",
     "subagent": "子任务",

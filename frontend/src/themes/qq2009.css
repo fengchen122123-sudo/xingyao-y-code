@@ -799,6 +799,17 @@ html[data-gui-theme-id="builtin.qq2009"] #chat-scroll {
 html[data-gui-theme-id="builtin.qq2009"] #chat-scroll .msg-user {
   align-items: stretch;
 }
+html[data-gui-theme-id="builtin.qq2009"] #chat-scroll .msg-user .user-files {
+  justify-content: flex-start;
+  max-width: none;
+  padding: 2px 0 2px 14px;
+}
+html[data-gui-theme-id="builtin.qq2009"] #chat-scroll .msg-user .user-file-card {
+  border-radius: 4px;
+  border-color: #9FC2E2;
+  background: #F6FBFF;
+  box-shadow: none;
+}
 html[data-gui-theme-id="builtin.qq2009"] #chat-scroll .msg-user .user-bubble {
   max-width: none;
   padding: 2px 0 2px 14px;
@@ -1146,11 +1157,6 @@ html[data-gui-theme-id="builtin.qq2009"] #input-area .chip-btn.active {
   border-color: var(--qq09-orange-deep);
   background: var(--qq09-selected-gradient);
   color: #173F5F;
-}
-html[data-gui-theme-id="builtin.qq2009"] #input-area .sandbox-btn.sandbox-open {
-  border-color: #E0B050;
-  background: linear-gradient(180deg, #FFF6E2, #FBE7B8);
-  color: #8A5A00;
 }
 html[data-gui-theme-id="builtin.qq2009"] #input-area .model-chevron {
   color: #5A7A94;

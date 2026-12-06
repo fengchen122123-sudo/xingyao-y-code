@@ -29,7 +29,7 @@ def parse_args():
     )
     parser.add_argument(
         "--cli-only", action="store_true",
-        help="只构建 CLI 相关产物 (dist/ycode、ycode_uninstall.exe、Y-code-cli-*.exe)，"
+        help="只构建 CLI 相关产物 (dist/ycode、Y-code-cli-*.exe)，"
              "跳过体积较大的主安装包 XingYaoCode-*.exe。",
     )
     parser.add_argument(
@@ -653,117 +653,6 @@ def step1_build_core(pyinstaller_bin, project_dir):
     return ycode_dir
 
 
-def step2_build_uninstaller(pyinstaller_bin, project_dir):
-    """确认卸载向导已由 ycode.spec 产出（与主程序共享 _internal 的 onedir 入口）。
-
-    历史上卸载器是单独的 PyInstaller onefile（13.4MB），需要这一步单独编译、
-    再作为 add-data 内嵌进两个安装器。现在它由 spec 的第三套 Analysis 产出到
-    dist/ycode/ 下、随载荷一起释放，安装包因此省掉整整一份重复的运行时。
-    """
-    print("\n[步骤 2/5] 正在检查卸载向导 Y-code-uninstall.exe...")
-    uninstall_exe = os.path.join(project_dir, "dist", "ycode", "Y-code-uninstall.exe")
-    if not os.path.exists(uninstall_exe):
-        print(f"❌ 未找到预期产物: {uninstall_exe}（应由 ycode.spec 的 a_uninst 产出）")
-        sys.exit(1)
-    size_kb = os.path.getsize(uninstall_exe) / 1024
-    print(f"✅ 卸载向导就绪: {uninstall_exe} ({size_kb:.0f} KB)")
-    if size_kb > 5120:
-        print("⚠️ 卸载向导体积异常（> 5MB），请检查是否仍在用旧的独立 onefile。")
-    return uninstall_exe
-
-
-def build_setup_variant(pyinstaller_bin, project_dir, mode, output_name, add_data_pairs):
-    tmp_dir = os.path.join(project_dir, "build", f"_setup_tmp_{mode}")
-    if os.path.exists(tmp_dir):
-        shutil.rmtree(tmp_dir)
-    os.makedirs(tmp_dir, exist_ok=True)
-    try:
-        marker_path = os.path.join(tmp_dir, "setup_mode.txt")
-        with open(marker_path, "w", encoding="utf-8") as f:
-            f.write(mode)
-
-        version_path = os.path.join(tmp_dir, "version.txt")
-        with open(version_path, "w", encoding="utf-8") as f:
-            f.write(read_project_version(project_dir))
-
-        cmd = [
-            pyinstaller_bin, "--clean", "--noconfirm", "--onefile", "--windowed", "--noupx",
-            "--exclude-module", "numpy",
-            "--exclude-module", "PIL",
-            "--name", output_name,
-            "--icon", os.path.join(project_dir, "assets", "ycode.ico"),
-            # --specpath 指向临时目录：避免 PyInstaller 自动生成/覆盖同名的
-            # ycode_setup.spec —— 项目根目录下那份是给开发者单独手动构建用的
-            # 参考 spec，绝不能被这里的动态 CLI 构建悄悄覆盖掉。
-            "--specpath", tmp_dir,
-            "--add-data", f"{marker_path};.",
-            "--add-data", f"{version_path};.",
-        ]
-        for src, dest in add_data_pairs:
-            # --specpath 指向临时目录后，PyInstaller 会以 spec 所在目录解析
-            # 相对的 add-data 源路径，因此这里统一换算成项目根目录下的绝对路径
-            src_abs = src if os.path.isabs(src) else os.path.join(project_dir, src)
-            cmd += ["--add-data", f"{src_abs};{dest}"]
-        cmd.append(os.path.join(project_dir, "ycode_setup.py"))
-        run_checked(cmd, f"安装向导编译 ({output_name}.exe, mode={mode})")
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-
-    exe_path = os.path.join(project_dir, "dist", f"{output_name}.exe")
-    if not os.path.exists(exe_path):
-        print(f"❌ 未找到预期产物: {exe_path}")
-        sys.exit(1)
-    print(f"✅ {output_name}.exe 生成成功: {exe_path}")
-    return exe_path
-
-
-def make_payload_archive(project_dir, ycode_dir):
-    zip_path = os.path.join(project_dir, "build", "ycode_pkg.zip")
-    if os.path.exists(zip_path):
-        os.remove(zip_path)
-    print("📦 正在压缩核心程序包为单文件载荷 (ycode_pkg.zip, LZMA)...")
-    count = 0
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_LZMA, allowZip64=True) as zf:
-        for root, _dirs, files in os.walk(ycode_dir):
-            for name in files:
-                src = os.path.join(root, name)
-                zf.write(src, os.path.relpath(src, ycode_dir))
-                count += 1
-    size_mb = os.path.getsize(zip_path) / 1024 / 1024
-    print(f"✔ 载荷压缩完成: {count} 个文件 -> {size_mb:.1f} MB")
-    return zip_path
-
-
-def step3_build_cli_setup(pyinstaller_bin, project_dir, payload_zip, uninstall_exe):
-    print("\n[步骤 3/5] 正在编译 CLI 独立安装向导 ycode_cli_setup.exe...")
-    # 不再内嵌 system_prompt.md：seed_user_config 只播种干净的 config.json，
-    # 从不向 ~/.ycode 写提示词；主程序提示词走 _internal/prompts.bin 混淆容器。
-    # 继续内嵌只会让明文提示词白躺在安装向导产物里，供人解包直读。
-    return build_setup_variant(
-        pyinstaller_bin, project_dir, mode="cli", output_name="ycode_cli_setup",
-        add_data_pairs=[
-            (payload_zip, "."),
-            ("config.example.json", "."),
-            (os.path.join("assets", "ycode-logo-168.png"), "assets"),
-            (os.path.join("assets", "ycode.ico"), "assets"),
-        ],
-    )
-
-
-def step4_build_full_setup(pyinstaller_bin, project_dir, payload_zip, uninstall_exe):
-    print("\n[步骤 4/5] 正在编译主安装向导 ycode_setup.exe...")
-    # 同上：安装向导不需要提示词明文，去掉以免成为逆向取提示词的最短路径。
-    return build_setup_variant(
-        pyinstaller_bin, project_dir, mode="full", output_name="ycode_setup",
-        add_data_pairs=[
-            (payload_zip, "."),
-            ("config.example.json", "."),
-            (os.path.join("assets", "ycode-logo-168.png"), "assets"),
-            (os.path.join("assets", "ycode.ico"), "assets"),
-        ],
-    )
-
-
 def _to_four_part_version(version):
     nums = [int(n) for n in re.findall(r"\d+", str(version or ""))]
     while len(nums) < 4:
@@ -974,7 +863,11 @@ def step_build_inno_setup(project_dir, version, *, mode="full"):
     packaging_dir = os.path.join(project_dir, "packaging")
     script_path = os.path.join(packaging_dir, "ycode_inno.iss")
     isl_path = os.path.join(packaging_dir, "ChineseSimplified.isl")
+    license_path = os.path.join(packaging_dir, "LICENSE_DISCLAIMER.txt")
+    if not os.path.isfile(license_path):
+        raise FileNotFoundError(f"缺少安装包许可条款文件: {license_path}")
     _ensure_utf8_bom(script_path)
+    _ensure_utf8_bom(license_path)
     if os.path.isfile(isl_path):
         _ensure_utf8_bom(isl_path)
 
@@ -1014,33 +907,6 @@ def versioned_setup_name(base, version):
     if base == "ycode_cli_setup":
         return f"Y-code-cli-{version}"
     return f"{base}_v{version}"
-
-
-def step4b_rename_setups(project_dir, version, cli_only):
-    print("\n[步骤 4.5/5] 安装包重命名为带版本号的分发名...")
-    bases = ["ycode_cli_setup"] if cli_only else ["ycode_cli_setup", "ycode_setup"]
-    renamed = {}
-    for base in bases:
-        src = os.path.join(project_dir, "dist", f"{base}.exe")
-        if not os.path.exists(src):
-            print(f"❌ 未找到待重命名产物: {src}")
-            sys.exit(1)
-        # 清理历史版本留下的同名旧产物，避免 dist/ 里堆叠多个版本难以分辨
-        for old in glob.glob(os.path.join(project_dir, "dist", f"{base}_v*.exe")):
-            os.remove(old)
-        if base == "ycode_setup":
-            for old in glob.glob(os.path.join(project_dir, "dist", "Y-code-[0-9]*.exe")):
-                os.remove(old)
-            for old in glob.glob(os.path.join(project_dir, "dist", "XingYaoCode-[0-9]*.exe")):
-                os.remove(old)
-        if base == "ycode_cli_setup":
-            for old in glob.glob(os.path.join(project_dir, "dist", "Y-code-cli-*.exe")):
-                os.remove(old)
-        dst = os.path.join(project_dir, "dist", f"{versioned_setup_name(base, version)}.exe")
-        os.replace(src, dst)
-        renamed[base] = dst
-        print(f"✔ {base}.exe -> {os.path.basename(dst)}")
-    return renamed
 
 
 SPLIT_PART_BYTES = 95 * 1024 * 1024

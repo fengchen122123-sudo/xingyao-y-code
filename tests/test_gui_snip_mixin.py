@@ -696,3 +696,34 @@ def test_on_snip_action_cancel_ignores_strokes(monkeypatch):
     assert saved == [], "取消不得落盘"
     assert emitted == [], "取消不得回传事件"
     assert d._screen_snip_source is None, "取消也要释放原图"
+
+
+def test_draw_strokes_on_png_all_annotation_kinds():
+    png = _white_png((240, 200))
+    strokes = [
+        {"kind": "rect", "color": (250, 81, 81), "width": 3, "rect": (20, 20, 60, 40)},
+        {"kind": "ellipse", "color": (7, 193, 96), "width": 3, "rect": (100, 20, 60, 40)},
+        {"kind": "arrow", "color": (16, 174, 255), "width": 4, "start": (30, 120), "end": (130, 120)},
+        {"kind": "mosaic", "block": 10, "radius": 10, "cells": [(160, 90, 40, 50, 60)]},
+        {"kind": "text", "color": (31, 35, 41), "size": 20, "pos": (30, 150), "text": "Hi"},
+    ]
+
+    out = gui_snip_mixin.draw_strokes_on_png(png, strokes, (0, 0))
+
+    assert out.startswith(b"\x89PNG\r\n\x1a\n")
+    img = Image.open(io.BytesIO(out)).convert("RGB")
+    assert img.size == (240, 200)
+    # 矩形上边缘偏红
+    r, g, b = img.getpixel((40, 21))
+    assert r > g + 80 and r > b + 80
+    # 椭圆顶部中点偏绿
+    r, g, b = img.getpixel((130, 21))
+    assert g > r + 80
+    # 箭头中段偏蓝
+    r, g, b = img.getpixel((95, 120))
+    assert b > r + 80
+    # 马赛克色块精确填充
+    assert img.getpixel((165, 95)) == (40, 50, 60)
+    # 文字区域出现非白色像素
+    text_region = img.crop((28, 148, 80, 180))
+    assert any(b != 255 for b in text_region.tobytes())

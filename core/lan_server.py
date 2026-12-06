@@ -542,7 +542,7 @@ class LanServer:
         "window_begin_resize", "window_confirm_close", "set_titlebar_theme",
         "select_workspace_folder", "open_folder_in_explorer", "open_path",
         "preview_office_doc",
-        "pick_files", "report_dropped_files",
+        "pick_files", "report_dropped_files", "get_clipboard_files",
         "download_update", "cancel_download_update", "launch_installer", "check_update",
         # 电脑操控权限扩张（Task 15，设计 18：LAN 只放行 status/stop）
         "set_browser_control_enabled", "set_computer_control_enabled",

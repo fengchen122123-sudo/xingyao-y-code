@@ -61,7 +61,7 @@ import type {
   EmbeddedBrowserSurfacePhase,
 } from '../types/pywebview';
 import { emitPtyData, emitPtyExit } from '../utils/ptyBus';
-import { isDocxFilePath, isMarkdownFilePath, isOfficeFilePath, isPdfFilePath, toFileUrl } from '../utils/localPath';
+import { isDocxFilePath, isMarkdownFilePath, isOfficeFilePath, isPdfFilePath, isXlsxFilePath, toFileUrl } from '../utils/localPath';
 import { fileExt } from '../utils/fileIcon';
 import { buildMarkdownPreviewHtml } from '../utils/previewHtml';
 import { requestFrontendReload } from '../utils/frontendUpdate';
@@ -383,12 +383,61 @@ export interface MessageMetrics {
   token_speed?: number;
 }
 
+export type FilePreviewKind = 'text' | 'image' | 'audio' | 'video' | 'archive' | 'table';
+
+export interface ArchivePreviewEntry {
+  name: string;
+  is_dir: boolean;
+  size: number;
+  compressed_size?: number | null;
+}
+
+export interface ArchivePreviewStats {
+  totalEntries: number;
+  totalFiles: number;
+  totalDirs: number;
+  totalUncompressed: number;
+}
+
+export interface TablePreviewSheet {
+  name: string;
+  rows: string[][];
+  total_rows: number;
+  total_cols: number;
+  truncated?: boolean;
+}
+
+export interface FilePreviewState {
+  show: boolean;
+  path: string;
+  kind: FilePreviewKind;
+  content: string;
+  dataUrl: string;
+  truncated: boolean;
+  loading: boolean;
+  size?: number;
+  format?: string;
+  archiveEntries?: ArchivePreviewEntry[];
+  archiveStats?: ArchivePreviewStats | null;
+  tableSheets?: TablePreviewSheet[];
+}
+
+export interface UserAttachment {
+  path?: string;
+  name: string;
+  ext: string;
+  size?: number | null;
+  kind?: 'file' | 'image';
+  inline_content?: string;
+}
+
 export interface ChatMessage {
   id?: string;
   _msg_id?: number;
   role: 'user' | 'assistant' | 'tool' | 'error' | 'notice';
   content?: string;
   images?: string[];
+  attachments?: UserAttachment[];
   attachment_notes?: string[];
   reasoning_content?: string;
   tool_calls?: ToolExecutionCall[];
@@ -453,13 +502,184 @@ function normalizeHistoryCall(raw: any, toolMessages: Map<string, ChatMessage>):
   return call;
 }
 
+const USER_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif']);
+
+function normalizeUserAttachments(raw: unknown): UserAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: UserAttachment[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, any>;
+    const path = typeof rec.path === 'string' ? rec.path.trim() : '';
+    const rawName = typeof rec.name === 'string' ? rec.name.trim() : '';
+    const sep = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+    const fallbackName = path ? (sep >= 0 ? path.slice(sep + 1) : path) : '';
+    const name = rawName || fallbackName;
+    if (!name) continue;
+    const ext = typeof rec.ext === 'string' && rec.ext.trim()
+      ? rec.ext.trim().replace(/^\./, '').toLowerCase()
+      : fileExt(name);
+    const size = typeof rec.size === 'number' && !Number.isNaN(rec.size) ? rec.size : null;
+    const kind: 'file' | 'image' = rec.kind === 'image' ? 'image' : 'file';
+    const inlineContent = typeof rec.inline_content === 'string' ? rec.inline_content : undefined;
+    out.push({
+      ...(path ? { path } : {}),
+      name,
+      ext,
+      size,
+      kind,
+      ...(inlineContent !== undefined ? { inline_content: inlineContent } : {}),
+    });
+  }
+  return out;
+}
+
+function buildOptimisticAttachments(
+  paths: string[],
+  items?: AttachmentItem[],
+): { files: UserAttachment[]; images: string[] } {
+  const byPath = new Map((items || []).map(it => [it.path, it]));
+  const files: UserAttachment[] = [];
+  const images: string[] = [];
+  for (const p of paths) {
+    const it = byPath.get(p);
+    const sep = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+    const name = (it?.name || (sep >= 0 ? p.slice(sep + 1) : p)).trim();
+    const ext = (it?.ext || fileExt(name)).replace(/^\./, '').toLowerCase();
+    if (USER_IMAGE_EXTS.has(ext)) {
+      if (it?.thumb) images.push(it.thumb);
+      continue;
+    }
+    if (!name) continue;
+    files.push({
+      path: p,
+      name,
+      ext,
+      size: typeof it?.size === 'number' && !Number.isNaN(it.size) ? it.size : null,
+      kind: 'file',
+    });
+  }
+  return { files, images };
+}
+
+const ATTACH_BLOCK_FIRST_RE = /(?:^|\n\n)(?=\[附带(?:上下文|文件|图片文件): [^\n\]]+\])/;
+const ATTACH_BLOCK_SPLIT_RE = /\n\n(?=\[附带(?:上下文|文件|图片文件): [^\n\]]+\])/;
+const ATTACH_HEADER_RE = /^\[附带(上下文|文件|图片文件): ([^\n\]]+)\]/;
+const ATTACH_PATH_LINE_RE = /^(?:路径|完整路径): ([^\n]+)/m;
+const FOLDED_IMAGE_LINE_RE = /^\[图片已折叠以节省 Token(?:；原图路径:\s*([^\]]+))?\]$/;
+const DEFAULT_FILE_PROMPT = '请分析附带的文件。';
+
+function extractFrontendAttachmentBlocks(
+  rawText: string,
+  hasInlineImages: boolean,
+): { text: string; attachments: UserAttachment[] } {
+  if (!rawText || !rawText.includes('[附带')) {
+    return { text: rawText, attachments: [] };
+  }
+  const match = ATTACH_BLOCK_FIRST_RE.exec(rawText);
+  if (!match) return { text: rawText, attachments: [] };
+
+  let leading = rawText.slice(0, match.index).trim();
+  const suffix = rawText.slice(match.index).replace(/^\n+/, '');
+  const blocks = suffix.split(ATTACH_BLOCK_SPLIT_RE);
+  const attachments: UserAttachment[] = [];
+  let hadImageMarker = false;
+
+  for (const block of blocks) {
+    const header = ATTACH_HEADER_RE.exec(block);
+    if (!header) continue;
+    const kind = header[1];
+    const rawName = header[2].trim();
+    const sep = Math.max(rawName.lastIndexOf('\\'), rawName.lastIndexOf('/'));
+    const name = (sep >= 0 ? rawName.slice(sep + 1) : rawName) || rawName;
+    const ext = fileExt(name);
+
+    if (kind === '图片文件') {
+      hadImageMarker = true;
+      if (hasInlineImages) continue;
+      const mPath = ATTACH_PATH_LINE_RE.exec(block);
+      const path = mPath ? mPath[1].replace(/（[^）]*）\s*$/, '').trim() : '';
+      attachments.push({ ...(path ? { path } : {}), name, ext, size: null, kind: 'image' });
+    } else if (kind === '文件') {
+      const mPath = ATTACH_PATH_LINE_RE.exec(block);
+      const path = mPath ? mPath[1].trim() : '';
+      attachments.push({ ...(path ? { path } : {}), name, ext, size: null, kind: 'file' });
+    } else if (kind === '上下文') {
+      let size: number | null = null;
+      let inlineContent: string | undefined;
+      const fenceStart = block.indexOf('```\n');
+      if (fenceStart !== -1) {
+        const bodyStart = fenceStart + 4;
+        const fenceEnd = block.lastIndexOf('\n```');
+        if (fenceEnd >= bodyStart) {
+          const body = block.slice(bodyStart, fenceEnd);
+          if (!body.includes('文件超过 200KB，内容已截断')) {
+            size = new TextEncoder().encode(body).length;
+          }
+          inlineContent = body;
+        }
+      }
+      attachments.push({
+        name,
+        ext,
+        size,
+        kind: 'file',
+        ...(inlineContent !== undefined ? { inline_content: inlineContent } : {}),
+      });
+    }
+  }
+
+  if (leading === DEFAULT_FILE_PROMPT && (attachments.length > 0 || hadImageMarker || hasInlineImages)) {
+    leading = '';
+  }
+  return { text: leading, attachments };
+}
+
 function normalizeUserMediaMessage(m: ChatMessage): ChatMessage {
-  if (!Array.isArray(m.content)) return m;
+  const existingAtts = normalizeUserAttachments((m as any).attachments);
+  if (!Array.isArray(m.content)) {
+    const raw = typeof m.content === 'string' ? m.content : '';
+    if (!existingAtts.length && raw.includes('[附带')) {
+      const parsed = extractFrontendAttachmentBlocks(raw, !!(m.images && m.images.length));
+      if (parsed.attachments.length || parsed.text !== raw) {
+        return {
+          ...m,
+          content: parsed.text,
+          ...(parsed.attachments.length ? { attachments: parsed.attachments } : {}),
+        };
+      }
+    }
+    return existingAtts.length ? { ...m, attachments: existingAtts } : m;
+  }
   const texts: string[] = [];
   const images: string[] = [];
+  const hasInlineImages = (m.content as any[]).some(b => b?.type === 'image_url' && b?.image_url?.url);
+  const extractedAtts: UserAttachment[] = [...existingAtts];
+  const seenPaths = new Set(extractedAtts.map(a => (a.path || '').toLowerCase()).filter(Boolean));
   for (const block of m.content as any[]) {
     if (block?.type === 'text') {
-      texts.push(String(block.text || ''));
+      const raw = String(block.text || '');
+      const folded = FOLDED_IMAGE_LINE_RE.exec(raw.trim());
+      if (folded) {
+        const p = (folded[1] || '').trim();
+        if (p && !seenPaths.has(p.toLowerCase())) {
+          seenPaths.add(p.toLowerCase());
+          const sep = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+          const name = sep >= 0 ? p.slice(sep + 1) : p;
+          extractedAtts.push({ path: p, name, ext: fileExt(name), size: null, kind: 'image' });
+        }
+        continue;
+      }
+      if (!existingAtts.length && raw.includes('[附带')) {
+        const parsed = extractFrontendAttachmentBlocks(raw, hasInlineImages);
+        for (const a of parsed.attachments) {
+          if (a.path) seenPaths.add(a.path.toLowerCase());
+          extractedAtts.push(a);
+        }
+        if (parsed.text) texts.push(parsed.text);
+      } else if (raw) {
+        texts.push(raw);
+      }
     } else if (block?.type === 'image_url') {
       const url = String(block?.image_url?.url || '');
       if (url) images.push(url);
@@ -467,6 +687,7 @@ function normalizeUserMediaMessage(m: ChatMessage): ChatMessage {
   }
   return {
     ...m,
+    ...(extractedAtts.length ? { attachments: extractedAtts } : {}),
     content: texts.join('\n'),
     images: images.length ? images : undefined,
   };
@@ -538,6 +759,7 @@ export type SubpageType = 'skills' | 'mcp' | 'plugins' | 'models' | 'automations
 // 星流工作流：导入结果（成功条目 / 失败原因，exists=同名已存在待确认覆盖）
 export interface WorkflowImportedItem { name: string; path: string; }
 export interface WorkflowImportFailure { name: string; error: string; exists?: boolean; }
+export interface FollowupSuggestion { label: string; prompt: string; }
 
 const speedTracker = new StreamingSpeedTracker();
 
@@ -573,8 +795,6 @@ export const useAppStore = defineStore('app', {
     secondaryModelRoles: { vision: true, compression: true, subagent: true } as { vision: boolean; compression: boolean; subagent: boolean },
 
     permissionMode: 'confirm' as PermissionMode,
-
-    sandboxEnabled: false,
 
     feishuSettings: {
       enabled: false,
@@ -704,7 +924,10 @@ export const useAppStore = defineStore('app', {
     fileTreeExpanded: [] as string[],
     fileTreeReqSeq: 0,
     workspacePromptSuggestions: [] as WorkspacePromptSuggestion[],
+    workspacePromptRefreshing: false,
+    workspacePromptSource: '' as '' | 'heuristic' | 'ai',
     workspacePromptReqSeq: 0,
+    followupSuggestions: [] as FollowupSuggestion[],
     usedSkills: [] as string[],
     turnUndoStates: {} as Record<string, TurnUndoStateSummary>,
     turnUndoReqSeq: 0,
@@ -959,17 +1182,16 @@ navItems: [] as Array<{ id: number; preview: string }>,
       error: '',
     },
 
-    // 文件预览弹窗（RightPanel 文件树点击文件时使用）
-    // kind=image 时正文渲染 dataUrl（base64 图片），否则渲染 content 文本
+    // 文件预览弹窗（RightPanel 文件树 / 对话附件点击文件时使用）
     filePreview: {
       show: false,
       path: '',
-      kind: 'text' as 'text' | 'image',
+      kind: 'text',
       content: '',
       dataUrl: '',
       truncated: false,
       loading: false,
-    },
+    } as FilePreviewState,
 
     currentStreamingText: '',
     currentThinkingText: '',
@@ -1195,6 +1417,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       runtime.modelName = this.activeModelName;
       runtime.permMode = this.permissionMode;
       runtime.usedSkills = this.usedSkills;
+      runtime.followupSuggestions = this.followupSuggestions;
       runtime.historyHasMore = this.historyHasMore;
       runtime.historyOldestId = this.historyOldestId;
       runtime.navItems = this.navItems;
@@ -1255,6 +1478,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       if (runtime.tokenUsage) this.tokenUsage = runtime.tokenUsage;
       this.turnStartedAt = runtime.turnStartedAt || 0;
       this.usedSkills = runtime.usedSkills || [];
+      this.followupSuggestions = runtime.followupSuggestions ?? [];
       // 模型选择随会话即时恢复（不等后端 switch_session 响应）：该会话显式
       // 选过模型才恢复，且该模型仍存在（未被删除）；否则保持当前值，
       // 由后端响应校正为该会话落库的绑定模型
@@ -1403,11 +1627,23 @@ navItems: [] as Array<{ id: number; preview: string }>,
       const runtime = this._getSessionRuntime(sess);
       const msgs = isCurrent ? this.messages : runtime.messages;
 
-      const userText = String(snap.display_text || snap.user_text || '').trim();
-      if (userText) {
-        const hasUser = msgs.some(m => m.role === 'user' && m.content === userText);
+      const snapAttachments = normalizeUserAttachments(snap.attachments);
+      const hasExplicitAtt = Boolean(snap.has_explicit_attachments) || snapAttachments.length > 0;
+      const userText = hasExplicitAtt
+        ? String(snap.display_text || '').trim()
+        : String(snap.display_text || snap.user_text || '').trim();
+      if (userText || snapAttachments.length) {
+        const hasUser = msgs.some(m =>
+          m.role === 'user'
+          && (m.content || '') === userText
+          && (snapAttachments.length === 0 || (m.attachments?.length || 0) === snapAttachments.length),
+        );
         if (!hasUser) {
-          msgs.push({ role: 'user', content: userText });
+          msgs.push({
+            role: 'user',
+            content: userText,
+            ...(snapAttachments.length ? { attachments: snapAttachments } : {}),
+          });
         }
       }
 
@@ -1870,6 +2106,10 @@ navItems: [] as Array<{ id: number; preview: string }>,
     async openInRightPanel(this: any, path: string) {
       const target = String(path || '').trim();
       if (!target) return;
+      if (isXlsxFilePath(target)) {
+        await this.openFilePreview(target);
+        return;
+      }
       if (isOfficeFilePath(target)) {
         await this.openOfficeInRightPanel(target);
         return;
@@ -2775,7 +3015,6 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.secondaryModelRoles = init.secondary_model_roles || { vision: true, compression: true, subagent: true };
         this.permissionMode = init.permission_mode || 'confirm';
         this.decisionEnabled = !!(init as any).decision_enabled;
-        this.sandboxEnabled = !!(init as any).allow_outside_workspace;
         if (init.system_settings) {
           this.systemSettings = init.system_settings;
         }
@@ -2983,25 +3222,6 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.permissionMode = prev;
         this.connected = false;
         this.notifyChat('权限模式调整失败: ' + err);
-      }
-    },
-
-    async setSandbox(enabled: boolean) {
-      const prev = this.sandboxEnabled;
-      const api = this._api();
-      if (!api) return;
-      try {
-        const res = await api.set_sandbox_enabled(enabled);
-        if (res && res.ok) {
-          this.sandboxEnabled = !!res.allow_outside_workspace;
-        } else {
-          this.sandboxEnabled = prev;
-          this.notifyChat('沙盒开关调整失败: ' + (res && res.msg ? res.msg : '未知错误'));
-        }
-      } catch (err) {
-        this.sandboxEnabled = prev;
-        this.connected = false;
-        this.notifyChat('沙盒开关调整失败: ' + err);
       }
     },
 
@@ -4229,32 +4449,66 @@ navItems: [] as Array<{ id: number; preview: string }>,
       } catch { }
     },
 
+    _effectivePromptWorkdir(): string {
+      const wd = String(this.workdir || '').trim();
+      const label = String(this.currentWorkdirLabel || '').trim();
+      if (!wd || wd.toUpperCase() === 'GLOBAL' || label === '对话' || label === 'GLOBAL') {
+        return 'GLOBAL';
+      }
+      return wd;
+    },
+
     async loadWorkspacePromptSuggestions(
       workdir: string,
       gitSnapshot?: GitSnapshotDto | null,
+      options?: { forceRefresh?: boolean },
     ) {
+      const normDir = (v: unknown) =>
+        String(v || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
       const target = String(workdir || '').trim();
+      const forceRefresh = Boolean(options?.forceRefresh);
       const seq = ++this.workspacePromptReqSeq;
-      if (!target || target.toUpperCase() === 'GLOBAL') {
+      if (!target) {
         this.workspacePromptSuggestions = [];
+        this.workspacePromptRefreshing = false;
+        this.workspacePromptSource = '';
         return;
       }
       const api = window.pywebview?.api;
       if (!api?.get_workspace_prompt_suggestions) {
         this.workspacePromptSuggestions = [];
+        this.workspacePromptRefreshing = false;
+        this.workspacePromptSource = '';
         return;
       }
+      if (forceRefresh) {
+        this.workspacePromptRefreshing = true;
+      }
       try {
-        const res = await api.get_workspace_prompt_suggestions(target, gitSnapshot ?? null);
+        const res = forceRefresh
+          ? await api.get_workspace_prompt_suggestions(target, gitSnapshot ?? null, true)
+          : await api.get_workspace_prompt_suggestions(target, gitSnapshot ?? null);
         if (seq !== this.workspacePromptReqSeq) return;
-        if (String(this.workdir || '').trim() !== target) return;
+        if (normDir(this._effectivePromptWorkdir()) !== normDir(target)) return;
         if (res && res.ok && Array.isArray(res.suggestions)) {
           this.workspacePromptSuggestions = res.suggestions;
+          this.workspacePromptSource = res.source === 'ai' ? 'ai' : 'heuristic';
+          this.workspacePromptRefreshing = Boolean(res.refreshing);
         } else {
-          this.workspacePromptSuggestions = [];
+          if (!forceRefresh) {
+            this.workspacePromptSuggestions = [];
+            this.workspacePromptSource = '';
+          }
+          this.workspacePromptRefreshing = false;
         }
       } catch {
-        if (seq === this.workspacePromptReqSeq) this.workspacePromptSuggestions = [];
+        if (seq === this.workspacePromptReqSeq) {
+          if (!forceRefresh) {
+            this.workspacePromptSuggestions = [];
+            this.workspacePromptSource = '';
+          }
+          this.workspacePromptRefreshing = false;
+        }
       }
     },
 
@@ -4321,18 +4575,21 @@ navItems: [] as Array<{ id: number; preview: string }>,
       // 草稿会话没有目标：清掉上一个会话的状态条，避免新对话里挂着旧目标
       this.goalState = null;
       this._bindSessionRuntime('');
-      // 新会话继承用户当前窗口正在使用的模型。pending 会话尚未落库，
-      // 首条消息发送时通过 draftModelId 一并提交，不能回退到全局默认模型。
+      // 新会话继承用户当前窗口正在使用的模型，但权限模式始终默认回到「变更前确认」，
+      // 避免上一个会话开启的「完全访问」等高权限意外延续到新对话。
       const runtime = this._getSessionRuntime('');
       runtime.modelId = inheritedModelId;
       runtime.modelName = inheritedModelName;
+      runtime.permMode = 'confirm';
       this.activeModelId = inheritedModelId;
       this.activeModelName = inheritedModelName;
       this.draftModelId = inheritedModelId;
+      this.permissionMode = 'confirm';
       this.messages = [];
       this.currentStreamingText = '';
       this.currentThinkingText = '';
       this.subagentTasks = [];
+      this.followupSuggestions = [];
       this.planData = { title: '', items: [], progress: 0 };
       this.tokenUsage = emptyTokenUsage();
       this.running = false;
@@ -4370,13 +4627,16 @@ navItems: [] as Array<{ id: number; preview: string }>,
       const runtime = this._getSessionRuntime('');
       runtime.modelId = inheritedModelId;
       runtime.modelName = inheritedModelName;
+      runtime.permMode = 'confirm';
       this.activeModelId = inheritedModelId;
       this.activeModelName = inheritedModelName;
       this.draftModelId = inheritedModelId;
+      this.permissionMode = 'confirm';
       this.messages = [];
       this.currentStreamingText = '';
       this.currentThinkingText = '';
       this.subagentTasks = [];
+      this.followupSuggestions = [];
       this.planData = { title: '', items: [], progress: 0 };
       this.tokenUsage = emptyTokenUsage();
       this.running = false;
@@ -4438,6 +4698,8 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.decisionUnread = 0;
         this.currentSessionDisplayName = String(res.secretary_name || res.display_name || normalized);
         this._bindSessionRuntime(res.session_name);
+        this.permissionMode = 'confirm';
+        this._getSessionRuntime(res.session_name).permMode = 'confirm';
         this.messages = [];
         this.currentStreamingText = '';
         this.currentThinkingText = '';
@@ -5048,6 +5310,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
 
     async stopCurrentTurn() {
       const sessionName = this.currentSessionName;
+      this.followupSuggestions = [];
       const api = this._api();
       if (!api) return;
       // T12 修复：若后端未回发 turn_cancelled（进程异常退出/事件丢失），
@@ -5177,10 +5440,11 @@ navItems: [] as Array<{ id: number; preview: string }>,
       }
     },
 
-    async sendMessage(text: string, attachments?: string[]) {
+    async sendMessage(text: string, attachments?: string[], attachmentItems?: AttachmentItem[]) {
       const willQueue = this.runningSessions.includes(this.currentSessionName);
       const attachList = (attachments || []).filter(p => p && p.trim());
       if (!text.trim() && !attachList.length) return;
+      this.followupSuggestions = [];
       const api = window.pywebview && window.pywebview.api;
       if (!api) {
         this.messages.push({ role: 'user', content: text.trim() });
@@ -5224,13 +5488,24 @@ navItems: [] as Array<{ id: number; preview: string }>,
           this._setSessionRunning(sessionName, true);
           this._bindSessionRuntime(sessionName);
           const trimmed = text.trim();
-          if (trimmed) {
+          const { files: optimisticFiles, images: optimisticImages } = buildOptimisticAttachments(attachList, attachmentItems);
+          if (trimmed || attachList.length) {
             const targetRt = this._getSessionRuntime(sessionName);
             targetRt.historyHydrated = true;
             const runtimeMsgs = targetRt.messages;
             const lastMsg = runtimeMsgs[runtimeMsgs.length - 1];
-            if (!(lastMsg && lastMsg.role === 'user' && lastMsg.content === trimmed)) {
-              runtimeMsgs.push({ role: 'user', content: trimmed });
+            const sameOptimistic = lastMsg
+              && lastMsg.role === 'user'
+              && (lastMsg.content || '') === trimmed
+              && (lastMsg.attachments?.length || 0) === optimisticFiles.length
+              && !lastMsg.turnId;
+            if (!sameOptimistic) {
+              runtimeMsgs.push({
+                role: 'user',
+                content: trimmed,
+                ...(optimisticFiles.length ? { attachments: optimisticFiles } : {}),
+                ...(optimisticImages.length ? { images: optimisticImages } : {}),
+              });
             }
             runtimeMsgs.push({
               role: 'assistant',
@@ -5253,7 +5528,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
           attachList,
           pendingDir,
           pendingDir ? (this.draftModelId || undefined) : (this.activeModelId || undefined),
-          this._getSessionRuntime(sessionName).permMode || undefined,
+          pendingDir
+            ? (this._getSessionRuntime(sessionName).permMode || this.permissionMode || 'confirm')
+            : (this._getSessionRuntime(sessionName).permMode || undefined),
         );
         const isSlashReply = Boolean(res && (res as any).slash);
         if (isSlashReply && !willQueue) {
@@ -5378,6 +5655,11 @@ navItems: [] as Array<{ id: number; preview: string }>,
         : this._getSessionRuntime(sessionName).messages;
       const idx = view.findIndex(m => m._msg_id === msgId);
       if (idx >= 0) view.splice(idx);
+      if (this.currentSessionName === sessionName) {
+        this.followupSuggestions = [];
+      } else {
+        this._getSessionRuntime(sessionName).followupSuggestions = [];
+      }
       // 本地历史已截断：右侧红点导航的索引要同步少掉被截断的条目，
       // 否则已删除的消息还能在导轨里点进去（索引是后端按库重建的）
       void this.refreshNavIndex(sessionName);
@@ -5871,6 +6153,33 @@ navItems: [] as Array<{ id: number; preview: string }>,
         }
         return;
       }
+      if (type === 'workspace_prompt_suggestions_updated') {
+        const normDir = (v: unknown) =>
+          String(v || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+        const eventDir = normDir(data.workdir);
+        const currentDir = normDir(this._effectivePromptWorkdir());
+        if (eventDir && currentDir && eventDir === currentDir) {
+          this.workspacePromptRefreshing = Boolean(data.refreshing);
+          if (Array.isArray(data.suggestions) && data.suggestions.length > 0) {
+            const normalized: WorkspacePromptSuggestion[] = [];
+            for (let i = 0; i < data.suggestions.length; i += 1) {
+              const raw = data.suggestions[i];
+              if (!raw || typeof raw !== 'object') continue;
+              const label = String((raw as any).label || '').trim();
+              const prompt = String((raw as any).prompt || label).trim();
+              if (!label || !prompt) continue;
+              const id = String((raw as any).id || `ai-ws-${i + 1}`).trim();
+              normalized.push({ id, label, prompt });
+              if (normalized.length >= 3) break;
+            }
+            if (normalized.length > 0) {
+              this.workspacePromptSuggestions = normalized;
+              this.workspacePromptSource = data.source === 'ai' ? 'ai' : 'heuristic';
+            }
+          }
+        }
+        return;
+      }
       let eventSession = String(data.session_name || '');
       const isTerminalType = type === 'turn_finish' || type === 'turn_cancelled' || type === 'turn_error' || type === 'turn_idle';
       if (!eventSession && isTerminalType) {
@@ -5942,6 +6251,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
         }
         this.running = true;
         this.usedSkills = [];
+        this.followupSuggestions = [];
         this.resumePlan = null;
         this.resumeBlockers = [];
         this.streamingSpeed = 0;
@@ -5949,35 +6259,59 @@ navItems: [] as Array<{ id: number; preview: string }>,
         if (!this.turnStartedAt) this.turnStartedAt = Date.now();
         this.currentStreamingText = '';
         this.currentThinkingText = '';
-        const turnUserText = data.display_text || data.user_text || '';
+        const hasDisplayText = typeof data.display_text === 'string';
+        const turnAttachments = normalizeUserAttachments(data.attachments);
+        const turnUserText = hasDisplayText
+          ? String(data.display_text)
+          : (turnAttachments.length ? '' : String(data.user_text || ''));
         // 去重：sendMessage 已乐观渲染用户消息 + running 占位（串行排队时
-        // turn_start 滞后，避免新会话长时间空白）。若该用户消息已存在则不重复加。
-        const alreadyHasUser = turnUserText && this.messages.some(
-          (m: ChatMessage) => m.role === 'user' && m.content === turnUserText,
-        );
-        if (!alreadyHasUser) {
-          this.messages.push({ role: 'user', content: turnUserText });
-        }
-        if (data.turn_id) {
+        // turn_start 滞后，避免新会话长时间空白）。定位尾部未绑定回合的对应用户消息，
+        // 避免误匹配历史轮次同名消息，也兼容纯附件（空正文）消息。
+        const tailMsg = this.messages[this.messages.length - 1];
+        const tailIsEmptyRunning = tailMsg && tailMsg.role === 'assistant'
+          && !tailMsg.content && !tailMsg.reasoning_content
+          && (!tailMsg.tool_calls || tailMsg.tool_calls.length === 0);
+        const candidateIdx = tailIsEmptyRunning
+          ? this.messages.length - 2
+          : this.messages.length - 1;
+        const candidateMsg = candidateIdx >= 0 ? this.messages[candidateIdx] : undefined;
+        let matchedUserMsg: ChatMessage | undefined;
+        if (
+          candidateMsg
+          && candidateMsg.role === 'user'
+          && !candidateMsg.turnId
+          && (candidateMsg.content || '') === turnUserText
+        ) {
+          matchedUserMsg = candidateMsg;
+        } else if (turnUserText) {
           for (let i = this.messages.length - 1; i >= 0; i--) {
             const m = this.messages[i] as ChatMessage;
             if (m.role === 'user' && m.content === turnUserText && !m.turnId) {
-              m.turnId = String(data.turn_id);
+              matchedUserMsg = m;
               break;
             }
           }
+        }
+        if (matchedUserMsg) {
+          if (turnAttachments.length) {
+            matchedUserMsg.attachments = turnAttachments;
+          }
+        } else {
+          matchedUserMsg = {
+            role: 'user',
+            content: turnUserText,
+            ...(turnAttachments.length ? { attachments: turnAttachments } : {}),
+          };
+          this.messages.push(matchedUserMsg);
+        }
+        if (data.turn_id && !matchedUserMsg.turnId) {
+          matchedUserMsg.turnId = String(data.turn_id);
         }
         // 编辑已发送消息：乐观渲染的气泡同样缺数据库 id，靠 turn_start 一并补上。
         // 不回填的话刚发出的这条要切会话重载历史才拿得到 _msg_id，表现为
         // 「旧消息能编辑、刚发的不能」，同一个按钮两种行为
-        if (data.user_msg_id) {
-          for (let i = this.messages.length - 1; i >= 0; i--) {
-            const m = this.messages[i] as ChatMessage;
-            if (m.role === 'user' && m.content === turnUserText && !m._msg_id) {
-              m._msg_id = Number(data.user_msg_id);
-              break;
-            }
-          }
+        if (data.user_msg_id && !matchedUserMsg._msg_id) {
+          matchedUserMsg._msg_id = Number(data.user_msg_id);
         }
         const turnModelName = String(data.model_name || '').trim() || this.activeModelName || '';
         const turnModelId = String(data.model_id || '').trim() || this.activeModelId || '';
@@ -6480,6 +6814,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.currentStreamingText = '';
         this.currentThinkingText = '';
         this.subagentTasks = [];
+        this.followupSuggestions = [];
         this.refreshTokenUsage();
         // 对话结束后消息数已变化，刷新侧栏会话列表（否则计数停留在启动快照）
         this.refreshSessions();
@@ -6502,6 +6837,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.currentStreamingText = '';
         this.currentThinkingText = '';
         this.subagentTasks = [];
+        this.followupSuggestions = [];
         this.refreshTokenUsage();
         this.refreshSessions();
         void this.refreshNavIndex(eventSession || undefined);
@@ -6535,12 +6871,27 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.currentStreamingText = '';
         this.currentThinkingText = '';
         this.subagentTasks = [];
+        this.followupSuggestions = [];
         // Low 修复：turn_error 也补一次会话列表刷新（此前仅在公共终态块中
         // 按 runningSessions 为空兜底，与 turn_finish 重复且 turn_error 无覆盖）
         this.refreshSessions();
         void this.refreshNavIndex(eventSession || undefined);
         this._setSessionStatusDot(eventSession, 'red');
         void this.loadResumePlan(eventSession || this.currentSessionName);
+      } else if (type === 'followup_suggestions') {
+        if (!this.running) {
+          const rawItems = Array.isArray(data.items) ? data.items : [];
+          const normalized: FollowupSuggestion[] = [];
+          for (const raw of rawItems) {
+            if (!raw || typeof raw !== 'object') continue;
+            const label = String((raw as any).label || '').trim();
+            const prompt = String((raw as any).prompt || label).trim();
+            if (!label || !prompt) continue;
+            normalized.push({ label, prompt });
+            if (normalized.length >= 3) break;
+          }
+          this.followupSuggestions = normalized;
+        }
       } else if (type === 'token_usage') {
         this.tokenUsage = normalizeTokenUsage(data);
       } else if (type === 'token_usage_updated') {
@@ -7555,6 +7906,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
           this.currentStreamingText = '';
           this.currentThinkingText = '';
           this.usedSkills = [];
+          this.followupSuggestions = [];
           this._captureCurrentRuntime();
           this.notifyChat('已清空当前会话历史');
         } else {
@@ -7732,24 +8084,47 @@ navItems: [] as Array<{ id: number; preview: string }>,
       if (!runtime.composerAttachments) runtime.composerAttachments = [];
       const target = runtime.composerAttachments;
       if (target.some(a => a.path === path)) return;
-      const infos = await this.getFilesInfo([path]);
+      const [infos, thumbs] = await Promise.all([
+        this.getFilesInfo([path]).catch(() => []),
+        this.fetchAttachmentThumbnails([path]).catch(() => new Map<string, string>()),
+      ]);
+      if (target.some(a => a.path === path)) return;
       const info = infos.find(i => i.path === path);
       const sepIdx = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
       const baseName = sepIdx >= 0 ? path.slice(sepIdx + 1) : path;
       const name = info?.name || baseName;
+      const thumb = thumbs.get(path);
       const item: AttachmentItem = {
         path,
         name,
         ext: info?.ext ?? fileExt(name),
         size: info?.size ?? null,
+        ...(thumb ? { thumb } : {}),
       };
       target.push(item);
-      try {
-        const thumbs = await this.fetchAttachmentThumbnails([path]);
-        const url = thumbs.get(path);
-        if (url) item.thumb = url;
-      } catch { }
       this.notifyChat('截图已加入输入框附件');
+    },
+
+    async getClipboardFiles(): Promise<{ paths: string[]; skippedDirs: number }> {
+      if (this.isRemoteBridgeClient() || !isLoopbackPageHost()) {
+        return { paths: [], skippedDirs: 0 };
+      }
+      const api = this._api();
+      if (!api || typeof api.get_clipboard_files !== 'function') {
+        return { paths: [], skippedDirs: 0 };
+      }
+      try {
+        const res = await api.get_clipboard_files();
+        if (res && res.ok && Array.isArray(res.paths)) {
+          return {
+            paths: res.paths.map(String).filter(Boolean),
+            skippedDirs: Number(res.skipped_dirs || 0),
+          };
+        }
+      } catch {
+        // 桌面剪贴板读取失败时静默回退浏览器剪贴板数据
+      }
+      return { paths: [], skippedDirs: 0 };
     },
 
     async saveClipboardImage(dataUrl: string): Promise<string> {
@@ -7824,8 +8199,34 @@ navItems: [] as Array<{ id: number; preview: string }>,
       }
     },
 
+    openInlineFilePreview(name: string, content: string) {
+      this.filePreviewReqSeq += 1;
+      this.filePreview = {
+        show: true,
+        path: name,
+        kind: 'text',
+        content,
+        dataUrl: '',
+        truncated: false,
+        loading: false,
+      };
+    },
+
     async openFilePreview(path: string) {
-      this.filePreview = { show: true, path, kind: 'text', content: '', dataUrl: '', truncated: false, loading: true };
+      this.filePreview = {
+        show: true,
+        path,
+        kind: 'text',
+        content: '',
+        dataUrl: '',
+        truncated: false,
+        loading: true,
+        size: undefined,
+        format: undefined,
+        archiveEntries: undefined,
+        archiveStats: null,
+        tableSheets: undefined,
+      };
       const api = this._api();
       if (!api) {
         this.filePreview.show = false;
@@ -7836,10 +8237,31 @@ navItems: [] as Array<{ id: number; preview: string }>,
         const res = await api.read_file_preview(path);
         if (seq !== this.filePreviewReqSeq) return;
         if (res && res.ok) {
-          if (res.kind === 'image') {
-            this.filePreview.kind = 'image';
+          if (res.kind === 'image' || res.kind === 'audio' || res.kind === 'video') {
+            this.filePreview.kind = res.kind;
             this.filePreview.dataUrl = res.data_url || '';
+            this.filePreview.size = typeof res.size === 'number' ? res.size : undefined;
+          } else if (res.kind === 'archive') {
+            this.filePreview.kind = 'archive';
+            this.filePreview.format = String(res.format || 'zip');
+            this.filePreview.size = typeof res.size === 'number' ? res.size : undefined;
+            this.filePreview.truncated = !!res.truncated;
+            this.filePreview.archiveEntries = Array.isArray(res.entries) ? res.entries : [];
+            this.filePreview.archiveStats = {
+              totalEntries: Number(res.total_entries || 0),
+              totalFiles: Number(res.total_files || 0),
+              totalDirs: Number(res.total_dirs || 0),
+              totalUncompressed: Number(res.total_uncompressed || 0),
+            };
+          } else if (res.kind === 'table') {
+            this.filePreview.kind = 'table';
+            this.filePreview.format = String(res.format || '');
+            this.filePreview.size = typeof res.size === 'number' ? res.size : undefined;
+            this.filePreview.content = typeof res.content === 'string' ? res.content : '';
+            this.filePreview.truncated = !!res.truncated;
+            this.filePreview.tableSheets = Array.isArray(res.sheets) ? res.sheets : [];
           } else {
+            this.filePreview.kind = 'text';
             this.filePreview.content = res.content || '';
             this.filePreview.truncated = !!res.truncated;
           }
@@ -7859,6 +8281,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
     closeFilePreview() {
       this.filePreview.show = false;
       this.filePreview.dataUrl = '';
+      this.filePreview.archiveEntries = undefined;
+      this.filePreview.archiveStats = null;
+      this.filePreview.tableSheets = undefined;
       this.filePreviewReqSeq++;
     },
 

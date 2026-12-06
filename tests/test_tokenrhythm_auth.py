@@ -823,6 +823,7 @@ def test_ensure_bound_same_account_recreates_key_when_local_key_invalid(http, mo
         _me("u1", "木偶"),
         _keys_ok("k1"),
         _FakeResponse(401, {"code": "UNAUTHORIZED", "message": "invalid key", "data": None}),
+        _FakeResponse(200, _ok({"status": "deleted"})),
         _FakeResponse(200, _ok({"key": "sk-new", "id": "k2"})),
     )
 
@@ -844,6 +845,7 @@ def test_ensure_bound_same_account_recreates_key_when_local_key_invalid(http, mo
         "https://tokenrhythm.studio/api/auth/me",
         "https://tokenrhythm.studio/api/api-keys",
         "https://tokenrhythm.studio/v1/models",
+        "https://tokenrhythm.studio/api/api-keys/k1/delete",
         "https://tokenrhythm.studio/api/api-keys",
     ]
     binding = auth._load_binding()
@@ -936,14 +938,13 @@ def test_ensure_bound_switches_account_rebuilds_provider(http, monkeypatch):
     auth._STATE["logged_in"] = True
     http.queue(
         _me("u2", "新号"),
-        _FakeResponse(200, _ok({"status": "deleted"})),
         _FakeResponse(200, _ok({"key": "sk-new", "id": "k2"})),
     )
 
     result = auth.ensure_bound()
 
     assert result["account_switched"] is True
-    assert result["old_key_deleted"] is True
+    assert result["old_key_deleted"] is False
     assert result["created"] is True
     assert result["key_created"] is True
     assert result["provider_id"] == "p-new"
@@ -951,13 +952,10 @@ def test_ensure_bound_switches_account_rebuilds_provider(http, monkeypatch):
     assert result["account_name"] == "新号"
     assert result["provider_name"] == "基元律动（新号）"
     calls_list = _requests(http)
-    assert calls_list[1]["method"] == "POST"
-    assert calls_list[1]["url"] == "https://tokenrhythm.studio/api/api-keys/k-old/delete"
-    assert calls_list[2]["url"] == "https://tokenrhythm.studio/api/api-keys"
-    assert calls_list[2]["json"] == {"name": "星瑶Code"}
+    assert calls_list[1]["url"] == "https://tokenrhythm.studio/api/api-keys"
+    assert calls_list[1]["json"] == {"name": "星瑶Code"}
     assert calls["requests_at_delete"] == [
         "https://tokenrhythm.studio/api/auth/me",
-        "https://tokenrhythm.studio/api/api-keys/k-old/delete",
     ]
     assert calls["deleted"] == ["p-old"]
     assert calls["added"] == [
@@ -968,14 +966,16 @@ def test_ensure_bound_switches_account_rebuilds_provider(http, monkeypatch):
     assert binding["account_name"] == "新号"
     assert binding["provider_id"] == "p-new"
     assert binding["key_id"] == "k2"
+    store = auth._load_binding_store()
+    assert store["accounts"]["u1"]["key_id"] == "k-old"
+    assert store["accounts"]["u1"]["api_key"] == "sk-old"
     assert [call["url"] for call in calls_list] == [
         "https://tokenrhythm.studio/api/auth/me",
-        "https://tokenrhythm.studio/api/api-keys/k-old/delete",
         "https://tokenrhythm.studio/api/api-keys",
     ]
 
 
-def test_ensure_bound_switch_account_keeps_going_when_old_key_delete_fails(http, monkeypatch):
+def test_ensure_bound_switch_account_keeps_going_when_old_provider_key_missing(http, monkeypatch):
     _patch_providers(monkeypatch, _provider("p-old", "基元律动（旧号）", ""))
     auth._save_binding(
         {
@@ -995,7 +995,6 @@ def test_ensure_bound_switch_account_keeps_going_when_old_key_delete_fails(http,
     auth._STATE["logged_in"] = True
     http.queue(
         _me("u2", "新号"),
-        _FakeResponse(500, {"code": "INTERNAL_ERROR", "message": "boom", "data": None}),
         _FakeResponse(200, _ok({"key": "sk-new", "id": "k2"})),
     )
 
@@ -2398,3 +2397,202 @@ def test_binding_active_requires_key_and_provider(http):
     finally:
         auth._clear_binding()
     assert auth.binding_active() is False
+
+
+def test_ensure_bound_roundtrip_a_expire_b_a_reuses_key_without_new_creation(http, monkeypatch):
+    import config
+    from core import model_manager
+
+    providers = []
+    monkeypatch.setattr(config, "_load", lambda: {"providers": list(providers)})
+
+    counter = {"n": 0}
+
+    def _add_provider(name, base_url, api_key, protocol):
+        counter["n"] += 1
+        pid = f"p-{counter['n']}"
+        providers.append(
+            {
+                "id": pid,
+                "name": name,
+                "base_url": base_url,
+                "api_key": _fake_protect(api_key),
+                "protocol": protocol,
+                "models": [],
+            }
+        )
+        return pid
+
+    def _delete_provider(pid):
+        providers[:] = [p for p in providers if p["id"] != pid]
+
+    monkeypatch.setattr(model_manager, "add_provider", _add_provider)
+    monkeypatch.setattr(model_manager, "delete_provider", _delete_provider)
+    monkeypatch.setattr(model_manager, "update_provider", _unexpected("update_provider"))
+
+    # 1. A 登录并创建 kA
+    auth._STATE["logged_in"] = True
+    http.queue(_me("uA", "账号A"), _FakeResponse(200, _ok({"key": "sk-A", "id": "kA"})))
+    res_a1 = auth.ensure_bound()
+    assert res_a1["key_created"] is True
+    assert len(providers) == 1
+
+    # 2. A 会话失效，不退出直接登录 B
+    auth._expire_session()
+    auth._STATE["logged_in"] = True
+    http.queue(_me("uB", "账号B"), _FakeResponse(200, _ok({"key": "sk-B", "id": "kB"})))
+    res_b1 = auth.ensure_bound()
+    assert res_b1["account_switched"] is True
+    assert res_b1["key_created"] is True
+    assert len(providers) == 1
+    assert providers[0]["name"] == "基元律动（账号B）"
+
+    # 3. 切回登录 A -> 直接从仓库复用 kA，绝不新建 Key
+    _requests(http).clear()
+    http.queue(
+        _me("uA", "账号A"),
+        _keys_ok("kA"),
+        _FakeResponse(200, _ok({"data": []})),
+    )
+    res_a2 = auth.ensure_bound()
+    assert res_a2["account_switched"] is True
+    assert res_a2["created"] is False
+    assert res_a2["key_created"] is False
+    assert res_a2["reason"] == "复用当前账号已绑定的 Key"
+    assert len(providers) == 1
+    assert _fake_unprotect(providers[0]["api_key"]) == "sk-A"
+    assert [call["url"] for call in _requests(http)] == [
+        "https://tokenrhythm.studio/api/auth/me",
+        "https://tokenrhythm.studio/api/api-keys",
+        "https://tokenrhythm.studio/v1/models",
+    ]
+
+
+def test_logout_delete_failure_defers_cleanup_until_next_login(http, monkeypatch):
+    _patch_providers(monkeypatch)
+    from core import model_manager
+
+    monkeypatch.setattr(model_manager, "add_provider", lambda *a, **k: "p-new")
+    monkeypatch.setattr(model_manager, "delete_provider", lambda *a, **k: None)
+
+    auth._save_binding(
+        {
+            "account_id": "u1",
+            "account_name": "木偶",
+            "provider_id": "p1",
+            "key_id": "k-orphan",
+            "api_key": "sk-orphan",
+        }
+    )
+    auth._STATE["logged_in"] = True
+    http.queue(_FakeResponse(500, {"code": "INTERNAL_ERROR", "message": "boom", "data": None}))
+
+    out = auth.logout()
+    assert out["ok"] is True
+    assert out["key_deleted"] is False
+    assert auth._load_binding() is None
+    store = auth._load_binding_store()
+    assert store["pending_deletes"]["u1"] == ["k-orphan"]
+    assert "u1" not in store["accounts"]
+
+    # 下次 u1 重新登录时，先自动删除遗留的 k-orphan 再建新 Key
+    auth._STATE["logged_in"] = True
+    _requests(http).clear()
+    http.queue(
+        _me("u1", "木偶"),
+        _FakeResponse(200, _ok({"status": "deleted"})),
+        _FakeResponse(200, _ok({"key": "sk-fresh", "id": "k-fresh"})),
+    )
+    bound = auth.ensure_bound()
+    assert bound["key_created"] is True
+    assert [call["url"] for call in _requests(http)] == [
+        "https://tokenrhythm.studio/api/auth/me",
+        "https://tokenrhythm.studio/api/api-keys/k-orphan/delete",
+        "https://tokenrhythm.studio/api/api-keys",
+    ]
+    assert auth._load_binding_store()["pending_deletes"] == {}
+
+
+def test_ensure_bound_reclaims_oldest_ycode_key_on_quota_limit(http, monkeypatch):
+    _patch_providers(monkeypatch)
+    from core import model_manager
+
+    monkeypatch.setattr(model_manager, "add_provider", lambda *a, **k: "p-new")
+    auth._STATE["logged_in"] = True
+    http.queue(
+        _me("u1", "木偶"),
+        _FakeResponse(400, {"code": "API_KEY_LIMIT_EXCEEDED", "message": "API Key 数量已达上限", "data": None}),
+        _FakeResponse(
+            200,
+            _ok(
+                [
+                    {"id": "k-user", "name": "my-custom-key", "createdAt": "2025-01-01T00:00:00Z"},
+                    {"id": "k-newer", "name": "星瑶Code", "createdAt": "2026-02-01T00:00:00Z"},
+                    {"id": "k-oldest", "name": "星瑶Code", "createdAt": "2026-01-01T00:00:00Z"},
+                ]
+            ),
+        ),
+        _FakeResponse(200, _ok({"status": "deleted"})),
+        _FakeResponse(200, _ok({"key": "sk-reclaimed", "id": "k-new"})),
+    )
+
+    result = auth.ensure_bound()
+
+    assert result["key_created"] is True
+    assert [call["url"] for call in _requests(http)] == [
+        "https://tokenrhythm.studio/api/auth/me",
+        "https://tokenrhythm.studio/api/api-keys",
+        "https://tokenrhythm.studio/api/api-keys",
+        "https://tokenrhythm.studio/api/api-keys/k-oldest/delete",
+        "https://tokenrhythm.studio/api/api-keys",
+    ]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ConnectTimeout("timeout"),
+        _FakeResponse(502, {"code": "BAD_GATEWAY", "message": "bad gateway", "data": None}),
+        _FakeResponse(429, {"code": "TOO_MANY_REQUESTS", "message": "rate limit", "data": None}),
+    ],
+)
+def test_account_status_transient_failure_keeps_session(http, session_store, failure):
+    # 1. 冷恢复阶段（logged_in=False, restored=True）遇到网络/5xx/429 不清本地会话
+    auth._save_session(_client_with_cookies(("tr_session", "v1", None)))
+    auth._CLIENT = None
+    auth._STATE.update({"logged_in": False, "restored": False, "user": None})
+    http.queue(failure)
+
+    res_cold = auth.account_status()
+    assert res_cold["logged_in"] is False
+    assert res_cold["transient"] is True
+    assert session_store.exists()
+    assert auth._STATE["restored"] is True
+
+    # 2. 已登录态（logged_in=True）遇到网络/5xx/429 保持 logged_in=True 与缓存用户，不清本地会话
+    auth._STATE.update({"logged_in": True, "user": {"id": "u1", "name": "木偶"}})
+    http.queue(failure)
+    res_warm = auth.account_status()
+    assert res_warm["logged_in"] is True
+    assert res_warm["transient"] is True
+    assert res_warm["user"] == {"id": "u1", "name": "木偶"}
+    assert session_store.exists()
+
+
+@pytest.mark.parametrize("status_code", [502, 503, 429])
+def test_session_health_transient_http_error_keeps_session_and_not_cached(http, session_store, status_code):
+    _restore_cookie_session()
+    http.queue(
+        _FakeResponse(status_code, {"code": "TEMP_UNAVAILABLE", "message": "busy", "data": None}),
+        _me(),
+    )
+
+    first = auth.session_health()
+    assert first["ok"] is False
+    assert first["reason"] == auth._HEALTH_REASON_NETWORK
+    assert session_store.exists(), "5xx/429 临时故障绝不能清理本地会话"
+
+    # 临时故障不写 60s 缓存，下一次无需 force 即可立刻恢复
+    second = auth.session_health()
+    assert second == {"ok": True, "logged_in": True, "reason": ""}
+    assert len(_requests(http)) == 2

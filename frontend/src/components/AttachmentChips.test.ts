@@ -86,4 +86,16 @@ describe('AttachmentChips 图片缩略图 chip', () => {
     expect(wrapper.find('.ac-text').exists()).toBe(true);
     expect(wrapper.get('.attach-chip').classes()).not.toContain('image-only');
   });
+
+  it('文件元信息中扩展名与大小以分隔点分开，不粘连且带有分类图标', () => {
+    const batItem: AttachmentItem = { path: 'D:/verify_ycode.bat', name: 'verify_ycode.bat', ext: 'bat', size: 2734 };
+    const wrapper = mount(AttachmentChips, { props: { items: [batItem] } });
+
+    expect(wrapper.get('.ac-name').text()).toBe('verify_ycode.bat');
+    expect(wrapper.get('.ac-ext').text()).toBe('BAT');
+    expect(wrapper.get('.ac-dot').text()).toBe('·');
+    expect(wrapper.get('.ac-size').text()).toBe('2.67 KB');
+    expect(wrapper.get('.ac-icon').classes()).toContain('cat-script');
+    expect(wrapper.find('.ac-icon svg').exists()).toBe(true);
+  });
 });

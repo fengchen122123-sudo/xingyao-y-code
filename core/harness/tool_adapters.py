@@ -342,13 +342,18 @@ def _sandbox_outside_guard(
             credential_write = True
     except Exception:
         # 数据目录/凭据分类属于安全边界。无法确认时必须失败关闭，不能继续
-        # 落入 allow_outside_workspace 的普通外部路径自动放行分支。
+        # 落入完全访问 / 会话级放行的普通外部路径自动放行分支。
         return None, PATH_VALIDATION_ERROR_MESSAGE
     if not credential_write:
         try:
-            from core.model_manager import load_config
+            from core import app_context
 
-            if bool(load_config().get("allow_outside_workspace", False)):
+            mode = str(app_context.get_permission_mode() or "").strip().lower()
+            if mode == "full":
+                return sandbox_bypass(), None
+            if mode == "plan" and function_name in _TRUSTED_READONLY_TOOLS:
+                return sandbox_bypass(), None
+            if tools_module.is_session_sandbox_bypass_enabled(session_name):
                 return sandbox_bypass(), None
         except Exception:
             pass
@@ -409,7 +414,7 @@ def _sandbox_outside_guard(
         return sandbox_bypass(), None
     if cancel_event is not None and cancel_event.is_set():
         return None, PERMISSION_CANCELLED_MESSAGE
-    return None, "🚨 用户拒绝了访问沙盒外路径的请求。沙盒外路径访问需要用户确认（可选择本任务内放行，或用 /sandbox on 长期开放）。"
+    return None, "🚨 用户拒绝了访问沙盒外路径的请求。工作区外路径访问需要确认（可切换为「完全访问」模式，或在确认时选择本任务内放行）。"
 
 
 class ToolAdapterSet:

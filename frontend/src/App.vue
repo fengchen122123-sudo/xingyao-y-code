@@ -169,6 +169,7 @@
                 v-for="(group, gIdx) in messageGroups"
                 :key="groupKey(group)"
                 :group="group"
+                :is-last="gIdx === messageGroups.length - 1"
                 :running-elapsed-text="group.running && workElapsed >= 1 ? fmtWorkTime(workElapsed) : ''"
                 :final-work-time-text="gIdx === messageGroups.length - 1 && !group.running && finalWorkTime !== null ? fmtWorkTime(finalWorkTime) : ''"
               />
@@ -245,13 +246,6 @@
           >
             <span class="skill-text">技能: {{ statusSkillText }}</span>
           </span>
-          <span
-            class="si status-sandbox"
-            data-test="status-sandbox"
-            data-mobile-status="primary"
-            :class="{ 'si-warn': store.sandboxEnabled }"
-            :title="store.sandboxEnabled ? '沙盒已解除：允许访问工作目录外文件' : '沙盒已开启：仅允许访问工作目录内文件'"
-          >沙盒: {{ store.sandboxEnabled ? '解除' : '限制' }}</span>
           <span
             class="si status-ai-notice"
             data-test="status-ai-notice"
@@ -1712,7 +1706,6 @@ onUnmounted(() => {
   #statusbar .si.status-git-branch,
   #statusbar .si.status-token,
   #statusbar .si.status-permission,
-  #statusbar .si.status-sandbox,
   #statusbar .si.status-skill,
   #statusbar [data-test="status-charset"] {
     display: none;

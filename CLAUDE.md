@@ -31,10 +31,11 @@ venv\Scripts\python -m pytest tests/ -q
 venv\Scripts\python build_release.py
 ```
 
-产出 dist\ycode_setup.exe（主安装包，安装 GUI + 可选 CLI）。要点：
+产出 dist\XingYaoCode-<version>.exe（Inno Setup 6 主安装包，安装 GUI + 可选 CLI）。要点：
 - 前端改过 → 加 --rebuild-frontend；只改 Python → 加 --skip-frontend 提速。
 - 打包所需文件全部在版本库内：build_release.py、ycode.spec、
-  ycode_setup.spec、ycode_uninstall.spec、ycode_setup.py、ycode_uninstall.py、
+  packaging/ycode_inno.iss、packaging/LICENSE_DISCLAIMER.txt、
+  ycode_uninstall.spec、ycode_uninstall.py、
   packaging/runtime_hook_nullstdout.py、config.example.json、system_prompt.md、
   frontend/（Vue 源码）。不要移动或重命名它们；版本号只改 core/version.py。
 - 构建产物 dist/、build/、frontend/dist 均被 .gitignore 忽略，永远不要提交。

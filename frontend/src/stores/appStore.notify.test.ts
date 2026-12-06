@@ -59,21 +59,18 @@ it('setPermissionMode 在空会话静默生效，不产生 notice', async () => 
   expect(store.messages.length).toBe(0);
 });
 
-it('setPermissionMode 与 setSandbox 在已有对话中静默切换，不向消息流插入提示条', async () => {
+it('setPermissionMode 在已有对话中静默切换，不向消息流插入提示条', async () => {
   (window as any).pywebview = {
     api: {
-      set_permission_mode: vi.fn(async () => ({ ok: true, permission_mode: 'auto' })),
-      set_sandbox_enabled: vi.fn(async () => ({ ok: true, allow_outside_workspace: true })),
+      set_permission_mode: vi.fn(async () => ({ ok: true, permission_mode: 'full' })),
     },
   };
   const store = useAppStore();
   store.messages.push({ role: 'user', content: '你好' } as never);
 
-  await store.setPermissionMode('auto' as never);
-  await store.setSandbox(true);
+  await store.setPermissionMode('full');
 
-  expect(store.permissionMode).toBe('auto');
-  expect(store.sandboxEnabled).toBe(true);
+  expect(store.permissionMode).toBe('full');
   expect(store.messages).toHaveLength(1);
 });
 

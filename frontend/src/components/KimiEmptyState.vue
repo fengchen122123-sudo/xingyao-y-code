@@ -2,7 +2,7 @@
   <div class="kimi-empty-container">
     <div class="kimi-hero">
       <div class="kimi-title-row">
-        <span class="kimi-title">让{{ store.agentName }}帮你完成任务</span>
+        <span class="kimi-title" data-test="empty-greeting-title">{{ heroTitle }}</span>
       </div>
     </div>
 
@@ -56,13 +56,6 @@
             title="切换权限模式"
             @click.stop="togglePermDropdown"
           ><span class="perm-dot" aria-hidden="true"></span><AppIcon class="perm-icon" name="shield" :size="13" :stroke-width="2" /><span class="perm-label">{{ formatPermMode(store.permissionMode) }}</span></button>
-          <button
-            data-test="hero-sandbox-button"
-            class="kimi-pill-btn sandbox-pill"
-            :class="{ 'sandbox-open': store.sandboxEnabled }"
-            :title="store.sandboxEnabled ? '沙盒已解除：允许访问工作目录外文件（点击恢复限制）' : '沙盒已开启：仅允许访问工作目录内文件（点击解除限制）'"
-            @click.stop="store.setSandbox(!store.sandboxEnabled)"
-          ><span class="sb-dot" aria-hidden="true"></span><span class="sandbox-label-full">{{ store.sandboxEnabled ? '沙盒已解除' : '沙盒限制中' }}</span><span class="sandbox-label-short">{{ store.sandboxEnabled ? '开' : '限' }}</span></button>
         </div>
 
         <div ref="barRightRef" class="kimi-bar-right">
@@ -129,10 +122,30 @@
         :key="item.id"
         type="button"
         class="kimi-prompt-chip"
+        :class="{ 'is-ai': store.workspacePromptSource === 'ai' }"
         data-test="project-prompt-chip"
         :title="item.prompt"
         @click="applyProjectPrompt(item)"
-      >{{ item.label }}</button>
+      ><AppIcon
+          v-if="store.workspacePromptSource === 'ai'"
+          name="sparkle"
+          :size="10.5"
+          :stroke-width="1.9"
+          class="kimi-prompt-sparkle"
+        /><span class="kimi-prompt-chip-text">{{ item.label }}</span></button>
+      <button
+        type="button"
+        class="kimi-prompt-refresh-btn"
+        data-test="project-prompt-refresh"
+        :disabled="store.workspacePromptRefreshing"
+        :title="store.workspacePromptRefreshing ? '正在结合工作区生成智能提示…' : '换一批智能提示'"
+        @click="refreshProjectPrompts"
+      ><AppIcon
+          name="refresh"
+          :size="12.5"
+          :stroke-width="1.9"
+          :class="{ 'icon-spin': store.workspacePromptRefreshing }"
+        /></button>
     </div>
 
     <div v-if="showWorkdirDropdown" class="workdir-dropdown" :style="workdirDropdownStyle" @click.stop>
@@ -179,6 +192,11 @@ import { useAppStore } from '../stores/appStore';
 import { useGitStore } from '../stores/gitStore';
 import type { WorkspacePromptSuggestion } from '../types/pywebview';
 import { formatPermMode } from '../utils/markdown';
+import {
+  formatEmptyStateGreeting,
+  getTimeGreetingSlot,
+  pickNextGreetingVariantIndex,
+} from '../utils/emptyStateGreeting';
 import AppIcon from './AppIcon.vue';
 import ModelCascader from './ModelCascader.vue';
 import PermDropdown from './PermDropdown.vue';
@@ -192,6 +210,30 @@ import { useSuggest } from '../composables/useSuggest';
 
 const store = useAppStore();
 const gitStore = useGitStore();
+const greetingSlot = ref(getTimeGreetingSlot());
+const greetingVariantIndex = ref(pickNextGreetingVariantIndex(greetingSlot.value));
+const heroTitle = computed(() =>
+  formatEmptyStateGreeting(greetingSlot.value, store.agentName, greetingVariantIndex.value),
+);
+let greetingTimer: number | null = null;
+
+function rollGreeting(forceNext = false) {
+  const nextSlot = getTimeGreetingSlot();
+  if (forceNext || nextSlot !== greetingSlot.value) {
+    greetingSlot.value = nextSlot;
+    greetingVariantIndex.value = pickNextGreetingVariantIndex(nextSlot);
+  }
+}
+
+onMounted(() => {
+  greetingTimer = window.setInterval(() => rollGreeting(false), 60_000);
+});
+onUnmounted(() => {
+  if (greetingTimer !== null) {
+    window.clearInterval(greetingTimer);
+    greetingTimer = null;
+  }
+});
 const inputVal = computed<string>({
   get: () => store._getSessionRuntime().composerText || '',
   set: value => { store._getSessionRuntime().composerText = value; },
@@ -219,6 +261,11 @@ const isGlobalWorkdir = computed(() =>
 const isSecretarySession = computed(() =>
   Boolean((store as { currentSessionIsSecretary?: boolean }).currentSessionIsSecretary),
 );
+
+watch(
+  [() => store.currentSessionName, () => store.workdir, () => isSecretarySession.value],
+  () => rollGreeting(true),
+);
 const secretaryPromptSuggestions = [
   {
     id: 'sec-analyze-history',
@@ -237,11 +284,26 @@ const secretaryPromptSuggestions = [
   },
 ];
 const projectPromptSuggestions = computed(() =>
-  isGlobalWorkdir.value || isSecretarySession.value ? [] : store.workspacePromptSuggestions,
+  isSecretarySession.value ? [] : store.workspacePromptSuggestions,
 );
 
 function normalizeDirKey(path: string): string {
   return String(path || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+}
+
+function getMatchingGitSnapshot() {
+  if (isGlobalWorkdir.value || !store.workdir) return null;
+  return gitStore.snapshot && normalizeDirKey(gitStore.workdir) === normalizeDirKey(store.workdir)
+    ? gitStore.snapshot
+    : null;
+}
+
+function refreshProjectPrompts() {
+  if (isSecretarySession.value) return;
+  const target = isGlobalWorkdir.value || !store.workdir ? 'GLOBAL' : store.workdir;
+  void store.loadWorkspacePromptSuggestions(target, getMatchingGitSnapshot(), {
+    forceRefresh: true,
+  });
 }
 
 watch(
@@ -250,6 +312,8 @@ watch(
     () => isGlobalWorkdir.value,
     () => gitStore.workdir,
     () => gitStore.snapshot?.branch_name,
+    () => gitStore.snapshot?.head_oid ?? '',
+    () => gitStore.snapshot?.worktree_version ?? '',
     () => gitStore.snapshot?.staged.length ?? 0,
     () => gitStore.snapshot?.unstaged.length ?? 0,
     () => gitStore.snapshot?.untracked.length ?? 0,
@@ -261,11 +325,7 @@ watch(
       void store.loadWorkspacePromptSuggestions('GLOBAL');
       return;
     }
-    const matchingSnapshot =
-      gitStore.snapshot && normalizeDirKey(gitStore.workdir) === normalizeDirKey(store.workdir)
-        ? gitStore.snapshot
-        : null;
-    void store.loadWorkspacePromptSuggestions(store.workdir, matchingSnapshot);
+    void store.loadWorkspacePromptSuggestions(store.workdir, getMatchingGitSnapshot());
   },
   { immediate: true },
 );
@@ -424,11 +484,13 @@ function handleSend() {
     store.notifyChat('附件路径加载中，请稍候…');
     return;
   }
-  const paths = attachments.value.map(a => a.path);
+  const itemsSnapshot = [...attachments.value];
+  const paths = itemsSnapshot.map(a => a.path);
   if (!text.trim() && !paths.length) return;
   inputVal.value = '';
   clearAttachments();
-  store.sendMessage(text, paths);
+  if (itemsSnapshot.length) store.sendMessage(text, paths, itemsSnapshot);
+  else store.sendMessage(text, paths);
 }
 
 function handleKeydown(e: KeyboardEvent) {
@@ -464,8 +526,7 @@ function handleKeydown(e: KeyboardEvent) {
   background: var(--xy-border, var(--border));
   flex-shrink: 0;
 }
-.perm-dot,
-.sb-dot {
+.perm-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -476,23 +537,6 @@ function handleKeydown(e: KeyboardEvent) {
   width: 28px;
   height: 28px;
   padding: 0 !important;
-}
-.sandbox-pill {
-  background: var(--xy-green-soft, color-mix(in srgb, var(--green) 12%, transparent));
-  color: var(--xy-green, var(--green));
-  font-weight: 500;
-}
-.sandbox-pill:hover {
-  background: color-mix(in srgb, var(--xy-green, var(--green)) 18%, transparent);
-  color: var(--xy-green, var(--green));
-}
-.sandbox-pill.sandbox-open {
-  background: var(--xy-amber-soft, color-mix(in srgb, var(--orange) 12%, transparent));
-  color: var(--xy-amber, var(--orange));
-}
-.sandbox-pill.sandbox-open:hover {
-  background: color-mix(in srgb, var(--xy-amber, var(--orange)) 18%, transparent);
-  color: var(--xy-amber, var(--orange));
 }
 .workdir-item {
   padding: 9px 12px;
@@ -533,8 +577,7 @@ function handleKeydown(e: KeyboardEvent) {
   margin: 5px 6px;
 }
 .perm-icon,
-.model-icon,
-.sandbox-label-short {
+.model-icon {
   display: none;
 }
 
@@ -552,6 +595,7 @@ function handleKeydown(e: KeyboardEvent) {
 }
 .kimi-empty-container .kimi-title {
   line-height: 1.25;
+  text-align: center;
 }
 @container empty-page (max-width: 460px) {
   .kimi-empty-container .kimi-title {
@@ -582,8 +626,7 @@ function handleKeydown(e: KeyboardEvent) {
   padding-left: 8px;
   padding-right: 8px;
 }
-.kimi-card-bar .kimi-bar-left .permission-mode-btn,
-.kimi-card-bar .kimi-bar-left .sandbox-pill {
+.kimi-card-bar .kimi-bar-left .permission-mode-btn {
   padding-left: 10px;
   padding-right: 10px;
 }
@@ -610,25 +653,12 @@ function handleKeydown(e: KeyboardEvent) {
     display: inline-flex;
   }
 }
-@container composer (max-width: 560px) {
-  .sandbox-label-full {
-    display: none;
-  }
-  .sandbox-label-short {
-    display: inline;
-  }
-}
 @container composer (max-width: 470px) {
   .snip-pill {
     display: none;
   }
   .kimi-bar-right :deep(.reasoning-label),
   .kimi-bar-right :deep(.reasoning-chevron) {
-    display: none;
-  }
-}
-@container composer (max-width: 380px) {
-  .sandbox-pill {
     display: none;
   }
 }
@@ -652,21 +682,12 @@ function handleKeydown(e: KeyboardEvent) {
   .permission-mode-btn .perm-label,
   .permission-mode-btn .permission-chevron,
   .model-chip .model-label,
-  .model-chip .model-chevron,
-  .sandbox-label-full,
-  .sb-dot {
+  .model-chip .model-chevron {
     display: none;
   }
   .perm-icon,
   .model-icon {
     display: inline-flex;
-  }
-  .sandbox-label-short {
-    display: inline;
-  }
-  .sandbox-pill {
-    font-size: 12px;
-    padding: 0 9px;
   }
 }
 </style>

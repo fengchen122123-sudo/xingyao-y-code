@@ -310,4 +310,68 @@ describe('useAttachments 远程粘贴与拖拽文件上传', () => {
       delete (window as any).__ycRemoteBridge;
     }
   });
+
+  it('桌面端粘贴文件优先使用系统剪贴板真实路径，保留原名且不重复上传', async () => {
+    const store = useAppStore();
+    store.currentSessionName = 'session-desktop';
+    const clipSpy = vi.spyOn(store, 'getClipboardFiles').mockResolvedValue({
+      paths: ['E:/fch/Y-code_tui/verify_ycode.bat', 'E:/fch/Y-code_tui/README.md'],
+      skippedDirs: 0,
+    });
+    const uploadSpy = vi.spyOn(store, 'uploadFile').mockResolvedValue('D:/temp/should_not_call.bat');
+    vi.spyOn(store, 'getFilesInfo').mockImplementation(async paths =>
+      paths.map(path => ({
+        path,
+        name: path.split('/').pop()!,
+        ext: path.split('.').pop()!,
+        size: 2734,
+        ok: true,
+      })));
+    const { handlePaste, attachments } = useAttachments();
+    const doc = new File(['@echo off'], 'verify_ycode.bat', { type: 'application/octet-stream' });
+    const event = {
+      preventDefault: vi.fn(),
+      clipboardData: {
+        items: [{ kind: 'file', type: 'application/octet-stream', getAsFile: () => doc }],
+        getData: () => '',
+      },
+    } as unknown as ClipboardEvent;
+
+    handlePaste(event);
+    await flushPromises();
+    await vi.waitFor(() => expect(attachments.value).toHaveLength(2));
+
+    expect(clipSpy).toHaveBeenCalledTimes(1);
+    expect(uploadSpy).not.toHaveBeenCalled();
+    expect(attachments.value.map(a => a.name)).toEqual(['verify_ycode.bat', 'README.md']);
+    expect(attachments.value.map(a => a.path)).toEqual([
+      'E:/fch/Y-code_tui/verify_ycode.bat',
+      'E:/fch/Y-code_tui/README.md',
+    ]);
+  });
+
+  it('uploadFiles 上传期间显示 loading 占位并在完成后替换为真实附件', async () => {
+    const store = useAppStore();
+    store.currentSessionName = 'session-upload';
+    let release!: (path: string) => void;
+    const upload = vi.spyOn(store, 'uploadFile').mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    vi.spyOn(store, 'getFilesInfo').mockResolvedValue([
+      { path: 'D:/temp/ycode_paste/u1/demo.bat', name: 'demo.bat', ext: 'bat', size: 128, ok: true },
+    ]);
+    const { uploadFiles, attachments } = useAttachments();
+
+    const task = uploadFiles([makeFile('demo.bat', 128)]);
+    expect(attachments.value).toHaveLength(1);
+    expect(attachments.value[0].loading).toBe(true);
+    expect(attachments.value[0].name).toBe('demo.bat');
+
+    await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+    release('D:/temp/ycode_paste/u1/demo.bat');
+    await task;
+
+    expect(attachments.value).toHaveLength(1);
+    expect(attachments.value[0].loading).toBeUndefined();
+    expect(attachments.value[0].path).toBe('D:/temp/ycode_paste/u1/demo.bat');
+    expect(attachments.value[0].name).toBe('demo.bat');
+  });
 });

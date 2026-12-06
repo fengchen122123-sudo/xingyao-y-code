@@ -474,76 +474,21 @@ def test_mode_switch_without_bound_session_reports(tmp_path):
     assert "未绑定会话" in api.cards[0]["card"]["header"]["title"]["content"]
 
 
-def test_sandbox_card_shows_state_and_warns(tmp_path, monkeypatch):
-    _patch_sandbox(monkeypatch, False)
-    br, _, api = _setup(tmp_path, approvers=["ou_abcdefgh"])
-
-    br.on_feishu_event(_message("/sandbox"))
-
-    card = api.cards[0]["card"]
-    assert card["header"]["title"]["content"] == "🧰 沙盒开关"
-    body = _card_text(card)
-    assert "已关闭" in body
-    assert "全局" in body
-    values = [b["behaviors"][0]["value"] for e in card["body"]["elements"] if e.get("tag") == "column_set"
-              for c in e["columns"] for b in c["elements"]]
-    assert values == [{"kind": "cmd", "cmd": "/sandbox", "arg": "on"}]
-
-
-def test_sandbox_card_reflects_enabled_state(tmp_path, monkeypatch):
-    _patch_sandbox(monkeypatch, True)
-    br, _, api = _setup(tmp_path, approvers=["ou_abcdefgh"])
-
-    br.on_feishu_event(_message("/sandbox"))
-
-    body = _card_text(api.cards[0]["card"])
-    assert "已开启" in body
-    assert "off" in body
-
-
-def test_sandbox_turn_on_calls_backend(tmp_path, monkeypatch):
-    _patch_sandbox(monkeypatch, False)
+def test_sandbox_command_returns_migration_notice(tmp_path):
     br, star, api = _setup(tmp_path, approvers=["ou_abcdefgh"])
 
-    br.on_feishu_event(_message("/sandbox on"))
-
-    assert star.sandbox_set == [True]
-    assert "已切换沙盒放行" in _card_text(api.cards[0]["card"])
-
-
-def test_sandbox_turn_off_calls_backend(tmp_path, monkeypatch):
-    _patch_sandbox(monkeypatch, True)
-    br, star, api = _setup(tmp_path, approvers=["ou_abcdefgh"])
-
-    br.on_feishu_event(_message("/sandbox off"))
-
-    assert star.sandbox_set == [False]
-    assert "已关闭沙盒放行" in _card_text(api.cards[0]["card"])
-
-
-def test_sandbox_refused_without_whitelist(tmp_path, monkeypatch):
-    _patch_sandbox(monkeypatch, False)
-    br, star, api = _setup(tmp_path, approvers=[])
-
+    br.on_feishu_event(_message("/sandbox"))
     br.on_feishu_event(_message("/sandbox on"))
 
     assert star.sandbox_set == []
-    assert "无权操作" in api.cards[0]["card"]["header"]["title"]["content"]
+    assert len(api.cards) == 2
+    for sent in api.cards:
+        card = sent["card"]
+        assert "合并" in card["header"]["title"]["content"]
+        assert "/mode full" in _card_text(card)
 
 
-def test_sandbox_bad_argument_reports_usage(tmp_path, monkeypatch):
-    _patch_sandbox(monkeypatch, False)
-    br, star, api = _setup(tmp_path, approvers=["ou_abcdefgh"])
-
-    br.on_feishu_event(_message("/sandbox 随便写"))
-
-    assert star.sandbox_set == []
-    card = api.cards[0]["card"]
-    assert "参数不对" in card["header"]["title"]["content"]
-    assert "用法" in _card_text(card)
-
-
-def test_panel_has_mode_and_sandbox_buttons(tmp_path):
+def test_panel_has_mode_button_without_sandbox_button(tmp_path):
     br, _, api = _setup(tmp_path)
 
     br.on_feishu_event(_message("/panel"))
@@ -551,7 +496,8 @@ def test_panel_has_mode_and_sandbox_buttons(tmp_path):
     cmds = {v.get("cmd") for e in api.cards[0]["card"]["body"]["elements"]
             if e.get("tag") == "column_set" for c in e["columns"] for b in c["elements"]
             for v in [b["behaviors"][0]["value"]]}
-    assert {"/mode", "/sandbox"} <= cmds
+    assert "/mode" in cmds
+    assert "/sandbox" not in cmds
 
 
 def test_panel_button_runs_command(tmp_path):

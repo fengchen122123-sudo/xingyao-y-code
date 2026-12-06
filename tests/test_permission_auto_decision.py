@@ -286,9 +286,9 @@ def test_auto_decision_permission_escalates_on_ask_user_or_fallback(isolated_env
     assert len(prompts) == 2
 
 
-def test_auto_decision_never_delegates_catastrophic_or_sandbox_or_credential(isolated_env, monkeypatch):
-    ycode_dir, workdir = isolated_env
-    _write_user_config(ycode_dir, allow_outside_workspace=False)
+def test_auto_decision_never_delegates_catastrophic_or_credential(isolated_env, monkeypatch):
+    ycode_dir, _workdir = isolated_env
+    _write_user_config(ycode_dir)
     _enable_jev()
     app_context.set_permission_mode("auto_decision")
 
@@ -314,20 +314,8 @@ def test_auto_decision_never_delegates_catastrophic_or_sandbox_or_credential(iso
     asked = []
     _patch_prompt_handler(
         monkeypatch,
-        lambda fn, *_a, **_kw: asked.append(fn) or PermissionOptionKey.DENY.value,
+        lambda fn, _args, opts, *_a, **_kw: asked.append((fn, [o.key for o in opts])) or PermissionOptionKey.DENY.value,
     )
-    res_outside = terminal.authorize_tool_call(
-        "write_file",
-        {"file_path": str(workdir.parent / "outside.txt"), "content": "hi"},
-        tool_spec=write_spec,
-        outside_workspace=True,
-    )
-    assert res_outside.allowed is False
-    assert res_outside.reason == "user_denied"
-    assert asked == ["sandbox_outside_access"]
-    assert calls == []
-
-    _write_user_config(ycode_dir, allow_outside_workspace=True)
     res_cred = terminal.authorize_tool_call(
         "write_file",
         {"file_path": str(ycode_dir / "config.json"), "content": "{}"},
@@ -335,8 +323,136 @@ def test_auto_decision_never_delegates_catastrophic_or_sandbox_or_credential(iso
         outside_workspace=True,
     )
     assert res_cred.allowed is False
-    assert asked == ["sandbox_outside_access", "sandbox_outside_access"]
+    assert asked == [("sandbox_outside_access", ["allow_once", "deny"])]
     assert calls == []
+
+
+def test_auto_decision_sandbox_jev_supports_allow_once_allow_task_ask_and_deny(isolated_env, monkeypatch):
+    from core.tools import is_session_sandbox_bypass_enabled, set_session_sandbox_bypass
+
+    ycode_dir, workdir = isolated_env
+    _write_user_config(ycode_dir)
+    _enable_jev()
+    app_context.set_permission_mode("auto_decision")
+    terminal.check_session_reset()
+    set_session_sandbox_bypass(False)
+
+    write_spec = ToolSpec(
+        name="write_file",
+        description="write",
+        input_schema={"type": "object", "properties": {"file_path": {"type": "string"}}},
+        execute=lambda **_kw: "ok",
+        read_only=False,
+        mutates_files=True,
+    )
+    outside_path = str(workdir.parent / "outside.txt")
+    try:
+        # 1) JEV 选 allow_once：仅本次放行，不写入任务级沙盒放行
+        calls_once = _mock_post(
+            monkeypatch,
+            lambda _idx, _req: httpx.Response(200, json={"answers": {"q": {"choice": "allow_once"}}}),
+        )
+        _patch_prompt_handler(
+            monkeypatch,
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError("JEV 放行时不应弹人工确认")),
+        )
+        res_once = terminal.authorize_tool_call(
+            "write_file",
+            {"file_path": outside_path, "content": "hi"},
+            tool_spec=write_spec,
+            outside_workspace=True,
+        )
+        assert res_once.allowed is True
+        assert res_once.reason == "jev_auto_allow_sandbox_once"
+        assert res_once.sandbox_bypass is True
+        assert is_session_sandbox_bypass_enabled() is False
+        assert set(calls_once[0]["payload"]["questions"]["q"]["criteria"].keys()) == {
+            "allow_once",
+            "allow_task_sandbox",
+            "ask_user",
+            "deny",
+        }
+
+        # 2) JEV 选 deny：直接拒绝，不弹人工确认
+        _mock_post(
+            monkeypatch,
+            lambda _idx, _req: httpx.Response(200, json={"answers": {"q": {"choice": "deny"}}}),
+        )
+        res_deny = terminal.authorize_tool_call(
+            "write_file",
+            {"file_path": outside_path, "content": "hi"},
+            tool_spec=write_spec,
+            outside_workspace=True,
+        )
+        assert res_deny.allowed is False
+        assert res_deny.reason == "jev_auto_deny"
+
+        # 3) JEV 选 ask_user：退回人工沙盒确认卡片（带 allow_once / deny / allow_task_sandbox）
+        _mock_post(
+            monkeypatch,
+            lambda _idx, _req: httpx.Response(200, json={"answers": {"q": {"choice": "ask_user"}}}),
+        )
+        prompts = []
+        _patch_prompt_handler(
+            monkeypatch,
+            lambda fn, _args, opts, *_a, **_kw: prompts.append((fn, [o.key for o in opts])) or PermissionOptionKey.ALLOW_ONCE.value,
+        )
+        res_ask = terminal.authorize_tool_call(
+            "write_file",
+            {"file_path": outside_path, "content": "hi"},
+            tool_spec=write_spec,
+            outside_workspace=True,
+        )
+        assert res_ask.allowed is True
+        assert prompts == [("sandbox_outside_access", ["allow_once", "deny", "allow_task_sandbox"])]
+
+        # 4) JEV 500 故障：安全退回人工沙盒确认卡片
+        _mock_post(monkeypatch, lambda _idx, _req: httpx.Response(500, json={"error": "boom"}))
+        res_err = terminal.authorize_tool_call(
+            "write_file",
+            {"file_path": outside_path, "content": "hi"},
+            tool_spec=write_spec,
+            outside_workspace=True,
+        )
+        assert res_err.allowed is True
+        assert len(prompts) == 2
+
+        # 5) JEV 选 allow_task_sandbox：本次放行并写入本任务放行状态，后续不再走沙盒边界问题
+        _mock_post(
+            monkeypatch,
+            lambda _idx, _req: httpx.Response(200, json={"answers": {"q": {"choice": "allow_task_sandbox"}}}),
+        )
+        _patch_prompt_handler(
+            monkeypatch,
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError("JEV 本任务放行时不应弹人工确认")),
+        )
+        res_task = terminal.authorize_tool_call(
+            "write_file",
+            {"file_path": outside_path, "content": "hi"},
+            tool_spec=write_spec,
+            outside_workspace=True,
+        )
+        assert res_task.allowed is True
+        assert res_task.reason == "jev_auto_allow_sandbox_task"
+        assert res_task.sandbox_bypass is True
+        assert is_session_sandbox_bypass_enabled() is True
+
+        # 后续同任务再访工作区外，改走常规 auto_permission 且带「沙盒已解除，允许访问」
+        follow_calls = _mock_post(
+            monkeypatch,
+            lambda _idx, _req: httpx.Response(200, json={"answers": {"q": {"choice": "allow"}}}),
+        )
+        res_follow = terminal.authorize_tool_call(
+            "write_file",
+            {"file_path": outside_path, "content": "hi2"},
+            tool_spec=write_spec,
+            outside_workspace=True,
+        )
+        assert res_follow.allowed is True
+        assert res_follow.reason == "jev_auto_allow"
+        assert "工作区外：沙盒已解除，允许访问" in follow_calls[0]["payload"]["state"]
+    finally:
+        set_session_sandbox_bypass(False)
 
 
 def test_ask_user_auto_decision_picks_option_without_broker(isolated_env, monkeypatch):
@@ -483,41 +599,47 @@ def test_automation_validate_task_accepts_auto_decision():
 
 
 def test_sandbox_released_marks_outside_path_as_allowed_for_jev(isolated_env, monkeypatch):
-    """沙盒已解除时，交给 JEV 的状态不能再把「工作区外」当作风险信号。"""
+    """本任务已放行沙盒外访问时，交给 JEV 的状态不能再把「工作区外」当作风险信号。"""
+    from core.tools import set_session_sandbox_bypass
+
     ycode_dir, workdir = isolated_env
-    _write_user_config(ycode_dir, allow_outside_workspace=True)
+    _write_user_config(ycode_dir)
     _enable_jev()
     app_context.set_permission_mode("auto_decision")
+    terminal.check_session_reset()
+    set_session_sandbox_bypass(True)
+    try:
+        calls = _mock_post(
+            monkeypatch,
+            lambda _idx, _req: httpx.Response(200, json={"answers": {"q": {"choice": "allow"}}}),
+        )
+        _patch_prompt_handler(
+            monkeypatch,
+            lambda *a, **kw: (_ for _ in ()).throw(
+                AssertionError("本任务放行沙盒外访问后不应再弹窗确认")
+            ),
+        )
 
-    calls = _mock_post(
-        monkeypatch,
-        lambda _idx, _req: httpx.Response(200, json={"answers": {"q": {"choice": "allow"}}}),
-    )
-    _patch_prompt_handler(
-        monkeypatch,
-        lambda *a, **kw: (_ for _ in ()).throw(
-            AssertionError("沙盒已解除时不应再弹窗确认")
-        ),
-    )
+        write_spec = ToolSpec(
+            name="write_file",
+            description="write",
+            input_schema={"type": "object", "properties": {"file_path": {"type": "string"}}},
+            execute=lambda **_kw: "ok",
+            read_only=False,
+            mutates_files=True,
+        )
+        res = terminal.authorize_tool_call(
+            "write_file",
+            {"file_path": str(workdir.parent / "outside.txt"), "content": "hi"},
+            tool_spec=write_spec,
+            outside_workspace=True,
+        )
 
-    write_spec = ToolSpec(
-        name="write_file",
-        description="write",
-        input_schema={"type": "object", "properties": {"file_path": {"type": "string"}}},
-        execute=lambda **_kw: "ok",
-        read_only=False,
-        mutates_files=True,
-    )
-    res = terminal.authorize_tool_call(
-        "write_file",
-        {"file_path": str(workdir.parent / "outside.txt"), "content": "hi"},
-        tool_spec=write_spec,
-        outside_workspace=True,
-    )
-
-    assert res.allowed is True
-    assert res.reason == "jev_auto_allow"
-    state = calls[0]["payload"]["state"]
-    assert "工作区外：沙盒已解除，允许访问" in state
-    assert "工作区外：是" not in state
-    assert "沙盒已解除" in calls[0]["payload"]["questions"]["q"]["instructions"]
+        assert res.allowed is True
+        assert res.reason == "jev_auto_allow"
+        state = calls[0]["payload"]["state"]
+        assert "工作区外：沙盒已解除，允许访问" in state
+        assert "工作区外：是" not in state
+        assert "沙盒已解除" in calls[0]["payload"]["questions"]["q"]["instructions"]
+    finally:
+        set_session_sandbox_bypass(False)

@@ -30,7 +30,6 @@ from core.feishu.commands import (
     panel_card,
     parse_command,
     permission_mode_label,
-    sandbox_card,
     session_list_card,
     stall_card,
     status_card,
@@ -818,43 +817,14 @@ class FeishuBridge:
                          f"会话 **{label}** → {permission_mode_label(applied)}\n"
                          f"（只影响本会话，桌面端全局默认不变）", "green")
 
-    @staticmethod
-    def _sandbox_enabled() -> bool:
-        try:
-            from core.model_manager import load_config
-
-            return bool((load_config() or {}).get("allow_outside_workspace", False))
-        except Exception:
-            logger.warning("读取沙盒开关失败（按未放行处理）", exc_info=True)
-            return False
-
     def _command_sandbox(self, chat_id: str, open_id: str, arg: str):
-        enabled = self._sandbox_enabled()
-        allowed, reason = self._approver_allowed(open_id)
-
-        if not arg:
-            return sandbox_card(enabled=enabled, buttons_enabled=allowed, hint=reason)
-
-        if not allowed:
-            logger.info("飞书沙盒切换被拒（不在白名单）: chat=%s", chat_id)
-            return text_card("❌ 无权操作", reason, "red")
-
-        want = str(arg).strip().lower()
-        if want not in ("on", "off", "true", "false", "1", "0"):
-            return text_card("⚠️ 参数不对", "用法：`/sandbox on` 或 `/sandbox off`", "orange")
-        target = want in ("on", "true", "1")
-        try:
-            result = self._bridge.set_sandbox_enabled(target)
-        except Exception as e:
-            logger.exception("飞书切换沙盒开关失败")
-            return text_card("❌ 切换失败", str(e), "red")
-        if not result or not result.get("ok"):
-            return text_card("❌ 切换失败", str((result or {}).get("msg") or "未知错误"), "red")
-        logger.info("飞书沙盒开关已切换: allow_outside_workspace=%s", target)
-        return text_card("✅ 已切换沙盒放行" if target else "✅ 已关闭沙盒放行",
-                         "现在**允许**读写工作目录之外的文件（全局生效）" if target
-                         else "现在**仅限**工作目录内的文件（全局生效）",
-                         "orange" if target else "green")
+        return text_card(
+            "ℹ 沙盒已与权限模式合并",
+            "全局 `/sandbox` 开关已取消：\n"
+            "- 切换到 `/mode full`（完全访问）即自动放行工作区外访问（安装目录与凭据写入除外）；\n"
+            "- 其余权限档位默认限制在当前工作区内，遇到工作区外路径时可单次或本任务内放行。",
+            "blue",
+        )
 
     def _status_snapshot_card(self, chat_id: str):
         cfg = self._config()

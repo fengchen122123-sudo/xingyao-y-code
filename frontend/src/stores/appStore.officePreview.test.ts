@@ -17,27 +17,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('xlsx 文件：先调 preview_office_doc 转换，成功后用缓存 PDF 路径开浏览器页签', async () => {
+it('xls 文件：先调 preview_office_doc 转换，成功后用缓存 PDF 路径开浏览器页签', async () => {
   const store = useAppStore();
   const openLocal = vi.fn();
   store.openDocumentInRightPanel = openLocal as any;
   const previewOffice = vi.fn().mockResolvedValue({
     ok: true,
     path: CACHED_PDF,
-    source: 'D:\\proj\\报告.xlsx',
+    source: 'D:\\proj\\报告.xls',
   });
   (window as any).pywebview = { api: { preview_office_doc: previewOffice } };
 
-  await store.openInRightPanel('D:\\proj\\报告.xlsx');
+  await store.openInRightPanel('D:\\proj\\报告.xls');
 
   expect(previewOffice).toHaveBeenCalledTimes(1);
-  expect(previewOffice).toHaveBeenCalledWith('D:\\proj\\报告.xlsx');
+  expect(previewOffice).toHaveBeenCalledWith('D:\\proj\\报告.xls');
   expect(openLocal).toHaveBeenCalledTimes(1);
-  expect(openLocal).toHaveBeenCalledWith(CACHED_PDF, '报告.xlsx', 'D:\\proj\\报告.xlsx');
+  expect(openLocal).toHaveBeenCalledWith(CACHED_PDF, '报告.xls', 'D:\\proj\\报告.xls');
   expect(store.officePreviewPending).toBeNull();
 });
 
-it('相对路径 office 链接也走同一入口（pptx / xlsx 同样被识别）', async () => {
+it('相对路径 office 链接也走同一入口（pptx / xls 同样被识别）', async () => {
   const store = useAppStore();
   const openLocal = vi.fn();
   store.openDocumentInRightPanel = openLocal as any;
@@ -45,9 +45,9 @@ it('相对路径 office 链接也走同一入口（pptx / xlsx 同样被识别�
   (window as any).pywebview = { api: { preview_office_doc: previewOffice } };
 
   await store.openInRightPanel('docs/方案.pptx');
-  await store.openInRightPanel('assets/表格.xlsx');
+  await store.openInRightPanel('assets/表格.xls');
 
-  expect(previewOffice.mock.calls).toEqual([['docs/方案.pptx'], ['assets/表格.xlsx']]);
+  expect(previewOffice.mock.calls).toEqual([['docs/方案.pptx'], ['assets/表格.xls']]);
   expect(openLocal).toHaveBeenCalledTimes(2);
 });
 
@@ -65,9 +65,9 @@ it('转换失败：不打断用户，改用系统默认程序打开源文件，�
     },
   };
 
-  await store.openInRightPanel('D:\\proj\\报告.xlsx');
+  await store.openInRightPanel('D:\\proj\\报告.xls');
 
-  expect(openSys).toHaveBeenCalledWith('D:\\proj\\报告.xlsx');
+  expect(openSys).toHaveBeenCalledWith('D:\\proj\\报告.xls');
   expect(openLocal).not.toHaveBeenCalled();
   expect(store.officePreviewPending).toBeNull();
   expect(store.browserNavNonce).toBe(0);
@@ -113,7 +113,7 @@ it('转换失败且宿主没有 open_path：退化为一句模态提示', async 
     api: { preview_office_doc: vi.fn().mockResolvedValue({ ok: false, msg: '转换失败' }) },
   };
 
-  await store.openInRightPanel('D:\\proj\\报告.xlsx');
+  await store.openInRightPanel('D:\\proj\\报告.xls');
 
   expect(notices.length).toBe(1);
   expect(notices[0]).toContain('Office 预览');
@@ -131,7 +131,7 @@ it('非桌面宿主（embeddedBrowser.supported=false）：不转换，提示仅
   const previewOffice = vi.fn();
   (window as any).pywebview = { api: { preview_office_doc: previewOffice } };
 
-  await store.openInRightPanel('D:\\proj\\报告.xlsx');
+  await store.openInRightPanel('D:\\proj\\报告.xls');
 
   expect(previewOffice).not.toHaveBeenCalled();
   expect(previewCalls).toEqual([]);
@@ -164,11 +164,11 @@ it('转换期间 officePreviewPending 有值并摊开右栏，结束后清空', 
   );
   (window as any).pywebview = { api: { preview_office_doc: previewOffice } };
 
-  const running = store.openInRightPanel('D:\\proj\\文档\\季度报告.xlsx');
+  const running = store.openInRightPanel('D:\\proj\\文档\\季度报告.xls');
 
   expect(store.officePreviewPending).toEqual({
-    path: 'D:\\proj\\文档\\季度报告.xlsx',
-    name: '季度报告.xlsx',
+    path: 'D:\\proj\\文档\\季度报告.xls',
+    name: '季度报告.xls',
   });
   expect(store.rightPanelTabs).toContain('doc');
   expect(store.rightPanelActiveTab).toBe('doc');
@@ -179,7 +179,7 @@ it('转换期间 officePreviewPending 有值并摊开右栏，结束后清空', 
 
   expect(store.officePreviewPending).toBeNull();
   expect(store.docPreviewRequest?.path).toBe(CACHED_PDF);
-  expect(store.docPreviewRequest?.name).toBe('季度报告.xlsx');
+  expect(store.docPreviewRequest?.name).toBe('季度报告.xls');
   expect(store.docPreviewNonce).toBe(1);
 });
 
@@ -214,4 +214,17 @@ it('docx 不转 PDF：直接把源文件交给「文档」页签，由前端 doc
   expect(store.officePreviewPending).toBeNull();
   expect(openLocal).toHaveBeenCalledTimes(1);
   expect(openLocal).toHaveBeenCalledWith('D:\\proj\\方案.docx', '方案.docx');
+});
+
+it('xlsx 不依赖 Office/WPS 转 PDF：直接走内置表格预览 openFilePreview', async () => {
+  const store = useAppStore();
+  const previewCalls: string[] = [];
+  store.openFilePreview = (async (p: string) => { previewCalls.push(p); }) as any;
+  const previewOffice = vi.fn();
+  (window as any).pywebview = { api: { preview_office_doc: previewOffice } };
+
+  await store.openInRightPanel('D:\\proj\\数据表.xlsx');
+
+  expect(previewOffice).not.toHaveBeenCalled();
+  expect(previewCalls).toEqual(['D:\\proj\\数据表.xlsx']);
 });

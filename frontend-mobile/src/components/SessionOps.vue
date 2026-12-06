@@ -228,6 +228,19 @@ async function pickReason(choice: string) {
 
 async function pickPerm(mode: string) {
   permDlg.value = false;
+  if (mode === store.permissionMode) return;
+  if (mode === 'full') {
+    try {
+      await showConfirmDialog({
+        title: '切换到完全访问模式',
+        message: '开启后，当前会话将自动执行工作区内外的文件读写、删除与命令操作（仅拦截灾难性命令、系统安装目录与凭据文件写入），不再逐次询问。确定切换吗？',
+        confirmButtonText: '确认开启',
+        confirmButtonColor: '#ef4444',
+      });
+    } catch {
+      return;
+    }
+  }
   try {
     await store.setPermissionMode(mode);
     showToast('权限档位已切换');

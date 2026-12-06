@@ -233,9 +233,107 @@
             <div v-else-if="store.filePreview.kind === 'image'" class="fp-image-wrap">
               <img class="fp-image" :src="store.filePreview.dataUrl" :alt="fileBaseName(store.filePreview.path)" />
             </div>
+            <div v-else-if="store.filePreview.kind === 'video'" class="fp-media-wrap">
+              <video class="fp-video" :src="store.filePreview.dataUrl" controls playsinline></video>
+            </div>
+            <div v-else-if="store.filePreview.kind === 'audio'" class="fp-audio-wrap">
+              <div class="fp-audio-card">
+                <div class="fp-audio-meta">
+                  <span class="fp-audio-ico"><AppIcon name="music" :size="20" :stroke-width="1.8" /></span>
+                  <div class="fp-audio-info">
+                    <div class="fp-audio-name">{{ fileBaseName(store.filePreview.path) }}</div>
+                    <div v-if="store.filePreview.size" class="fp-audio-size">{{ formatFileSize(store.filePreview.size) }}</div>
+                  </div>
+                </div>
+                <audio class="fp-audio" :src="store.filePreview.dataUrl" controls></audio>
+              </div>
+            </div>
+            <div v-else-if="store.filePreview.kind === 'archive'" class="fp-archive">
+              <div class="fp-subbar">
+                <span class="fp-badge">{{ (store.filePreview.format || 'zip').toUpperCase() }}</span>
+                <span v-if="store.filePreview.archiveStats" class="fp-stat">
+                  {{ store.filePreview.archiveStats.totalFiles }} 个文件
+                  <template v-if="store.filePreview.archiveStats.totalDirs"> · {{ store.filePreview.archiveStats.totalDirs }} 个目录</template>
+                  <template v-if="store.filePreview.archiveStats.totalUncompressed"> · 解压约 {{ formatFileSize(store.filePreview.archiveStats.totalUncompressed) }}</template>
+                </span>
+                <input
+                  v-model="archiveFilter"
+                  type="text"
+                  class="fp-filter-input"
+                  placeholder="筛选压缩包内路径…"
+                  data-test="archive-filter-input"
+                />
+              </div>
+              <div class="fp-archive-list">
+                <div
+                  v-for="(entry, idx) in filteredArchiveEntries"
+                  :key="`${entry.name}-${idx}`"
+                  class="fp-archive-row"
+                  :class="{ 'is-dir': entry.is_dir }"
+                  data-test="archive-entry"
+                >
+                  <span class="fp-archive-ico">
+                    <AppIcon :name="entry.is_dir ? 'folder' : fileBadgeVisual(entry.name).icon" :size="14" :stroke-width="1.8" />
+                  </span>
+                  <span class="fp-archive-name" :title="entry.name">{{ entry.name }}</span>
+                  <span class="fp-archive-size">{{ entry.is_dir ? '目录' : formatFileSize(entry.size) }}</span>
+                </div>
+                <div v-if="!filteredArchiveEntries.length" class="fp-empty-hint">无匹配条目</div>
+              </div>
+            </div>
+            <div v-else-if="store.filePreview.kind === 'table'" class="fp-table-box">
+              <div class="fp-subbar">
+                <div v-if="(store.filePreview.tableSheets || []).length > 1" class="fp-sheet-tabs">
+                  <button
+                    v-for="(sheet, idx) in store.filePreview.tableSheets"
+                    :key="`${sheet.name}-${idx}`"
+                    type="button"
+                    class="fp-sheet-tab"
+                    :class="{ active: activeSheetIndex === idx }"
+                    data-test="table-sheet-tab"
+                    @click="activeSheetIndex = idx"
+                  >{{ sheet.name }}</button>
+                </div>
+                <span v-if="activeTableSheet" class="fp-stat">
+                  共 {{ activeTableSheet.total_rows }} 行 · {{ activeTableSheet.total_cols }} 列
+                </span>
+                <div v-if="store.filePreview.content" class="fp-mode-toggle">
+                  <button
+                    type="button"
+                    class="fp-mode-btn"
+                    :class="{ active: tableViewMode === 'table' }"
+                    @click="tableViewMode = 'table'"
+                  >表格</button>
+                  <button
+                    type="button"
+                    class="fp-mode-btn"
+                    :class="{ active: tableViewMode === 'raw' }"
+                    @click="tableViewMode = 'raw'"
+                  >源码</button>
+                </div>
+              </div>
+              <pre v-if="tableViewMode === 'raw' && store.filePreview.content" class="fp-pre"><code class="hljs" v-html="highlightedPreview"></code></pre>
+              <div v-else-if="activeTableSheet && activeTableSheet.rows.length" class="fp-table-wrap">
+                <table class="fp-table" data-test="preview-table">
+                  <thead>
+                    <tr>
+                      <th class="fp-rn">#</th>
+                      <th v-for="(cell, ci) in activeTableSheet.rows[0]" :key="ci" :title="cell">{{ cell }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(row, ri) in activeTableSheet.rows.slice(1)" :key="ri">
+                      <td class="fp-rn">{{ ri + 2 }}</td>
+                      <td v-for="(cell, ci) in row" :key="ci" :title="cell">{{ cell }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div v-else class="fp-empty-hint">该工作表为空</div>
+            </div>
             <div v-else-if="isMarkdownPreview" class="fp-md md-body" v-html="renderedMarkdown"></div>
             <pre v-else class="fp-pre"><code class="hljs" v-html="highlightedPreview"></code></pre>
-            <div v-if="store.filePreview.truncated" class="fp-truncated"><AppIcon name="triangle-alert" :size="12" /> 文件内容过长，已截断显示</div>
+            <div v-if="store.filePreview.truncated" class="fp-truncated"><AppIcon name="triangle-alert" :size="12" /> {{ previewTruncatedHint }}</div>
           </div>
         </div>
       </div>
@@ -256,6 +354,7 @@ import SubagentPane from './SubagentPane.vue';
 import NovelPane from './NovelPane.vue';
 import RightPanelSnip from './RightPanelSnip.vue';
 import { renderMarkdown } from '../utils/markdown';
+import { fileBadgeVisual, formatFileSize } from '../utils/fileIcon';
 import { useIsMobile } from '../composables/useViewport';
 
 const store = useAppStore();
@@ -605,6 +704,35 @@ const isMarkdownPreview = computed(() => ['md', 'markdown'].includes(previewExt.
 const renderedMarkdown = computed(() =>
   renderMarkdown((store.filePreview.content || '').replace(/\r\n/g, '\n'))
 );
+
+const archiveFilter = ref('');
+const activeSheetIndex = ref(0);
+const tableViewMode = ref<'table' | 'raw'>('table');
+
+watch(() => [store.filePreview.path, store.filePreview.kind], () => {
+  archiveFilter.value = '';
+  activeSheetIndex.value = 0;
+  tableViewMode.value = 'table';
+});
+
+const filteredArchiveEntries = computed(() => {
+  const entries = store.filePreview.archiveEntries || [];
+  const q = archiveFilter.value.trim().toLowerCase();
+  if (!q) return entries;
+  return entries.filter(e => e.name.toLowerCase().includes(q));
+});
+
+const activeTableSheet = computed(() => {
+  const sheets = store.filePreview.tableSheets || [];
+  if (!sheets.length) return null;
+  return sheets[Math.min(activeSheetIndex.value, sheets.length - 1)] || sheets[0];
+});
+
+const previewTruncatedHint = computed(() => {
+  if (store.filePreview.kind === 'archive') return '压缩包条目过多，仅展示前 500 项';
+  if (store.filePreview.kind === 'table') return '表格行列过多，仅展示前 200 行 × 50 列';
+  return '文件内容过长，已截断显示';
+});
 
 // highlight.js 体积大（lib/common 约 180 kB min）：懒加载，首次预览文件时才
 // 拉取独立 chunk，避免拖慢首屏主包。模块加载完成前/加载失败时先回退纯文本
@@ -1125,5 +1253,254 @@ onUnmounted(() => {
   overflow-y: auto;
   font-size: 13px;
   line-height: 1.7;
+}
+.fp-media-wrap {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 16px;
+  background: #0d0e11;
+  max-height: 70vh;
+}
+.fp-video {
+  max-width: 100%;
+  max-height: 64vh;
+  border-radius: 8px;
+  outline: none;
+}
+.fp-audio-wrap {
+  padding: 28px 24px;
+  display: flex;
+  justify-content: center;
+  background: var(--xy-canvas, var(--bg1));
+}
+.fp-audio-card {
+  width: min(100%, 540px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: 12px;
+  background: var(--xy-surface, var(--bg2));
+  border: 1px solid var(--xy-border-strong, var(--border));
+}
+.fp-audio-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.fp-audio-ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(147, 51, 234, 0.12);
+  color: #9333ea;
+  flex-shrink: 0;
+}
+.fp-audio-info {
+  min-width: 0;
+  flex: 1;
+}
+.fp-audio-name {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--xy-text, var(--text));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fp-audio-size {
+  font-size: 11.5px;
+  color: var(--xy-text-3, var(--text-faint));
+  margin-top: 2px;
+}
+.fp-audio {
+  width: 100%;
+}
+.fp-subbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 10px 16px;
+  background: var(--xy-surface, var(--bg2));
+  border-bottom: 1px solid var(--border);
+}
+.fp-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--xy-accent-soft, var(--accent-soft));
+  color: var(--xy-accent, var(--accent));
+}
+.fp-stat {
+  font-size: 12px;
+  color: var(--xy-text-2, var(--text-dim));
+  font-variant-numeric: tabular-nums;
+}
+.fp-filter-input {
+  margin-left: auto;
+  width: 220px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 7px;
+  border: 1px solid var(--xy-border-strong, var(--border));
+  background: var(--xy-canvas, var(--bg1));
+  color: var(--xy-text, var(--text));
+  outline: none;
+}
+.fp-filter-input:focus {
+  border-color: var(--xy-accent, var(--accent));
+}
+.fp-archive-list {
+  max-height: 60vh;
+  overflow-y: auto;
+  background: var(--xy-canvas, var(--bg1));
+}
+.fp-archive-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--xy-border, var(--border));
+  font-size: 12.5px;
+  color: var(--xy-text, var(--text));
+}
+.fp-archive-row:last-child {
+  border-bottom: none;
+}
+.fp-archive-row:hover {
+  background: var(--xy-hover, var(--bg2));
+}
+.fp-archive-row.is-dir {
+  color: var(--xy-text-2, var(--text-dim));
+}
+.fp-archive-ico {
+  display: inline-flex;
+  align-items: center;
+  color: var(--xy-text-3, var(--text-faint));
+  flex-shrink: 0;
+}
+.fp-archive-name {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fp-archive-size {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--xy-text-3, var(--text-faint));
+  font-variant-numeric: tabular-nums;
+}
+.fp-sheet-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.fp-sheet-tab {
+  border: 1px solid var(--xy-border-strong, var(--border));
+  background: var(--xy-canvas, var(--bg1));
+  color: var(--xy-text-2, var(--text-dim));
+  border-radius: 7px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.fp-sheet-tab.active {
+  background: var(--xy-accent-soft, var(--accent-soft));
+  border-color: var(--xy-accent, var(--accent));
+  color: var(--xy-accent, var(--accent));
+  font-weight: 500;
+}
+.fp-mode-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--xy-canvas, var(--bg1));
+  border: 1px solid var(--xy-border-strong, var(--border));
+}
+.fp-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--xy-text-2, var(--text-dim));
+  font-size: 11.5px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.fp-mode-btn.active {
+  background: var(--xy-accent, var(--accent));
+  color: var(--xy-accent-fg, #fff);
+  font-weight: 500;
+}
+.fp-table-wrap {
+  max-height: 60vh;
+  overflow: auto;
+  background: var(--xy-canvas, var(--bg1));
+}
+.fp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--xy-text, var(--text));
+}
+.fp-table th,
+.fp-table td {
+  padding: 6px 10px;
+  border-right: 1px solid var(--xy-border, var(--border));
+  border-bottom: 1px solid var(--xy-border, var(--border));
+  text-align: left;
+  max-width: 280px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fp-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--xy-surface, var(--bg2));
+  font-weight: 600;
+  color: var(--xy-text, var(--text));
+}
+.fp-table .fp-rn {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: 40px;
+  min-width: 40px;
+  text-align: right;
+  color: var(--xy-text-3, var(--text-faint));
+  background: var(--xy-surface, var(--bg2));
+  font-variant-numeric: tabular-nums;
+}
+.fp-table thead .fp-rn {
+  z-index: 3;
+}
+.fp-table tbody tr:hover td {
+  background: var(--xy-hover, var(--bg2));
+}
+.fp-empty-hint {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--xy-text-3, var(--text-faint));
+  background: var(--xy-canvas, var(--bg1));
 }
 </style>

@@ -30,9 +30,13 @@ describe('DisclaimerGate', () => {
     expect(wrapper.findAll('.gate-clause').length).toBe(DISCLAIMER_CLAUSES.length);
 
     // 《民法典》第 496 条要求对「免除或减轻自身责任」等重大利害条款作显著提示：
-    // 「二、AI 生成内容」与「七、责任限制」必须带标记并通过样式强调
-    expect(wrapper.findAll('[data-test="disclaimer-key-tag"]').length).toBe(2);
+    // 所有标记 key: true 的重大利害章节必须带标记并通过样式强调
+    const expectedKeyCount = DISCLAIMER_CLAUSES.filter((c) => c.key).length;
+    expect(expectedKeyCount).toBe(3);
+    expect(wrapper.findAll('[data-test="disclaimer-key-tag"]').length).toBe(expectedKeyCount);
     const keyText = wrapper.findAll('.gate-clause--key').map((n) => n.text()).join('');
+    expect(keyText).toContain('AI 生成内容');
+    expect(keyText).toContain('远程访问');
     expect(keyText).toContain('责任限制');
     expect(keyText).toContain('法律允许的最大范围内');
   });

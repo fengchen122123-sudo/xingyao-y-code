@@ -24,13 +24,33 @@ def _ycode_data_dir() -> str:
         return str(Path.home() / ".ycode")
 
 
-def _allow_outside_workspace() -> bool:
+def _outside_workspace_allowed_for_gui(
+    *,
+    action: str = "preview",
+    session_id: str | None = None,
+    permission_mode: str | None = None,
+) -> bool:
     try:
-        from core.model_manager import load_config
+        mode = permission_mode
+        if mode is None:
+            from core import app_context
 
-        return bool(load_config().get("allow_outside_workspace", False))
+            mode = app_context.get_permission_mode()
+        normalized_mode = str(mode or "").strip().lower()
+        if normalized_mode == "full":
+            return True
+        if normalized_mode == "plan" and action != "edit":
+            return True
     except Exception:
-        return False
+        _LOGGER.warning("权限模式校验不可用，按工作区规则处理", exc_info=True)
+    try:
+        from core.tools import is_session_sandbox_bypass_enabled
+
+        if is_session_sandbox_bypass_enabled(session_id):
+            return True
+    except Exception:
+        _LOGGER.warning("会话级工作区外放行状态校验不可用，按工作区规则处理", exc_info=True)
+    return False
 
 
 def is_credential_config_path(real_path: str) -> bool:
@@ -60,7 +80,14 @@ def _path_within(path: str, root: str) -> bool:
         return False
 
 
-def gui_path_access_allowed(real_path: str, workspace: str, *, action: str = "preview", session_id: str = None) -> "tuple[bool, str]":
+def gui_path_access_allowed(
+    real_path: str,
+    workspace: str,
+    *,
+    action: str = "preview",
+    session_id: str = None,
+    permission_mode: str = None,
+) -> "tuple[bool, str]":
     noun = _ACTION_NOUN.get(action, _ACTION_NOUN["preview"])
     # 1) 凭据文件永远拒绝（安全边界，不受沙盒开关影响）
     if is_credential_config_path(real_path):
@@ -83,6 +110,8 @@ def gui_path_access_allowed(real_path: str, workspace: str, *, action: str = "pr
         # 导入失败不能静默跳过：受信粘贴/附件不放行会被误报"不在工作区内"，
         # 留痕便于发现 core.tools 装配异常。
         _LOGGER.warning("受信粘贴/会话附件校验不可用，按工作区规则处理", exc_info=True)
-    if _allow_outside_workspace():
+    if _outside_workspace_allowed_for_gui(
+        action=action, session_id=session_id, permission_mode=permission_mode
+    ):
         return True, ""
-    return False, f"文件不在当前工作区内（沙盒开启后可{noun}工作区外文件）"
+    return False, f"文件不在当前工作区内（切换为「完全访问」或在会话中放行后可{noun}）"

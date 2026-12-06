@@ -29,6 +29,7 @@ from core.permission_policy import (
     PermissionFacts,
     PermissionRisk,
     decide_permission,
+    is_sandbox_restricted,
 )
 from core.permission_auto_decision import apply_auto_decision_to_permission
 from core.permission_safety_gate import apply_decision_to_permission
@@ -281,14 +282,9 @@ def ask_in_raw_terminal(function_name, arguments, *, options=()):
             print(f"   [解释器显式覆盖]: {shell_id}")
 
     try:
-        shell_override = (
-            function_name == "execute_command"
-            and bool(str(arguments.get("shell_id") or "").strip())
-        )
-        if shell_override:
-            print("请输入 [y]es 同意本次, [n]o 拒绝（解释器覆盖不支持加入白名单）")
-            res = input(f"批准该操作？(y/n, 模式:{mode_tip}, 默认 y): ").strip().lower()
-        elif function_name == "sandbox_outside_access" and allow_task_sandbox:
+        shell_id = str(arguments.get("shell_id") or "").strip()
+        shell_override = function_name == "execute_command" and bool(shell_id)
+        if function_name == "sandbox_outside_access" and allow_task_sandbox:
             print("请输入 [y]es 同意本次, [n]o 拒绝, [a]lways 本任务内放行沙盒外访问")
             res = input(f"批准该操作？(y/n/a, 模式:{mode_tip}, 默认 y): ").strip().lower()
         elif function_name == "sandbox_outside_access":
@@ -301,9 +297,6 @@ def ask_in_raw_terminal(function_name, arguments, *, options=()):
             print("请输入 [y]es 同意本次, [n]o 拒绝")
             res = input(f"批准该操作？(y/n, 模式:{mode_tip}, 默认 y): ").strip().lower()
 
-        if shell_override:
-            return res in ("", "y", "yes")
-
         if res in ("n", "no"):
             return False
 
@@ -312,12 +305,17 @@ def ask_in_raw_terminal(function_name, arguments, *, options=()):
                 return False
             if function_name == "execute_command":
                 cmd = arguments.get("command", "")
-                prefix = _session_prefix_for_command(cmd)
-                if prefix is None:
-                    print("[内联执行命令不做任务前缀放行，仅本次通过]")
+                if shell_override:
+                    permission_grants.grant_shell_command(shell_id, cmd)
+                    print(f"[当前任务已放行] ({shell_id}) {cmd}")
                 else:
-                    _grant_command_add(prefix)
-                    print(f"[当前任务已放行] {_format_session_command_rule(prefix)}")
+                    prefix = _session_prefix_for_command(cmd)
+                    if prefix is None:
+                        permission_grants.grant_exact_command(cmd)
+                        print(f"[当前任务已精确放行] {cmd}")
+                    else:
+                        _grant_command_add(prefix)
+                        print(f"[当前任务已放行] {_format_session_command_rule(prefix)}")
             elif function_name == "write_file":
                 file_path = arguments.get("file_path", "")
                 if file_path:
@@ -333,6 +331,9 @@ def ask_in_raw_terminal(function_name, arguments, *, options=()):
 
                 set_session_sandbox_bypass(True)
                 print("[当前任务已放行沙盒外访问]")
+            else:
+                permission_grants.grant_tool(function_name)
+                print(f"[当前任务已放行工具]：{function_name}")
             return True
 
         return res in ("", "y", "yes")
@@ -412,7 +413,12 @@ def _permission_rule_facts(function_name, arguments):
 
     if function_name == "execute_command":
         command = str(arguments.get("command", ""))
-        if not shell_override:
+        shell_id = str(arguments.get("shell_id") or "").strip()
+        if shell_override:
+            if command.strip():
+                task_hit = permission_grants.matches_shell_command(shell_id, command)
+                task_grant = ("shell_command", (shell_id, command))
+        else:
             task_hit = permission_grants.matches_command(command)
             project_hit = any(
                 command_matches_session_rule(command, prefix)
@@ -434,6 +440,12 @@ def _permission_rule_facts(function_name, arguments):
             project_hit = canonical in rules[field]
             task_grant = (kind, canonical)
             project_rule = (kind, canonical)
+        else:
+            task_hit = permission_grants.matches_tool(function_name)
+            task_grant = ("tool", function_name)
+    elif function_name and function_name != "sandbox_outside_access":
+        task_hit = permission_grants.matches_tool(function_name)
+        task_grant = ("tool", function_name)
     return task_hit, project_hit, task_grant, project_rule
 
 
@@ -637,19 +649,11 @@ def authorize_tool_call(
     )
 
     outside = path_access in {"outside", "credential_write"}
-    try:
-        from core.model_manager import load_config
-
-        sandbox_restricted = not bool(
-            load_config().get("allow_outside_workspace", False)
-        )
-    except Exception as exc:
-        raise PermissionSystemError(f"读取沙盒配置失败: {exc}") from exc
-    if path_access == "credential_write":
-        sandbox_restricted = True
+    mode = app_context.get_permission_mode()
+    credential_write = path_access == "credential_write"
+    sandbox_restricted = is_sandbox_restricted(mode, credential_write=credential_write)
     from core.tools import is_session_sandbox_bypass_enabled
 
-    credential_write = path_access == "credential_write"
     task_sandbox_bypass = (
         False if credential_write else is_session_sandbox_bypass_enabled()
     )
@@ -672,7 +676,7 @@ def authorize_tool_call(
             except Exception as exc:
                 raise PermissionSystemError(f"AI 输出目录权限校验失败: {exc}") from exc
     facts = PermissionFacts(
-        mode=app_context.get_permission_mode(),
+        mode=mode,
         risk=risk,
         plan_internal=plan_internal,
         outside_workspace=outside,
@@ -689,12 +693,17 @@ def authorize_tool_call(
         function_name=effective_function_name,
         arguments=effective_arguments,
         source=permission_source,
+        credential_write=credential_write,
     )
     # JEV safety 场景接入：高风险操作再问一次「直接执行是否安全」，
     # **唯一允许的变化是 allow → ask**（只能加严，不能放宽）。
-    # 若本次刚由 JEV auto_permission 评估放行（jev_auto_allow），不重复发第二次请求；
+    # 若本次刚由 JEV auto_permission 评估放行（jev_auto_allow*），不重复发第二次请求；
     # 其余场景（如 full / 白名单）照常由 safety 兜底。
-    if decision.reason != "jev_auto_allow":
+    if decision.reason not in {
+        "jev_auto_allow",
+        "jev_auto_allow_sandbox_once",
+        "jev_auto_allow_sandbox_task",
+    }:
         decision = apply_decision_to_permission(
             facts,
             decision,
@@ -706,6 +715,10 @@ def authorize_tool_call(
         )
 
     if decision.action is PermissionAction.ALLOW:
+        if decision.reason == "jev_auto_allow_sandbox_task" and not credential_write:
+            from core.tools import set_session_sandbox_bypass
+
+            set_session_sandbox_bypass(True)
         _notify_event(event_callback, "permission_resolved", {
             "approved": True,
             "automatic": True,
@@ -721,7 +734,10 @@ def authorize_tool_call(
             })
         return AuthorizationResult(False, decision.reason)
 
-    sandbox_request = decision.reason == "sandbox_boundary_requires_confirmation"
+    sandbox_request = decision.reason in {
+        "sandbox_boundary_requires_confirmation",
+        "jev_auto_ask_sandbox",
+    }
     options = _permission_options(
         sandbox_request=sandbox_request,
         credential_write=credential_write,
@@ -764,6 +780,11 @@ def authorize_tool_call(
             kind, value = task_grant
             if kind == "command":
                 permission_grants.grant_command(value)
+            elif kind == "shell_command":
+                shell_id, cmd = value
+                permission_grants.grant_shell_command(shell_id, cmd)
+            elif kind == "tool":
+                permission_grants.grant_tool(value)
             else:
                 permission_grants.grant_file(kind, value)
         elif option_key == PermissionOptionKey.ALLOW_PROJECT.value:

@@ -36,20 +36,32 @@ const store = useAppStore();
 const styleObj = ref<Record<string, string>>({});
 
 const ALL_PERM_MODES: Array<{ v: PermissionMode; c: string; desc: string }> = [
-  { v: 'confirm', c: 'var(--green)', desc: '查询自动放行；任何变更都需要确认' },
-  { v: 'accept_edits', c: 'var(--yellow, #f1fa8c)', desc: '普通编辑和构建自动放行；删除、提交、推送等敏感操作需要确认' },
-  { v: 'auto_decision', c: 'var(--xy-accent, var(--cyan, #58a6ff))', desc: '遇到权限与提问交由 JEV 决策；灾难性硬拒绝，越界与凭据仍确认' },
-  { v: 'plan', c: 'var(--purple)', desc: '允许读取、查询和制定计划；禁止修改或删除任务文件' },
-  { v: 'full', c: 'var(--red)', desc: '沙盒内放行所有非灾难性操作；工作区外由沙盒开关控制' },
+  { v: 'confirm', c: 'var(--green)', desc: '工作区内查询自动放行；任何变更及工作区外访问需确认' },
+  { v: 'accept_edits', c: 'var(--yellow, #f1fa8c)', desc: '工作区内普通编辑和构建自动放行；敏感操作及工作区外访问需确认' },
+  { v: 'auto_decision', c: 'var(--xy-accent, var(--cyan, #58a6ff))', desc: '遇到权限、工作区外访问与提问交由 JEV 决策（支持单次或本任务放行）；灾难性硬拒绝，凭据写入仍由你确认' },
+  { v: 'plan', c: 'var(--purple)', desc: '沙盒放开只读（可跨目录查资料与规划）；禁止任何修改、删除与变更命令' },
+  { v: 'full', c: 'var(--red)', desc: '自动放行工作区内外非灾难性操作（系统安装目录与凭据写入除外）' },
 ];
 
 const permModes = computed(() =>
   ALL_PERM_MODES.filter((m) => m.v !== 'auto_decision' || store.decisionEnabled),
 );
 
-function selectMode(val: PermissionMode) {
-  store.setPermissionMode(val);
+async function selectMode(val: PermissionMode) {
   emit('close');
+  if (val === store.permissionMode) return;
+  if (val === 'full') {
+    const agent = store.agentName || '星瑶';
+    const ok = await store.askConfirm(
+      '切换到完全访问模式',
+      '高权限提醒 · 仅对当前会话生效',
+      `开启后，${agent}将在当前会话自动执行工作区内外的文件读写、删除与命令操作（仅拦截灾难性命令、系统安装目录与凭据文件写入），不再逐次询问。\n\n确定要切换到「完全访问」吗？`,
+      '确认开启',
+      { tone: 'danger' },
+    );
+    if (!ok) return;
+  }
+  await store.setPermissionMode(val);
 }
 
 watch(() => props.visible, (newVal) => {
