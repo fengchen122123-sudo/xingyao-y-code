@@ -34,6 +34,17 @@ class PermissionDecision:
     reason: str
 
 
+def is_sandbox_restricted(mode: str, *, credential_write: bool = False) -> bool:
+    """沙盒限制的单一事实源：
+    - 凭据写入始终受限；
+    - 「完全访问 (full)」放行工作区外普通读写；
+    - 「只读规划 (plan)」沙盒默认放开用于只读分析，但所有写入/修改/删除由 decide_permission 直接硬拒绝。
+    """
+    if credential_write:
+        return True
+    return str(mode or "").strip().lower() not in {"full", "plan"}
+
+
 def decide_permission(facts: PermissionFacts) -> PermissionDecision:
     if facts.risk is PermissionRisk.CATASTROPHIC:
         return PermissionDecision(PermissionAction.DENY, "catastrophic_denied")

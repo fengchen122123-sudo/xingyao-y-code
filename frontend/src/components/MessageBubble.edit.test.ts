@@ -187,3 +187,68 @@ it('persisted image-only user message exposes edit button without copy button', 
   expect(wrapper.find('[data-test="user-copy-btn"]').exists()).toBe(false);
   wrapper.unmount();
 });
+
+it('编辑重启后加载的纯文本文件消息时仍展示文件胶囊，保存会重新落盘并附带发送', async () => {
+  const store = useAppStore();
+  const uploadSpy = vi.spyOn(store, 'uploadFile').mockResolvedValue('D:/temp/ycode_paste/u1/verify_ycode.bat');
+  const editSpy = vi.spyOn(store, 'editUserMessage').mockResolvedValue(true);
+  const wrapper = mount(MessageBubble, {
+    props: {
+      msg: {
+        role: 'user',
+        content: '',
+        _msg_id: 42,
+        attachments: [
+          { name: 'verify_ycode.bat', ext: 'bat', size: 17, inline_content: '@echo off\necho hi' },
+        ],
+      },
+    },
+  });
+
+  await wrapper.get('[data-test="user-edit-btn"]').trigger('click');
+  expect(wrapper.find('[data-test="user-edit-files"]').exists()).toBe(true);
+  expect(wrapper.get('[data-test="user-edit-files"]').text()).toContain('verify_ycode.bat');
+  expect((wrapper.get('[data-test="user-edit-submit"]').element as HTMLButtonElement).disabled).toBe(false);
+
+  await wrapper.get('[data-test="user-edit-input"]').setValue('顺便帮我加上注释');
+  await wrapper.get('[data-test="user-edit-submit"]').trigger('click');
+  await flushPromises();
+
+  expect(uploadSpy).toHaveBeenCalledTimes(1);
+  expect(uploadSpy.mock.calls[0][0]).toBe('verify_ycode.bat');
+  expect(editSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ _msg_id: 42 }),
+    '顺便帮我加上注释',
+    ['D:/temp/ycode_paste/u1/verify_ycode.bat'],
+  );
+  wrapper.unmount();
+});
+
+it('编辑时移除历史内联文件后不再上传或附带该文件', async () => {
+  const store = useAppStore();
+  const uploadSpy = vi.spyOn(store, 'uploadFile').mockResolvedValue('D:/temp/should_not.bat');
+  const editSpy = vi.spyOn(store, 'editUserMessage').mockResolvedValue(true);
+  const wrapper = mount(MessageBubble, {
+    props: {
+      msg: {
+        role: 'user',
+        content: '原问题',
+        _msg_id: 43,
+        attachments: [
+          { name: 'verify_ycode.bat', ext: 'bat', size: 17, inline_content: '@echo off' },
+        ],
+      },
+    },
+  });
+
+  await wrapper.get('[data-test="user-edit-btn"]').trigger('click');
+  await wrapper.get('[data-test="user-edit-file-remove"]').trigger('click');
+  expect(wrapper.find('[data-test="user-edit-files"]').exists()).toBe(false);
+
+  await wrapper.get('[data-test="user-edit-submit"]').trigger('click');
+  await flushPromises();
+
+  expect(uploadSpy).not.toHaveBeenCalled();
+  expect(editSpy).toHaveBeenCalledWith(expect.objectContaining({ _msg_id: 43 }), '原问题', []);
+  wrapper.unmount();
+});

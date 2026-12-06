@@ -26,8 +26,10 @@ def _new_bucket() -> dict[str, set]:
     return {
         "commands": set(),
         "exact_commands": set(),
+        "shell_commands": set(),
         "write_files": set(),
         "edit_files": set(),
+        "tools": set(),
     }
 
 
@@ -78,6 +80,23 @@ def grant_file(kind: str, path: str, task_id: str | None = None) -> None:
         _bucket_locked(current_task_id(task_id))[field].add(normalized)
 
 
+def grant_tool(tool_name: str, task_id: str | None = None) -> None:
+    normalized = str(tool_name or "").strip()
+    if not normalized:
+        raise ValueError("授权工具名不能为空")
+    with _GRANTS_LOCK:
+        _bucket_locked(current_task_id(task_id))["tools"].add(normalized)
+
+
+def grant_shell_command(shell_id: str, command: str, task_id: str | None = None) -> None:
+    sid = str(shell_id or "").strip().lower()
+    normalized = str(command or "").strip()
+    if not sid or not normalized:
+        raise ValueError("授权解释器与命令不能为空")
+    with _GRANTS_LOCK:
+        _bucket_locked(current_task_id(task_id))["shell_commands"].add((sid, normalized))
+
+
 def matches_command(command: str, task_id: str | None = None) -> bool:
     normalized = str(command or "").strip()
     if not normalized:
@@ -109,6 +128,25 @@ def matches_file(kind: str, path: str, task_id: str | None = None) -> bool:
     with _GRANTS_LOCK:
         bucket = _TASK_GRANTS.get(current_task_id(task_id))
         return bucket is not None and normalized in bucket[field]
+
+
+def matches_tool(tool_name: str, task_id: str | None = None) -> bool:
+    normalized = str(tool_name or "").strip()
+    if not normalized:
+        return False
+    with _GRANTS_LOCK:
+        bucket = _TASK_GRANTS.get(current_task_id(task_id))
+        return bucket is not None and normalized in bucket["tools"]
+
+
+def matches_shell_command(shell_id: str, command: str, task_id: str | None = None) -> bool:
+    sid = str(shell_id or "").strip().lower()
+    normalized = str(command or "").strip()
+    if not sid or not normalized:
+        return False
+    with _GRANTS_LOCK:
+        bucket = _TASK_GRANTS.get(current_task_id(task_id))
+        return bucket is not None and (sid, normalized) in bucket["shell_commands"]
 
 
 def snapshot(task_id: str | None = None) -> dict[str, set]:

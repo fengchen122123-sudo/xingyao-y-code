@@ -275,21 +275,23 @@ def test_sandbox_outside_guard_trusted_readonly_tools_exempt(tmp_path, monkeypat
 
 
 def test_gui_path_policy_trusted_paths(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.gui_path_policy._allow_outside_workspace", lambda: False)
-    
     workspace = str(tmp_path / "workspace")
     os.makedirs(workspace, exist_ok=True)
-    
+
     outside_file = str(tmp_path / "attach.png")
     Path(outside_file).write_bytes(b"png-data")
     session_id = "gui_test_sess"
-    
-    allowed, msg = gui_path_access_allowed(outside_file, workspace, action="preview", session_id=session_id)
+
+    allowed, msg = gui_path_access_allowed(
+        outside_file, workspace, action="preview", session_id=session_id, permission_mode="confirm"
+    )
     assert allowed is False
     assert "文件不在当前工作区内" in msg
-    
+
     register_session_user_attached_paths([outside_file], session_id=session_id)
-    allowed, msg = gui_path_access_allowed(outside_file, workspace, action="preview", session_id=session_id)
+    allowed, msg = gui_path_access_allowed(
+        outside_file, workspace, action="preview", session_id=session_id, permission_mode="confirm"
+    )
     assert allowed is True
     assert msg == ""
 

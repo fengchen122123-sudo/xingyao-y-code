@@ -151,13 +151,13 @@ def test_open_path_credential_config_denied(tmp_path, monkeypatch):
     ydata = tmp_path / "ydata"
     ydata.mkdir()
     monkeypatch.setattr(gpp, "_ycode_dir_override", str(ydata))
-    monkeypatch.setattr(gpp, "_allow_outside_workspace", lambda: True)
     f = ydata / "config.json"
     f.write_text("{}", encoding="utf-8")
     opened = []
     monkeypatch.setattr("os.startfile", lambda path: opened.append(path), raising=False)
     bridge = ApiBridge.__new__(ApiBridge)
     bridge._current_session = "session"
+    bridge._current_permission_mode = "full"
     bridge._session_workdir = lambda session: "GLOBAL"
 
     res = bridge.open_path(str(f))

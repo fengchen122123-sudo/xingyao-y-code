@@ -1007,7 +1007,6 @@ export interface InitialState {
   secondary_model_id?: string;
   secondary_model_roles?: { vision: boolean; compression: boolean; subagent: boolean };
   permission_mode: PermissionMode;
-  allow_outside_workspace?: boolean;
   system_settings?: SystemSettingsSnapshot;
   reasoning?: ReasoningSnapshot;
   sessions: SessionGroup[];
@@ -1619,6 +1618,8 @@ export interface WorkspacePromptSuggestionsDto {
   ok: boolean;
   workdir?: string;
   suggestions: WorkspacePromptSuggestion[];
+  source?: 'heuristic' | 'ai';
+  refreshing?: boolean;
   msg?: string;
 }
 
@@ -1767,6 +1768,7 @@ export interface PyWebViewAPI {
   get_workspace_prompt_suggestions(
     workdir: string,
     gitSnapshot?: GitSnapshotDto | null,
+    forceRefresh?: boolean,
   ): Promise<WorkspacePromptSuggestionsDto>;
   // 小说工作台状态（只读扫描，不写文件、不轮询）；非小说项目 is_novel=false
   get_novel_status(workdir: string): Promise<NovelStatusDto>;
@@ -1837,7 +1839,6 @@ export interface PyWebViewAPI {
   get_reasoning_snapshot_by_name(modelName: string): Promise<any>;
   set_reasoning_choice(modelId: string, choice: ReasoningChoice): Promise<any>;
   set_permission_mode(mode: PermissionMode, sessionName?: string): Promise<any>;
-  set_sandbox_enabled(enabled: boolean): Promise<any>;
   get_system_settings(): Promise<SystemSettingsSnapshot>;
   set_command_shell(shellId: string): Promise<{ ok: boolean; settings: SystemSettingsSnapshot; msg?: string }>;
   // AI 生成内容目录：不可用路径显式拒绝（ok=false + msg），不做静默降级
@@ -2029,9 +2030,11 @@ export interface PyWebViewAPI {
   get_ui_layout(): Promise<{ ok: boolean; group_order?: string[]; session_order?: Record<string, string[]>; msg?: string }>;
   save_ui_layout(layout: { group_order: string[]; session_order: Record<string, string[]> }): Promise<{ ok: boolean; msg?: string }>;
   pick_files(): Promise<any>;
-  get_files_info(paths: string[]): Promise<any>;   save_clipboard_image(dataUrl: string): Promise<any>;
+  get_files_info(paths: string[]): Promise<any>;
+  save_clipboard_image(dataUrl: string): Promise<any>;
+  get_clipboard_files?: () => Promise<{ ok: boolean; paths?: string[]; skipped_dirs?: number }>;
   get_attachment_thumbnails(paths: string[]): Promise<any>;
-   upload_file(name: string, dataB64: string): Promise<any>;
+  upload_file(name: string, dataB64: string): Promise<any>;
   report_dropped_files(event: any): Promise<{ ok: boolean; paths?: string[] }>;
   search_workspace_files(query: string, limit?: number): Promise<any>;
   search_sessions(query: string, limit?: number, currentSession?: string): Promise<{

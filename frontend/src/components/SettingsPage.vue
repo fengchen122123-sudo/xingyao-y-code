@@ -8,7 +8,7 @@
         <div class="nav-section nav-section--first">核心配置</div>
         <button data-test="system-settings-nav" class="nav-item" :class="{ active: activeSection === 'system' }" @click="activeSection = 'system'"><span class="nav-ico"><AppIcon name="settings" :size="14" /></span>系统设置</button>
         <button class="nav-item" :class="{ active: activeSection === 'models' }" @click="activeSection = 'models'"><span class="nav-ico"><AppIcon name="file" :size="14" /></span>模型配置</button>
-        <button data-test="permission-nav" class="nav-item" :class="{ active: activeSection === 'permissions' }" @click="activeSection = 'permissions'"><span class="nav-ico"><AppIcon name="shield" :size="14" /></span>权限与沙盒</button>
+        <button data-test="permission-nav" class="nav-item" :class="{ active: activeSection === 'permissions' }" @click="activeSection = 'permissions'"><span class="nav-ico"><AppIcon name="shield" :size="14" /></span>权限管理</button>
         <button data-test="hooks-nav" class="nav-item" :class="{ active: activeSection === 'hooks' }" @click="activeSection = 'hooks'"><span class="nav-ico"><AppIcon name="zap" :size="14" /></span>钩子 Hooks</button>
 
         <div class="nav-section">外观与个性</div>
@@ -344,8 +344,8 @@
       <template v-else-if="activeSection === 'permissions'">
         <header class="settings-header settings-header--narrow">
           <div>
-            <h1>权限与沙盒</h1>
-            <p>与 CLI 的 /sandbox、/whitelist 共享同一份配置与存储。</p>
+            <h1>权限管理</h1>
+            <p>与 CLI 的 /permission、/whitelist 共享同一份配置与存储。</p>
           </div>
           <button class="icon-button" title="刷新白名单" @click="loadPermRules"><AppIcon name="refresh" :size="14" /></button>
         </header>
@@ -353,20 +353,8 @@
         <section class="perm-settings-card">
           <div class="perm-row">
             <div>
-              <h3>沙盒开关</h3>
-              <p>{{ store.sandboxEnabled ? '已解除：允许读写工作目录外文件（凭据除外）' : '已开启：仅限访问当前工作目录内文件' }}</p>
-            </div>
-            <button
-              data-test="sandbox-toggle"
-              class="primary-button perm-action"
-              @click="store.setSandbox(!store.sandboxEnabled)"
-            >{{ store.sandboxEnabled ? '恢复沙盒限制' : '解除沙盒限制' }}</button>
-          </div>
-
-          <div class="perm-row">
-            <div>
               <h3>当前权限模式</h3>
-              <p>{{ formatPermMode(store.permissionMode) }}（可在输入框旁切换）</p>
+              <p>{{ formatPermMode(store.permissionMode) }}（可在输入框旁切换；新对话默认变更前确认；完全访问放行工作区内外普通操作，计划模式放开只读沙盒但禁止任何写入与变更，安装目录与凭据写入始终受保护）</p>
             </div>
           </div>
 
@@ -1517,10 +1505,10 @@ async function clearPermRules() {
     if (!api?.clear_permission_rules) return;
     const res = await api.clear_permission_rules();
     if (res && res.ok) {
-      store.notifyModal('权限与沙盒', `已清空 ${res.removed || 0} 条持久化规则`);
+      store.notifyModal('权限管理', `已清空 ${res.removed || 0} 条持久化规则`);
       await loadPermRules();
     } else {
-      store.notifyModal('权限与沙盒', '清空失败: ' + (res && res.msg ? res.msg : '未知错误'));
+      store.notifyModal('权限管理', '清空失败: ' + (res && res.msg ? res.msg : '未知错误'));
     }
   } finally {
     permClearing.value = false;
@@ -1540,7 +1528,7 @@ async function savePermRule() {
       showPermRuleForm.value = false;
       await loadPermRules();
     } else {
-      store.notifyModal('权限与沙盒', '新增失败: ' + (res?.msg || '未知错误'));
+      store.notifyModal('权限管理', '新增失败: ' + (res?.msg || '未知错误'));
     }
   } finally {
     permSaving.value = false;
@@ -1561,7 +1549,7 @@ async function removePermRule(ruleType: PermissionRuleType, value: string) {
   if (res?.ok) {
     await loadPermRules();
   } else {
-    store.notifyModal('权限与沙盒', '删除失败: ' + (res?.msg || '未知错误'));
+    store.notifyModal('权限管理', '删除失败: ' + (res?.msg || '未知错误'));
   }
 }
 

@@ -129,21 +129,49 @@ export function useAttachments() {
   }
 
   async function uploadFiles(files: File[], target = currentAttachments()) {
-    const paths: string[] = [];
+    const validFiles: File[] = [];
     for (const file of files) {
       if (file.size > UPLOAD_MAX_BYTES) {
         store.notifyChat(`「${file.name}」超过 50MB，无法上传`);
         continue;
       }
+      validFiles.push(file);
+    }
+    if (!validFiles.length) return;
+
+    const pendingPairs: Array<{ file: File; key: string }> = validFiles.map((file, idx) => {
+      const key = `__upload__${Date.now()}_${idx}_${file.name}`;
+      target.push({
+        path: key,
+        name: file.name,
+        ext: fileExt(file.name),
+        size: typeof file.size === 'number' ? file.size : null,
+        loading: true,
+      });
+      return { file, key };
+    });
+
+    const removeKey = (key: string) => {
+      const idx = target.findIndex(a => a.path === key);
+      if (idx >= 0) target.splice(idx, 1);
+    };
+
+    const uploadedPaths: string[] = [];
+    for (const { file, key } of pendingPairs) {
+      // 用户在上传前主动移除了占位芯片，跳过该文件
+      if (!target.some(a => a.path === key)) continue;
       try {
         const b64 = await fileToDataB64(file);
         const path = await store.uploadFile(file.name, b64);
-        if (path) paths.push(path);
+        const stillKept = target.some(a => a.path === key);
+        removeKey(key);
+        if (path && stillKept) uploadedPaths.push(path);
       } catch {
+        removeKey(key);
         store.notifyChat(`「${file.name}」上传失败，请重试`);
       }
     }
-    if (paths.length) await addPaths(paths, target);
+    if (uploadedPaths.length) await addPaths(uploadedPaths, target);
   }
 
   async function addPaths(paths: string[], target = currentAttachments()) {
@@ -200,22 +228,52 @@ export function useAttachments() {
         else otherFiles.push(f);
       }
     }
-    if (!images.length && !otherFiles.length) return;
-    e.preventDefault();
     const target = currentAttachments();
-    for (const file of images) {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const dataUrl = String(reader.result || '');
-        if (!dataUrl) return;
-        const path = await store.saveClipboardImage(dataUrl);
-        if (path) await addPaths([path], target);
-      };
-      reader.readAsDataURL(file);
+    if (!images.length && !otherFiles.length) {
+      const plainText = typeof e.clipboardData?.getData === 'function'
+        ? e.clipboardData.getData('text/plain')
+        : '';
+      if (!plainText) {
+        void (async () => {
+          const clip = await store.getClipboardFiles();
+          if (clip.paths.length) {
+            await addPaths(clip.paths, target);
+            if (clip.skippedDirs > 0) {
+              store.notifyChat('已忽略文件夹，仅支持粘贴文件');
+            }
+          } else if (clip.skippedDirs > 0) {
+            store.notifyChat('暂不支持直接粘贴文件夹，请粘贴文件或使用 @ 引用');
+          }
+        })();
+      }
+      return;
     }
-    if (otherFiles.length) {
-      void uploadFiles(otherFiles, target);
-    }
+    e.preventDefault();
+    void (async () => {
+      // 桌面端优先读系统剪贴板 CF_HDROP：直接拿到本地真实路径（支持多文件、零拷贝、保留原文件名）；
+      // 截图位图或远程浏览器粘贴时 CF_HDROP 为空，无缝回退到 saveClipboardImage / uploadFiles。
+      const clip = await store.getClipboardFiles();
+      if (clip.paths.length) {
+        await addPaths(clip.paths, target);
+        if (clip.skippedDirs > 0) {
+          store.notifyChat('已忽略文件夹，仅支持粘贴文件');
+        }
+        return;
+      }
+      for (const file of images) {
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const dataUrl = String(reader.result || '');
+          if (!dataUrl) return;
+          const path = await store.saveClipboardImage(dataUrl);
+          if (path) await addPaths([path], target);
+        };
+        reader.readAsDataURL(file);
+      }
+      if (otherFiles.length) {
+        await uploadFiles(otherFiles, target);
+      }
+    })();
   }
 
   function removeAttachment(path: string) {

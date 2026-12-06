@@ -17,6 +17,26 @@
           @paste="onEditPaste"
         ></textarea>
         <div
+          v-if="editFiles.length"
+          class="edit-file-list"
+          data-test="user-edit-files"
+        >
+          <div v-for="(file, i) in editFiles" :key="file.path || i" class="edit-file-pill">
+            <span class="ef-icon" :class="`cat-${fileBadgeVisual(file.name, file.ext).category}`" aria-hidden="true">
+              <AppIcon :name="fileBadgeVisual(file.name, file.ext).icon" :size="13" :stroke-width="1.85" />
+            </span>
+            <span class="ef-name">{{ file.name }}</span>
+            <button
+              type="button"
+              class="ef-remove"
+              title="移除这个文件"
+              data-test="user-edit-file-remove"
+              :disabled="editSubmitting"
+              @click="removeEditFile(i)"
+            >×</button>
+          </div>
+        </div>
+        <div
           v-if="editImages.length"
           class="edit-img-grid"
           data-test="user-edit-images"
@@ -37,7 +57,6 @@
           <input
             ref="editImageInput"
             type="file"
-            accept="image/png,image/jpeg,image/gif,image/webp"
             multiple
             class="edit-file-input"
             data-test="user-edit-image-input"
@@ -48,8 +67,8 @@
               type="button"
               class="edit-icon-btn"
               data-test="user-edit-image-add"
-              title="添加图片（也支持粘贴）"
-              aria-label="添加图片"
+              title="添加文件或图片（也支持粘贴）"
+              aria-label="添加文件或图片"
               :disabled="editSubmitting"
               @click="pickEditImages"
             >
@@ -74,7 +93,7 @@
               type="button"
               class="edit-btn edit-btn-submit"
               data-test="user-edit-submit"
-              :disabled="editSubmitting || (!editText.trim() && !editImages.length)"
+              :disabled="editSubmitting || (!editText.trim() && !editImages.length && !editFiles.length)"
               @click="submitEdit"
             >
               <AppIcon v-if="editSubmitting" name="loader" :size="12.5" :stroke-width="2.2" class="edit-spin" />
@@ -85,7 +104,46 @@
         </div>
       </div>
       <template v-else>
-        <div class="bubble user-bubble">
+        <div
+          v-if="msg.attachments && msg.attachments.length"
+          class="user-files"
+          data-test="user-files"
+        >
+          <div
+            v-for="(file, i) in msg.attachments"
+            :key="file.path || `${file.name}-${i}`"
+            class="user-file-card"
+            :class="{ clickable: !!(file.path || file.inline_content !== undefined) }"
+            :title="file.path ? `${file.path}（点击预览）` : (file.inline_content !== undefined ? `${file.name}（点击预览）` : file.name)"
+            data-test="user-file-card"
+            @click="onUserFileClick(file)"
+          >
+            <span
+              class="uf-icon"
+              :class="`cat-${fileBadgeVisual(file.name, file.ext).category}`"
+              aria-hidden="true"
+            >
+              <AppIcon :name="fileBadgeVisual(file.name, file.ext).icon" :size="16" :stroke-width="1.85" />
+            </span>
+            <span class="uf-info">
+              <span class="uf-name">{{ file.name }}</span>
+              <span class="uf-meta">
+                <span class="uf-ext">{{ fileBadgeVisual(file.name, file.ext).extLabel }}</span>
+                <template v-if="formatFileSize(file.size)">
+                  <span class="uf-dot" aria-hidden="true">·</span>
+                  <span class="uf-size">{{ formatFileSize(file.size) }}</span>
+                </template>
+              </span>
+            </span>
+            <span v-if="file.path || file.inline_content !== undefined" class="uf-open" aria-hidden="true">
+              <AppIcon name="eye" :size="13.5" :stroke-width="1.85" />
+            </span>
+          </div>
+        </div>
+        <div
+          v-if="msg.content || (msg.images && msg.images.length) || !(msg.attachments && msg.attachments.length)"
+          class="bubble user-bubble"
+        >
           <div v-if="msg.content" class="user-text">{{ msg.content }}</div>
           <div
             v-if="msg.images && msg.images.length"
@@ -298,7 +356,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
-import { isLoopbackPageHost, useAppStore, type ChatMessage } from '../stores/appStore';
+import { isLoopbackPageHost, useAppStore, type ChatMessage, type UserAttachment } from '../stores/appStore';
 import { renderMarkdownDetailed, COPY_ICON_SVG, CHECK_ICON_SVG } from '../utils/markdown';
 import { splitStableBlocks } from '../utils/markdownBlocks';
 import { renderMermaidBlocks } from '../utils/mermaidRenderer';
@@ -307,6 +365,7 @@ import { useIsMobile } from '../composables/useViewport';
 import { formatTokenSpeed, formatDuration } from '../utils/tokenSpeed';
 import { isLoginExpiredError } from '../utils/loginExpired';
 import { extractExportSuccessPath } from '../utils/exportNotice';
+import { fileBadgeVisual, formatFileSize } from '../utils/fileIcon';
 import AppIcon from './AppIcon.vue';
 import FoldCard from './FoldCard.vue';
 import ToolExecutionTrace from './ToolExecutionTrace.vue';
@@ -862,6 +921,20 @@ watch(
   { immediate: true },
 );
 
+function onUserFileClick(file: UserAttachment) {
+  if (file.path) {
+    if (canOpenInRightPanel(file.path) && !isMobile.value) {
+      void store.openInRightPanel(file.path);
+      return;
+    }
+    store.openFilePreview(file.path);
+    return;
+  }
+  if (file.inline_content !== undefined) {
+    store.openInlineFilePreview(file.name, file.inline_content);
+  }
+}
+
 async function copyUserMessage() {
   const text = props.msg.content || '';
   if (!text) return;
@@ -876,6 +949,7 @@ const editText = ref('');
 const editSubmitting = ref(false);
 const editInputRef = ref<HTMLTextAreaElement | null>(null);
 const editImages = ref<string[]>([]);
+const editFiles = ref<UserAttachment[]>([]);
 const editImageInput = ref<HTMLInputElement | null>(null);
 
 const canEdit = computed(() => !!props.msg._msg_id);
@@ -895,6 +969,9 @@ async function startEdit() {
   if (!canEdit.value) return;
   editText.value = props.msg.content || '';
   editImages.value = [...(props.msg.images || [])];
+  editFiles.value = (props.msg.attachments || [])
+    .filter(a => !!(a.path || a.inline_content !== undefined))
+    .map(a => ({ ...a }));
   editing.value = true;
   await nextTick();
   autoResizeEditInput();
@@ -910,6 +987,12 @@ function cancelEdit() {
   editing.value = false;
   editText.value = '';
   editImages.value = [];
+  editFiles.value = [];
+}
+
+function removeEditFile(index: number) {
+  if (editSubmitting.value) return;
+  editFiles.value.splice(index, 1);
 }
 
 function removeEditImage(index: number) {
@@ -931,11 +1014,51 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-async function addEditImageFiles(files: File[]) {
+function textToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const comma = dataUrl.indexOf(',');
+      resolve(comma >= 0 ? dataUrl.slice(comma + 1) : '');
+    };
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(file);
+  });
+}
+
+async function addEditAttachmentFiles(files: File[]) {
   for (const file of files) {
-    if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) continue;
-    const url = await readFileAsDataUrl(file);
-    if (url) editImages.value.push(url);
+    if (/^image\/(png|jpeg|gif|webp)$/.test(file.type)) {
+      const url = await readFileAsDataUrl(file);
+      if (url) editImages.value.push(url);
+      continue;
+    }
+    const b64 = await readFileAsBase64(file);
+    if (!b64) continue;
+    const saved = await store.uploadFile(file.name, b64);
+    if (!saved) continue;
+    const sep = Math.max(saved.lastIndexOf('\\'), saved.lastIndexOf('/'));
+    const name = file.name || (sep >= 0 ? saved.slice(sep + 1) : saved);
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+    editFiles.value.push({
+      path: saved,
+      name,
+      ext,
+      size: typeof file.size === 'number' ? file.size : null,
+      kind: 'file',
+    });
   }
 }
 
@@ -943,28 +1066,44 @@ async function onEditImagesPicked(e: Event) {
   const input = e.target as HTMLInputElement;
   const files = Array.from(input.files || []);
   input.value = '';
-  await addEditImageFiles(files);
+  await addEditAttachmentFiles(files);
 }
 
 async function onEditPaste(e: ClipboardEvent) {
   const items = Array.from(e.clipboardData?.items || []);
   const files: File[] = [];
   for (const item of items) {
-    if (item.kind === 'file' && item.type.startsWith('image/')) {
+    if (item.kind === 'file') {
       const file = item.getAsFile();
       if (file) files.push(file);
     }
   }
   if (!files.length) return;
-  // 有图片就拦下默认粘贴，避免把图片当成路径文本塞进输入框
+  // 有文件/图片就拦下默认粘贴，避免把附件当成路径文本塞进输入框
   e.preventDefault();
-  await addEditImageFiles(files);
+  const hasNonImage = files.some(f => !/^image\/(png|jpeg|gif|webp)$/.test(f.type));
+  if (hasNonImage) {
+    const clip = await store.getClipboardFiles();
+    if (clip.paths.length) {
+      for (const p of clip.paths) {
+        const sep = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+        const name = sep >= 0 ? p.slice(sep + 1) : p;
+        const dot = name.lastIndexOf('.');
+        const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+        if (!editFiles.value.some(f => f.path === p)) {
+          editFiles.value.push({ path: p, name, ext, size: null, kind: 'file' });
+        }
+      }
+      return;
+    }
+  }
+  await addEditAttachmentFiles(files);
 }
 
 async function submitEdit() {
   if (editSubmitting.value) return;
   const text = editText.value.trim();
-  if (!text && !editImages.value.length) return;
+  if (!text && !editImages.value.length && !editFiles.value.length) return;
   editSubmitting.value = true;
   try {
     const paths: string[] = [];
@@ -977,6 +1116,17 @@ async function submitEdit() {
       // 落盘失败（超 8MB / 格式不支持）已由 store 提示，中止以免图片静默丢失
       if (!saved) return;
       paths.push(saved);
+    }
+    for (const file of editFiles.value) {
+      if (file.path) {
+        paths.push(file.path);
+        continue;
+      }
+      if (file.inline_content !== undefined) {
+        const saved = await store.uploadFile(file.name, textToBase64(file.inline_content));
+        if (!saved) return;
+        paths.push(saved);
+      }
     }
     const ok = await store.editUserMessage(props.msg, text, paths);
     if (ok) editing.value = false;
@@ -1015,6 +1165,200 @@ function onEditKeydown(e: KeyboardEvent) {
   max-width: 82%;
   font-size: 14px;
   line-height: 1.625;
+  color: var(--xy-text, var(--text));
+}
+.user-files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 82%;
+}
+.user-files + .user-bubble {
+  margin-top: 6px;
+}
+.user-file-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 176px;
+  max-width: 280px;
+  padding: 8px 12px 8px 9px;
+  border-radius: 12px;
+  background: var(--xy-card, var(--bg1));
+  border: 1px solid var(--xy-border-strong, var(--border));
+  box-shadow: var(--xy-shadow-sm, none);
+  transition: border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+.user-file-card.clickable {
+  cursor: pointer;
+}
+.user-file-card.clickable:hover {
+  border-color: var(--xy-accent, var(--accent));
+  transform: translateY(-1px);
+}
+.uf-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(113, 113, 122, 0.12);
+  color: var(--xy-text-2, var(--text-dim));
+}
+.uf-icon.cat-script,
+.ef-icon.cat-script {
+  background: rgba(13, 148, 136, 0.12);
+  color: #0d9488;
+}
+.uf-icon.cat-code,
+.ef-icon.cat-code {
+  background: rgba(37, 99, 235, 0.12);
+  color: #2563eb;
+}
+.uf-icon.cat-pdf,
+.ef-icon.cat-pdf {
+  background: rgba(220, 38, 38, 0.11);
+  color: #dc2626;
+}
+.uf-icon.cat-doc,
+.ef-icon.cat-doc {
+  background: rgba(2, 132, 199, 0.12);
+  color: #0284c7;
+}
+.uf-icon.cat-sheet,
+.ef-icon.cat-sheet {
+  background: rgba(22, 163, 74, 0.12);
+  color: #16a34a;
+}
+.uf-icon.cat-slide,
+.ef-icon.cat-slide {
+  background: rgba(234, 88, 12, 0.12);
+  color: #ea580c;
+}
+.uf-icon.cat-data,
+.ef-icon.cat-data {
+  background: rgba(124, 58, 237, 0.12);
+  color: #7c3aed;
+}
+.uf-icon.cat-archive,
+.ef-icon.cat-archive {
+  background: rgba(217, 119, 6, 0.12);
+  color: #d97706;
+}
+.uf-icon.cat-image,
+.ef-icon.cat-image {
+  background: rgba(14, 165, 233, 0.12);
+  color: #0284c7;
+}
+.uf-icon.cat-audio,
+.ef-icon.cat-audio {
+  background: rgba(147, 51, 234, 0.12);
+  color: #9333ea;
+}
+.uf-icon.cat-video,
+.ef-icon.cat-video {
+  background: rgba(219, 39, 119, 0.12);
+  color: #db2777;
+}
+.uf-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+  line-height: 1.3;
+}
+.uf-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--xy-text, var(--text));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.uf-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--xy-text-3, var(--text-faint));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.uf-ext {
+  letter-spacing: 0.02em;
+}
+.uf-dot {
+  opacity: 0.65;
+}
+.uf-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--xy-text-3, var(--text-faint));
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+.user-file-card.clickable:hover .uf-open {
+  opacity: 0.9;
+  color: var(--xy-accent, var(--accent));
+}
+.edit-file-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.edit-file-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 4px 6px 4px 7px;
+  border-radius: 8px;
+  background: var(--xy-surface, var(--bg1));
+  border: 1px solid var(--xy-border-strong, var(--border));
+  font-size: 12px;
+  color: var(--xy-text, var(--text));
+}
+.ef-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(113, 113, 122, 0.12);
+  color: var(--xy-text-2, var(--text-dim));
+}
+.ef-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ef-remove {
+  border: none;
+  background: transparent;
+  color: var(--xy-text-3, var(--text-faint));
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1;
+}
+.ef-remove:hover:not(:disabled) {
+  background: var(--xy-hover, var(--bg3));
   color: var(--xy-text, var(--text));
 }
 .user-text {

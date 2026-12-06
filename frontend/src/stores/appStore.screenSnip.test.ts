@@ -65,3 +65,26 @@ it('重复事件去重：同一路径不叠加 chip，且不重复查文件信�
   expect(getInfo).toHaveBeenCalledTimes(1);
   expect(notify).toHaveBeenCalledTimes(1);
 });
+
+it('缩略图可用时通过响应式状态呈现纯图缩略图卡片，与直接粘贴一致', async () => {
+  const { computed } = await import('vue');
+  const store = useAppStore();
+  store.currentSessionName = 'session_snip_thumb';
+  const thumbUrl = 'http://127.0.0.1:49757/media/abc123.png';
+  vi.spyOn(store, 'getFilesInfo').mockResolvedValue([
+    { path: SNIP_PATH, name: 'snip_x.png', ext: 'png', size: 45620, ok: true },
+  ]);
+  vi.spyOn(store, 'fetchAttachmentThumbnails').mockResolvedValue(new Map([[SNIP_PATH, thumbUrl]]));
+  vi.spyOn(store, 'notifyChat').mockImplementation(() => {});
+
+  const thumbsView = computed(() =>
+    (store._getSessionRuntime().composerAttachments || []).map(a => a.thumb),
+  );
+  expect(thumbsView.value).toEqual([]);
+
+  store.handleBridgeEvent({ type: 'snip_attachment_ready', data: { path: SNIP_PATH } } as any);
+
+  await vi.waitFor(() => expect(thumbsView.value).toEqual([thumbUrl]));
+  const item = store._getSessionRuntime().composerAttachments![0];
+  expect(item.thumb).toBe(thumbUrl);
+});

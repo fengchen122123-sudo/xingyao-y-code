@@ -242,17 +242,17 @@ def test_bridge_reports_invalid_ops_as_failure(tmp_path, monkeypatch):
     assert isinstance(result["msg"], str) and result["msg"]
 
 
-def test_bridge_denies_path_outside_workspace_with_sandbox_off(tmp_path, monkeypatch):
+def test_bridge_denies_path_outside_workspace_with_confirm_mode(tmp_path, monkeypatch):
     import core.gui_path_policy as gpp
 
     monkeypatch.setattr(gpp, "_ycode_dir_override", str(tmp_path / "ydata"))
-    monkeypatch.setattr(gpp, "_allow_outside_workspace", lambda: False)
     workspace = tmp_path / "ws"
     workspace.mkdir()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     source = _make_source_pdf(elsewhere / "outside.pdf")
     bridge = _make_bridge(workspace)
+    bridge._current_permission_mode = "confirm"
 
     result = bridge.save_pdf_edits(source, [], mode="copy")
 
@@ -291,7 +291,6 @@ def test_bridge_copy_mode_denies_out_path_outside_workspace(tmp_path, monkeypatc
     import core.gui_path_policy as gpp
 
     monkeypatch.setattr(gpp, "_ycode_dir_override", str(tmp_path / "ydata"))
-    monkeypatch.setattr(gpp, "_allow_outside_workspace", lambda: False)
     workspace = tmp_path / "ws"
     workspace.mkdir()
     source = _make_source_pdf(workspace / "doc.pdf")
@@ -299,6 +298,7 @@ def test_bridge_copy_mode_denies_out_path_outside_workspace(tmp_path, monkeypatc
     outside.mkdir()
     target = outside / "escaped.pdf"
     bridge = _make_bridge(workspace)
+    bridge._current_permission_mode = "confirm"
 
     result = bridge.save_pdf_edits(source, _COPY_OPS, mode="copy", out_path=str(target))
 

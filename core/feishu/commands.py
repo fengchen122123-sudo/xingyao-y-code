@@ -25,8 +25,7 @@ HELP_TEXT = """**星瑶 · 飞书指令**
 - `/list`　会话列表（可切换绑定）
 - `/switch <序号>`　按列表序号切换绑定
 - `/model [序号或名称]`　模型列表 / 直接切换
-- `/mode [档位]`　执行权限档位（仅作用于本会话，需在审批白名单内）
-- `/sandbox [on|off]`　沙盒放行开关（**全局**，需在审批白名单内）
+- `/mode [档位]`　执行权限档位（仅作用于本会话，需在审批白名单内；`full` 同时放行工作区外）
 - `/agent`　查看当前人设（人设切换在桌面端设置里改）
 - `/inbox`　待拍板收件箱（权限待批 + 提问待答）
 - `/stop`　中止当前会话正在跑的任务
@@ -37,9 +36,9 @@ HELP_TEXT = """**星瑶 · 飞书指令**
 PERMISSION_MODES = (
     ("confirm", "变更前确认", "改动前询问；只读查询放行"),
     ("accept_edits", "自动编辑", "普通改动放行，敏感改动仍询问"),
-    ("auto_decision", "自动决策", "权限与提问由 JEV 决策，高危/越界仍确认"),
-    ("plan", "计划模式", "只读，先出方案再实施"),
-    ("full", "完全访问", "不再询问，全部放行"),
+    ("auto_decision", "自动决策", "权限、工作区外访问与提问交由 JEV 决策，高危/凭据写入仍确认"),
+    ("plan", "计划模式", "沙盒放开只读（可跨目录查资料与规划）；禁止任何修改、删除或变更命令"),
+    ("full", "完全访问", "自动放行工作区内外非灾难性操作（安装目录与凭据写入除外）"),
 )
 _MODE_SHORT = {key: short for key, short, _ in PERMISSION_MODES}
 _MODE_DESC = {key: desc for key, _, desc in PERMISSION_MODES}
@@ -121,7 +120,6 @@ def panel_card() -> Dict[str, Any]:
         ]),
         btn_flow([
             btn("🔐 权限", "default", {"kind": "cmd", "cmd": "/mode"}),
-            btn("🧰 沙盒", "default", {"kind": "cmd", "cmd": "/sandbox"}),
         ]),
     ])
 

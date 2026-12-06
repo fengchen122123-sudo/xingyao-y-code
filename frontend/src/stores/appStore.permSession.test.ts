@@ -97,3 +97,28 @@ it('项目新会话首条消息把会话权限档位提交给后端', async () =
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0][5]).toBe('plan');
 });
+
+it('从完全访问会话新建自由对话或项目对话时，默认重置为变更前确认模式', async () => {
+  const send = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
+  mockBridgeApi({ send_user_message: send });
+  const store = useAppStore();
+  store.currentSessionName = 'session-full';
+  store.permissionMode = 'full';
+  store._captureRuntime('session-full');
+
+  await store.createGlobalSession();
+  expect(store.permissionMode).toBe('confirm');
+  expect(store._getSessionRuntime('').permMode).toBe('confirm');
+
+  store.currentSessionName = 'session-full';
+  store._bindSessionRuntime('session-full');
+  expect(store.permissionMode).toBe('full');
+
+  await store.createSessionInGroup('E:\\project');
+  expect(store.permissionMode).toBe('confirm');
+  expect(store._getSessionRuntime('').permMode).toBe('confirm');
+
+  await store.sendMessage('新项目首条消息');
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][5]).toBe('confirm');
+});

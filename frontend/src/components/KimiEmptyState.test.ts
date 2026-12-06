@@ -4,8 +4,12 @@ import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, expect, it, vi } from 'vitest';
 import KimiEmptyState from './KimiEmptyState.vue';
 import { useAppStore } from '../stores/appStore';
+import { resetGreetingHistory } from '../utils/emptyStateGreeting';
 
-beforeEach(() => setActivePinia(createPinia()));
+beforeEach(() => {
+  setActivePinia(createPinia());
+  resetGreetingHistory();
+});
 
 it('keeps the new conversation send button enabled while another session runs', () => {
   const store = useAppStore();
@@ -70,37 +74,37 @@ it('未落库新会话离开空状态页后重新挂载仍恢复文字草稿', a
   wrapper.unmount();
 });
 
-it('shows the sandbox toggle without duplicating the git branch in the hero composer', async () => {
+it('does not show the removed sandbox toggle or duplicate git branch in the hero composer', async () => {
   const { useGitStore } = await import('../stores/gitStore');
-  const store = useAppStore();
   const gitStore = useGitStore();
   gitStore.snapshot = {
     branch_name: 'dev', head_state: 'clean', head_oid: 'abcd1234',
     ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [],
     conflicts: [], operation_kind: 'idle',
   } as any;
-  const setSandbox = vi.fn();
-  store.setSandbox = setSandbox as any;
 
   const wrapper = mount(KimiEmptyState);
 
   expect(wrapper.find('[data-test="hero-git-branch"]').exists()).toBe(false);
-
-  const sandbox = wrapper.get('[data-test="hero-sandbox-button"]');
-  expect(sandbox.text()).toContain('沙盒限制中');
-  await sandbox.trigger('click');
-  expect(setSandbox).toHaveBeenCalledWith(true);
+  expect(wrapper.find('[data-test="hero-sandbox-button"]').exists()).toBe(false);
+  expect(wrapper.find('[data-test="permission-button"]').exists()).toBe(true);
   wrapper.unmount();
 });
 
-it('空态页不显示 Beta 标签，并按项目工作区动态加载推荐提示词（点击回填）', async () => {
+it('空态页不显示 Beta 标签，并按项目工作区与自由对话动态加载推荐提示词（点击回填）', async () => {
   const get_workspace_prompt_suggestions = vi.fn(async (workdir: string) => ({
     ok: true,
     workdir,
-    suggestions: [
-      { id: 's1', label: '核对 181/184 双稿', prompt: '请核对小说 181/184 双稿差异' },
-      { id: 's2', label: '运行第 3 轮回归', prompt: '运行回归脚本扫字数' },
-    ],
+    suggestions:
+      workdir === 'GLOBAL'
+        ? [
+            { id: 'g1', label: '拆解思路与方案对比', prompt: '先帮我拆解核心目标并对比方案' },
+            { id: 'g2', label: '梳理今日待办与优先级', prompt: '列出今天先做什么后做什么' },
+          ]
+        : [
+            { id: 's1', label: '核对 181/184 双稿', prompt: '请核对小说 181/184 双稿差异' },
+            { id: 's2', label: '运行第 3 轮回归', prompt: '运行回归脚本扫字数' },
+          ],
   }));
   (window as any).pywebview = { api: { get_workspace_prompt_suggestions } };
 
@@ -127,7 +131,10 @@ it('空态页不显示 Beta 标签，并按项目工作区动态加载推荐提�
   store.currentWorkdirLabel = '对话';
   await new Promise((r) => setTimeout(r, 0));
   await wrapper.vm.$nextTick();
-  expect(wrapper.find('[data-test="project-prompt-suggestions"]').exists()).toBe(false);
+  expect(get_workspace_prompt_suggestions).toHaveBeenCalledWith('GLOBAL', null);
+  const globalChips = wrapper.findAll('[data-test="project-prompt-chip"]');
+  expect(globalChips).toHaveLength(2);
+  expect(globalChips[0].text()).toBe('拆解思路与方案对比');
 
   delete (window as any).pywebview;
   wrapper.unmount();
@@ -214,4 +221,159 @@ it('空态页斜杠选择内置命令（如 /goal）显示为胶囊且删除整�
   expect(editor.find('.ce-chip-command').exists()).toBe(false);
   expect(store._getSessionRuntime().composerText).toBe(' ');
   wrapper.unmount();
+});
+
+it('收到 workspace_prompt_suggestions_updated 后平滑升级为 AI 提示，且支持点击换一批', async () => {
+  const get_workspace_prompt_suggestions = vi.fn(
+    async (workdir: string, _snap?: unknown, forceRefresh?: boolean) => ({
+      ok: true,
+      workdir,
+      source: forceRefresh ? ('ai' as const) : ('heuristic' as const),
+      refreshing: true,
+      suggestions: [
+        { id: 'h1', label: '检视 2 处未提交改动', prompt: '查看改动' },
+      ],
+    }),
+  );
+  (window as any).pywebview = { api: { get_workspace_prompt_suggestions } };
+
+  const store = useAppStore();
+  store.currentSessionName = '';
+  store.workdir = 'D:\\proj';
+  store.currentWorkdirLabel = 'proj';
+
+  const wrapper = mount(KimiEmptyState);
+  await new Promise((r) => setTimeout(r, 0));
+  await wrapper.vm.$nextTick();
+
+  expect(get_workspace_prompt_suggestions).toHaveBeenCalledWith('D:\\proj', null);
+  expect(wrapper.find('[data-test="project-prompt-refresh"]').attributes('disabled')).toBeDefined();
+
+  // 其他工作区的事件应被忽略
+  store.handleBridgeEvent({
+    type: 'workspace_prompt_suggestions_updated',
+    data: {
+      workdir: 'D:\\other',
+      source: 'ai',
+      refreshing: false,
+      suggestions: [{ id: 'x', label: '不应覆盖', prompt: 'x' }],
+    },
+  });
+  expect(wrapper.findAll('[data-test="project-prompt-chip"]')[0].text()).toBe('检视 2 处未提交改动');
+
+  // 当前工作区的 AI 升级事件到达后替换胶囊、展示 sparkle 并结束刷新态
+  store.handleBridgeEvent({
+    type: 'workspace_prompt_suggestions_updated',
+    data: {
+      workdir: 'D:\\proj',
+      source: 'ai',
+      refreshing: false,
+      suggestions: [
+        { id: 'ai-ws-1', label: '排查登录保活边界', prompt: '检查保活重连测试' },
+        { id: 'ai-ws-2', label: '复查追问组件样式', prompt: '核对 TurnGroup 样式' },
+      ],
+    },
+  });
+  await wrapper.vm.$nextTick();
+
+  const chips = wrapper.findAll('[data-test="project-prompt-chip"]');
+  expect(chips).toHaveLength(2);
+  expect(chips[0].text()).toContain('排查登录保活边界');
+  expect(chips[0].classes()).toContain('is-ai');
+  expect(chips[0].find('.kimi-prompt-sparkle').exists()).toBe(true);
+  const refreshBtn = wrapper.get('[data-test="project-prompt-refresh"]');
+  expect(refreshBtn.attributes('disabled')).toBeUndefined();
+
+  await refreshBtn.trigger('click');
+  await new Promise((r) => setTimeout(r, 0));
+  expect(get_workspace_prompt_suggestions).toHaveBeenLastCalledWith('D:\\proj', null, true);
+
+  delete (window as any).pywebview;
+  wrapper.unmount();
+});
+
+it('自由对话模式（GLOBAL）同样接收 AI 升级事件并支持换一批', async () => {
+  const get_workspace_prompt_suggestions = vi.fn(
+    async (workdir: string, _snap?: unknown, forceRefresh?: boolean) => ({
+      ok: true,
+      workdir,
+      source: forceRefresh ? ('ai' as const) : ('heuristic' as const),
+      refreshing: true,
+      suggestions: [
+        { id: 'global-brainstorm', label: '拆解思路与方案对比', prompt: '帮我拆解方案' },
+      ],
+    }),
+  );
+  (window as any).pywebview = { api: { get_workspace_prompt_suggestions } };
+
+  const store = useAppStore();
+  store.currentSessionName = '';
+  store.workdir = '';
+  store.currentWorkdirLabel = '对话';
+
+  const wrapper = mount(KimiEmptyState);
+  await new Promise((r) => setTimeout(r, 0));
+  await wrapper.vm.$nextTick();
+
+  expect(get_workspace_prompt_suggestions).toHaveBeenCalledWith('GLOBAL', null);
+
+  store.handleBridgeEvent({
+    type: 'workspace_prompt_suggestions_updated',
+    data: {
+      workdir: 'GLOBAL',
+      source: 'ai',
+      refreshing: false,
+      suggestions: [
+        { id: 'ai-ws-1', label: '延续近期周报整理', prompt: '继续按三段结构写这周周报' },
+      ],
+    },
+  });
+  await wrapper.vm.$nextTick();
+
+  const chips = wrapper.findAll('[data-test="project-prompt-chip"]');
+  expect(chips).toHaveLength(1);
+  expect(chips[0].text()).toContain('延续近期周报整理');
+  expect(chips[0].classes()).toContain('is-ai');
+
+  await wrapper.get('[data-test="project-prompt-refresh"]').trigger('click');
+  await new Promise((r) => setTimeout(r, 0));
+  expect(get_workspace_prompt_suggestions).toHaveBeenLastCalledWith('GLOBAL', null, true);
+
+  delete (window as any).pywebview;
+  wrapper.unmount();
+});
+
+it('空态页标题按当前时间段展示问候语，响应自定义助手名并在跨时段后自动切换', async () => {
+  vi.useFakeTimers();
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  try {
+    vi.setSystemTime(new Date(2026, 5, 1, 7, 30, 0));
+    const store = useAppStore();
+    store.agentName = '星瑶';
+
+    const wrapper = mount(KimiEmptyState);
+    expect(wrapper.get('[data-test="empty-greeting-title"]').text()).toBe('早安，让星瑶帮你开启今天');
+
+    store.agentName = '小星';
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="empty-greeting-title"]').text()).toBe('早安，让小星帮你开启今天');
+
+    vi.setSystemTime(new Date(2026, 5, 1, 18, 5, 0));
+    vi.advanceTimersByTime(60_000);
+    await wrapper.vm.$nextTick();
+    const eveningFirst = wrapper.get('[data-test="empty-greeting-title"]').text();
+    expect(eveningFirst).toBe('傍晚好，让小星帮你收尾今天');
+
+    // 切换工作区时随机换一条不重复的同时间段问候语
+    store.workdir = 'D:\\another-project';
+    await wrapper.vm.$nextTick();
+    const eveningSecond = wrapper.get('[data-test="empty-greeting-title"]').text();
+    expect(eveningSecond).not.toBe(eveningFirst);
+    expect(eveningSecond).toContain('小星');
+
+    wrapper.unmount();
+  } finally {
+    randomSpy.mockRestore();
+    vi.useRealTimers();
+  }
 });

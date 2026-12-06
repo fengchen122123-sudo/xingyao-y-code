@@ -63,3 +63,54 @@ it('closeFilePreview 清空 dataUrl 释放 base64 内存', async () => {
   expect(store.filePreview.show).toBe(false);
   expect(store.filePreview.dataUrl).toBe('');
 });
+
+it('openFilePreview 支持 audio / video / archive / table 类型填充', async () => {
+  const store = useAppStore();
+
+  (window as any).pywebview = {
+    api: {
+      read_file_preview: vi.fn().mockResolvedValue({
+        ok: true,
+        kind: 'archive',
+        format: 'zip',
+        total_entries: 2,
+        total_files: 2,
+        total_dirs: 0,
+        total_uncompressed: 120,
+        entries: [{ name: 'a.py', is_dir: false, size: 120 }],
+      }),
+    },
+  };
+  await store.openFilePreview('D:\\proj\\bundle.zip');
+  expect(store.filePreview.kind).toBe('archive');
+  expect(store.filePreview.archiveEntries).toHaveLength(1);
+  expect(store.filePreview.archiveStats?.totalFiles).toBe(2);
+
+  (window as any).pywebview = {
+    api: {
+      read_file_preview: vi.fn().mockResolvedValue({
+        ok: true,
+        kind: 'table',
+        format: 'xlsx',
+        sheets: [{ name: 'Sheet1', rows: [['A', 'B'], ['1', '2']], total_rows: 2, total_cols: 2 }],
+      }),
+    },
+  };
+  await store.openFilePreview('D:\\proj\\data.xlsx');
+  expect(store.filePreview.kind).toBe('table');
+  expect(store.filePreview.tableSheets?.[0].rows).toEqual([['A', 'B'], ['1', '2']]);
+
+  (window as any).pywebview = {
+    api: {
+      read_file_preview: vi.fn().mockResolvedValue({
+        ok: true,
+        kind: 'video',
+        data_url: 'data:video/mp4;base64,AAA',
+        size: 1024,
+      }),
+    },
+  };
+  await store.openFilePreview('D:\\proj\\clip.mp4');
+  expect(store.filePreview.kind).toBe('video');
+  expect(store.filePreview.dataUrl).toBe('data:video/mp4;base64,AAA');
+});

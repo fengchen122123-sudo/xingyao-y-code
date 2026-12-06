@@ -646,4 +646,51 @@ describe('MessageBubble 导出目录入口', () => {
       Object.defineProperty(window, 'location', { value: origLocation, configurable: true });
     }
   });
+
+  it('纯文件用户消息渲染独立文件卡片而不渲染空文本气泡，点击可打开预览', async () => {
+    const store = useAppStore();
+    const previewSpy = vi.spyOn(store, 'openFilePreview').mockResolvedValue();
+    const wrapper = mount(MessageBubble, {
+      props: {
+        msg: {
+          role: 'user',
+          content: '',
+          attachments: [
+            { path: 'E:/fch/Y-code_tui/verify_ycode.bat', name: 'verify_ycode.bat', ext: 'bat', size: 2734 },
+          ],
+        },
+      },
+    });
+
+    expect(wrapper.find('.user-bubble').exists()).toBe(false);
+    const card = wrapper.get('[data-test="user-file-card"]');
+    expect(card.get('.uf-name').text()).toBe('verify_ycode.bat');
+    expect(card.get('.uf-ext').text()).toBe('BAT');
+    expect(card.get('.uf-dot').text()).toBe('·');
+    expect(card.get('.uf-size').text()).toBe('2.67 KB');
+    expect(card.classes()).toContain('clickable');
+
+    await card.trigger('click');
+    expect(previewSpy).toHaveBeenCalledWith('E:/fch/Y-code_tui/verify_ycode.bat');
+    wrapper.unmount();
+  });
+
+  it('带正文和文件的用户消息同时展示文件卡片与文本气泡', () => {
+    const wrapper = mount(MessageBubble, {
+      props: {
+        msg: {
+          role: 'user',
+          content: '帮我看一下这个脚本',
+          attachments: [
+            { path: 'E:/fch/Y-code_tui/verify_ycode.bat', name: 'verify_ycode.bat', ext: 'bat', size: 2734 },
+          ],
+        },
+      },
+    });
+
+    expect(wrapper.find('[data-test="user-files"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="user-file-card"] .uf-name').text()).toBe('verify_ycode.bat');
+    expect(wrapper.get('.user-bubble .user-text').text()).toBe('帮我看一下这个脚本');
+    wrapper.unmount();
+  });
 });

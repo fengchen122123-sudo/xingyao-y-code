@@ -10,7 +10,7 @@ beforeEach(() => {
   delete (window as any).pywebview;
 });
 
-it('手机状态栏只保留连接、模型、工作区、沙盒、运行状态并维持顺序', () => {
+it('手机状态栏只保留连接、模型、工作区、运行状态并维持顺序', () => {
   const store = useAppStore();
   store.initialized = true;
   store.guiThemeError = null;
@@ -33,9 +33,9 @@ it('手机状态栏只保留连接、模型、工作区、沙盒、运行状态�
     'status-connection',
     'status-model',
     'status-workspace',
-    'status-sandbox',
     'status-running',
   ]);
+  expect(wrapper.find('[data-test="status-sandbox"]').exists()).toBe(false);
 
   const hiddenIds = wrapper
     .findAll('[data-mobile-status="hidden"]')

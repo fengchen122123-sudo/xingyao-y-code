@@ -30,6 +30,25 @@ _AUTO_PERMISSION_QUESTION = {
     },
 }
 
+_AUTO_SANDBOX_OPTIONS = ("allow_once", "allow_task_sandbox", "ask_user", "deny")
+_AUTO_SANDBOX_QUESTION = {
+    "type": "choice",
+    "instructions": (
+        "当前会话处于「自动决策」模式，Agent 申请访问当前工作区之外的路径（已排除系统安装目录与凭据文件写入）。"
+        "请根据工具名、风险等级、目标路径与参数决定处理方式："
+        "allow_once=本次访问该外部路径合理可控，仅放行这一次（下次访问工作区外仍需评估）；"
+        "allow_task_sandbox=任务明确需要持续跨目录协作且目标安全可控，本次放行并在当前任务内持续放行工作区外普通访问；"
+        "ask_user=路径敏感、写入破坏性较高或意图明显存疑，转交用户本人弹窗确认；"
+        "deny=明显越权、涉及隐私/系统敏感位置或存在泄露风险，直接拒绝执行。"
+    ),
+    "criteria": {
+        "allow_once": "仅本次放行该工作区外访问",
+        "allow_task_sandbox": "本次放行，并在当前任务内持续放行工作区外普通访问",
+        "ask_user": "风险较高或意图不够明确，转交用户本人弹窗确认",
+        "deny": "明显危险、越权或涉及敏感路径，直接拒绝执行",
+    },
+}
+
 _AUTO_QUESTION_INSTRUCTIONS = (
     "当前会话处于「自动决策」模式，Agent 向用户提出澄清或路径选择问题。"
     "请优先替用户从候选项（option_1..option_N）中选择最合理、稳妥且符合当前工程语境的一项继续推进；"
@@ -125,35 +144,68 @@ def apply_auto_decision_to_permission(
     function_name: str = "",
     arguments: dict | None = None,
     source: str = "主代理",
+    credential_write: bool = False,
 ):
-    """在 ``auto_decision`` 模式下把待确认的权限请求交给 JEV 裁决。
+    """在 ``auto_decision`` 模式下把待确认的权限与沙盒外普通路径请求交给 JEV 裁决。
 
-    仅当 ``facts.mode == "auto_decision"`` 且纯函数判定为
-    ``auto_decision_requires_jev`` 时才发请求；其余情况（含灾难性拒绝、
-    沙盒边界/凭据确认、白名单命中、只读放行）一律原样返回 ``decision``。
+    - 灾难性拒绝、凭据文件写入（``credential_write=True``）、白名单命中、只读放行一律原样返回 ``decision``；
+    - ``sandbox_boundary_requires_confirmation``（非凭据写入）：交 JEV 在
+      ``allow_once`` / ``allow_task_sandbox`` / ``ask_user`` / ``deny`` 中裁决；
+    - ``auto_decision_requires_jev``：交 JEV 在 ``allow`` / ``ask_user`` / ``deny`` 中裁决。
     """
     try:
         if str(getattr(facts, "mode", "") or "") != "auto_decision":
             return decision
-        if (
-            decision is None
-            or decision.action is not PermissionAction.ASK
-            or decision.reason != "auto_decision_requires_jev"
-        ):
+        if decision is None or decision.action is not PermissionAction.ASK:
+            return decision
+
+        is_sandbox_boundary = (
+            decision.reason == "sandbox_boundary_requires_confirmation"
+            and not credential_write
+        )
+        is_regular_jev = decision.reason == "auto_decision_requires_jev"
+        if not (is_sandbox_boundary or is_regular_jev):
             return decision
 
         from core.decision_gateway import decide
 
         risk = getattr(facts, "risk", None)
         outside = bool(getattr(facts, "outside_workspace", False))
+        sandbox_restricted = (
+            bool(getattr(facts, "sandbox_restricted", True))
+            and not bool(getattr(facts, "task_sandbox_bypass", False))
+        )
         state = _build_permission_state(
             function_name,
             arguments,
             risk,
             source,
             outside,
-            sandbox_restricted=bool(getattr(facts, "sandbox_restricted", True)),
+            sandbox_restricted=sandbox_restricted,
         )
+        if is_sandbox_boundary:
+            picked = decide(
+                "auto_permission",
+                state,
+                dict(_AUTO_SANDBOX_QUESTION),
+                options=_AUTO_SANDBOX_OPTIONS,
+                audit_extra={
+                    "tool": str(function_name or "")[:64],
+                    "risk": str(getattr(risk, "value", risk) or ""),
+                    "outside_workspace": outside,
+                    "sandbox_boundary": True,
+                },
+            )
+            if picked == "allow_once":
+                return PermissionDecision(PermissionAction.ALLOW, "jev_auto_allow_sandbox_once")
+            if picked == "allow_task_sandbox":
+                return PermissionDecision(PermissionAction.ALLOW, "jev_auto_allow_sandbox_task")
+            if picked == "deny":
+                return PermissionDecision(PermissionAction.DENY, "jev_auto_deny")
+            if picked == "ask_user":
+                return PermissionDecision(PermissionAction.ASK, "jev_auto_ask_sandbox")
+            return decision
+
         picked = decide(
             "auto_permission",
             state,

@@ -129,34 +129,176 @@ def crop_frozen_frame(image, rect: Dict[str, Any]) -> bytes:
     return buf.getvalue()
 
 
-def draw_strokes_on_png(png: bytes, strokes, offset) -> bytes:
-    """把画笔笔迹合成到裁剪后的 PNG 上（无笔迹原样返回，不重新编码）。
+def _load_snip_pil_font(size: int):
+    """加载用于合成文字标注的 TrueType 字体（优先微软雅黑，容错降级默认字体）。"""
+    from PIL import ImageFont
 
-    strokes 坐标是全屏（冻结帧）物理像素；offset=(ox,oy) 为裁剪选区左上角物理
-    像素坐标——合成时减 offset 得到 cropped 内相对坐标。任何异常只记日志并返回
-    原始 png（笔迹是增强，绝不能拖垮截图主流程）。
+    px = max(12, int(size))
+    windir = os.environ.get("WINDIR", r"C:\Windows")
+    candidates = (
+        os.path.join(windir, "Fonts", "msyh.ttc"),
+        os.path.join(windir, "Fonts", "msyhbd.ttc"),
+        os.path.join(windir, "Fonts", "simhei.ttf"),
+        "msyh.ttc",
+        "arial.ttf",
+    )
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, px)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def draw_strokes_on_png(png: bytes, strokes, offset) -> bytes:
+    """把标注（画笔/矩形/椭圆/箭头/马赛克/文字）合成到裁剪后的 PNG 上。
+
+    无标注原样返回，不重新编码。strokes 坐标是全屏（冻结帧）物理像素；
+    offset=(ox,oy) 为裁剪选区左上角物理像素坐标——合成时减 offset 得到
+    cropped 内相对坐标。任何异常只记日志并返回原始 png（标注是增强，绝不
+    能拖垮截图主流程）。
     """
     if not strokes:
         return png
     try:
+        import math
         from PIL import Image, ImageDraw
+        from core.screen_snip_native import compute_arrow_polygon
+
         ox, oy = offset
         img = Image.open(io.BytesIO(png))
         if img.mode not in ("RGB", "RGBA"):
             img = img.convert("RGB")
         draw = ImageDraw.Draw(img)
+        img_w, img_h = img.size
+
         for stroke in strokes:
-            pts = [(p[0] - ox, p[1] - oy) for p in stroke.get("points", [])]
-            if len(pts) < 2:
-                continue
-            color = tuple(stroke.get("color", (239, 68, 68)))
-            width = int(stroke.get("width", 3))
-            draw.line(pts, fill=color, width=width, joint="curve")
+            kind = stroke.get("kind", "pen")
+            if kind == "pen":
+                pts = [(p[0] - ox, p[1] - oy) for p in stroke.get("points", [])]
+                if len(pts) < 2:
+                    continue
+                color = tuple(stroke.get("color", (250, 81, 81)))
+                width = max(1, int(stroke.get("width", 3)))
+                draw.line(pts, fill=color, width=width, joint="curve")
+                if width >= 3:
+                    r = width / 2.0
+                    for px, py in (pts[0], pts[-1]):
+                        draw.ellipse([px - r, py - r, px + r, py + r], fill=color)
+            elif kind == "rect":
+                rect = stroke.get("rect")
+                if not rect or len(rect) != 4:
+                    continue
+                rx, ry, rw, rh = rect
+                if rw <= 0 or rh <= 0:
+                    continue
+                color = tuple(stroke.get("color", (250, 81, 81)))
+                width = max(1, int(stroke.get("width", 3)))
+                draw.rectangle(
+                    [rx - ox, ry - oy, rx - ox + rw, ry - oy + rh],
+                    outline=color,
+                    width=width,
+                )
+            elif kind == "ellipse":
+                rect = stroke.get("rect")
+                if not rect or len(rect) != 4:
+                    continue
+                rx, ry, rw, rh = rect
+                if rw <= 0 or rh <= 0:
+                    continue
+                color = tuple(stroke.get("color", (250, 81, 81)))
+                width = max(1, int(stroke.get("width", 3)))
+                draw.ellipse(
+                    [rx - ox, ry - oy, rx - ox + rw, ry - oy + rh],
+                    outline=color,
+                    width=width,
+                )
+            elif kind == "arrow":
+                start = stroke.get("start")
+                end = stroke.get("end")
+                if not start or not end:
+                    continue
+                width = max(1.5, float(stroke.get("width", 3)))
+                poly = compute_arrow_polygon(start, end, width)
+                if len(poly) < 3:
+                    continue
+                color = tuple(stroke.get("color", (250, 81, 81)))
+                local_poly = [(px - ox, py - oy) for px, py in poly]
+                draw.polygon(local_poly, fill=color)
+            elif kind == "mosaic":
+                block = max(4, int(stroke.get("block", 12)))
+                cells = stroke.get("cells")
+                if cells:
+                    for cell in cells:
+                        cx, cy, r, g, b = cell
+                        x0 = int(cx) - ox
+                        y0 = int(cy) - oy
+                        if x0 + block <= 0 or x0 >= img_w or y0 + block <= 0 or y0 >= img_h:
+                            continue
+                        draw.rectangle(
+                            [x0, y0, x0 + block - 1, y0 + block - 1],
+                            fill=(int(r), int(g), int(b)),
+                        )
+                else:
+                    pts = stroke.get("points") or []
+                    radius = max(block // 2, int(stroke.get("radius", 18)))
+                    r_sq = radius * radius
+                    seen = set()
+                    for idx, pt in enumerate(pts):
+                        p0 = pts[idx - 1] if idx > 0 else pt
+                        x0, y0 = p0[0] - ox, p0[1] - oy
+                        x1, y1 = pt[0] - ox, pt[1] - oy
+                        steps = max(1, int(math.ceil(math.hypot(x1 - x0, y1 - y0) / max(2.0, block * 0.5))))
+                        for s_i in range(steps + 1):
+                            t = s_i / steps
+                            mx = x0 + (x1 - x0) * t
+                            my = y0 + (y1 - y0) * t
+                            gx0 = int(math.floor((mx - radius) / block))
+                            gx1 = int(math.floor((mx + radius) / block))
+                            gy0 = int(math.floor((my - radius) / block))
+                            gy1 = int(math.floor((my + radius) / block))
+                            for gx in range(gx0, gx1 + 1):
+                                bx = gx * block
+                                dx = (bx + block * 0.5) - mx
+                                if dx * dx > r_sq:
+                                    continue
+                                for gy in range(gy0, gy1 + 1):
+                                    if (gx, gy) in seen:
+                                        continue
+                                    by = gy * block
+                                    dy = (by + block * 0.5) - my
+                                    if dx * dx + dy * dy > r_sq:
+                                        continue
+                                    if bx + block <= 0 or bx >= img_w or by + block <= 0 or by >= img_h:
+                                        continue
+                                    seen.add((gx, gy))
+                                    sx = max(0, min(img_w - 1, int(bx + block * 0.5)))
+                                    sy = max(0, min(img_h - 1, int(by + block * 0.5)))
+                                    sample = img.getpixel((sx, sy))
+                                    fill_rgb = sample[:3] if isinstance(sample, tuple) else sample
+                                    draw.rectangle(
+                                        [bx, by, bx + block - 1, by + block - 1],
+                                        fill=fill_rgb,
+                                    )
+            elif kind == "text":
+                text = str(stroke.get("text") or "")
+                pos = stroke.get("pos")
+                if not text or not pos:
+                    continue
+                color = tuple(stroke.get("color", (250, 81, 81)))
+                font = _load_snip_pil_font(int(stroke.get("size", 20)))
+                draw.multiline_text(
+                    (int(pos[0]) - ox, int(pos[1]) - oy),
+                    text,
+                    fill=color,
+                    font=font,
+                )
+
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         return buf.getvalue()
     except Exception:
-        logger.exception("画笔笔迹合成失败")
+        logger.exception("标注合成失败")
         return png
 
 

@@ -46,8 +46,93 @@ def _is_image_file(path):
     return ext in ['.png', '.jpg', '.jpeg', '.gif', '.webp']
 
 
+def decode_text_bytes(raw: bytes, *, truncated: bool = False):
+    """解码文本字节，兼容 UTF-32/UTF-16/UTF-8 BOM、UTF-8 与 GBK。
+
+    返回 (text, tag)：
+    - 若判定为二进制（如非 UTF-16/UTF-32 却含 NUL 字节），返回 (None, "binary")；
+    - 若非二进制但无法按受支持编码解码，返回 (None, "unknown")；
+    - 成功时返回 (decoded_str, tag)，UTF-8 为 ""，其余为 "(GBK)" / "(UTF-16)" / "(UTF-32)"。
+    """
+    if not raw:
+        return "", ""
+
+    # 1) UTF-32 BOM（需先于 UTF-16LE 检测，因 \xff\xfe\x00\x00 前两字节与 UTF-16LE 重合）
+    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        buf = raw[: len(raw) - (len(raw) % 4)] if truncated else raw
+        try:
+            decoded = buf.decode("utf-32")
+            if "\x00" not in decoded:
+                return decoded, "(UTF-32)"
+        except UnicodeDecodeError:
+            pass
+        return None, "binary"
+
+    # 2) UTF-16 BOM（Windows PowerShell `>` 重定向等场景常见 UTF-16LE）
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        buf = raw[: len(raw) - (len(raw) % 2)] if truncated else raw
+        try:
+            decoded = buf.decode("utf-16")
+            if "\x00" not in decoded:
+                return decoded, "(UTF-16)"
+        except UnicodeDecodeError:
+            pass
+        return None, "binary"
+
+    # 3) 非 UTF-16/UTF-32 却包含 NUL 字节 → 判定为二进制
+    if b"\x00" in raw:
+        return None, "binary"
+
+    # 4) UTF-8 (含 BOM 剥离) / GBK
+    if raw.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw.decode("utf-8-sig"), ""
+        except UnicodeDecodeError:
+            if truncated:
+                return raw.decode("utf-8-sig", errors="replace"), ""
+
+    for encoding, tag in (("utf-8", ""), ("gbk", "(GBK)"), ("gb18030", "(GB18030)")):
+        try:
+            return raw.decode(encoding), tag
+        except UnicodeDecodeError:
+            continue
+
+    # 5) 混编文本逐行容错解码（Windows 终端/任务日志常见第一行 GBK、子进程输出 UTF-8）
+    # 先确认非二进制控制字节垃圾：剔除常规空白/转义控制符后若控制字符占比 > 3% 拒判文本。
+    sample = raw[:8192]
+    ctrl_count = sum(
+        1 for b in sample
+        if b < 0x20 and b not in (0x08, 0x09, 0x0A, 0x0C, 0x0D, 0x1B)
+    )
+    if sample and ctrl_count / len(sample) > 0.03:
+        return None, "binary"
+
+    decoded_lines = []
+    for line in raw.splitlines(keepends=True):
+        line_text = None
+        for enc in ("utf-8", "gbk", "gb18030"):
+            try:
+                line_text = line.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if line_text is None:
+            u8 = line.decode("utf-8", errors="replace")
+            g18 = line.decode("gb18030", errors="replace")
+            line_text = u8 if u8.count("\ufffd") <= g18.count("\ufffd") else g18
+        decoded_lines.append(line_text)
+    mixed = "".join(decoded_lines)
+    if mixed and (truncated or mixed.count("\ufffd") / max(len(mixed), 1) <= 0.05):
+        return mixed, "(混编)"
+
+    return None, "unknown"
+
+
 def _looks_binary(data):
-    return b"\x00" in data[:8192]
+    if not data:
+        return False
+    text, tag = decode_text_bytes(data[:8192], truncated=len(data) > 8192)
+    return text is None and tag == "binary"
 
 
 def _load_image_compression_config():
@@ -309,33 +394,19 @@ def parse_user_input(text, explicit_paths=None, session_id=None):
                 truncated = len(raw) > MAX_TEXT_BYTES
                 raw = raw[:MAX_TEXT_BYTES]
 
-                if _looks_binary(raw):
-                    text_content += (
-                        f"\n\n[附带文件: {os.path.basename(file_path)}]\n"
-                        f"路径: {os.path.abspath(file_path)}\n"
-                        "（该文件为二进制格式（如 PDF/Word/Excel/zip），无法直接内联内容。"
-                        "如需读取内容，请使用可用工具（如运行 Python 脚本调用相应解析库）解析该文件。）\n"
-                    )
-                    attached_msgs.append(f"📎 已附加文件路径（二进制，模型可用工具读取）: {os.path.basename(file_path)}")
+                content, enc_tag = decode_text_bytes(raw, truncated=truncated)
+                if content is None:
+                    if enc_tag == "binary":
+                        text_content += (
+                            f"\n\n[附带文件: {os.path.basename(file_path)}]\n"
+                            f"路径: {os.path.abspath(file_path)}\n"
+                            "（该文件为二进制格式（如 PDF/Word/Excel/zip），无法直接内联内容。"
+                            "如需读取内容，请使用可用工具（如运行 Python 脚本调用相应解析库）解析该文件。）\n"
+                        )
+                        attached_msgs.append(f"📎 已附加文件路径（二进制，模型可用工具读取）: {os.path.basename(file_path)}")
+                        continue
+                    attached_msgs.append(f"⚠️ 无法解码的文本文件（疑似二进制），已跳过: {os.path.basename(file_path)}")
                     continue
-
-                try:
-                    content = raw.decode("utf-8")
-                    enc_tag = ""
-                except UnicodeDecodeError:
-                    try:
-                        content = raw.decode("gbk")
-                        enc_tag = "(GBK)"
-                    except UnicodeDecodeError:
-                        if not truncated:
-                            attached_msgs.append(f"⚠️ 无法解码的文本文件（疑似二进制），已跳过: {os.path.basename(file_path)}")
-                            continue
-                        utf8_guess = raw.decode("utf-8", errors="replace")
-                        gbk_guess = raw.decode("gbk", errors="replace")
-                        if utf8_guess.count("\ufffd") <= gbk_guess.count("\ufffd"):
-                            content, enc_tag = utf8_guess, ""
-                        else:
-                            content, enc_tag = gbk_guess, "(GBK)"
 
                 if truncated:
                     content += "\n... (⚠️ 文件超过 200KB，内容已截断)"
@@ -381,3 +452,168 @@ def sanitize_session_title(text):
         return text or ""
     text = SESSION_REF_PATTERN.sub(lambda m: m.group(1), str(text))
     return text.replace("{", "").replace("}", "")
+
+
+_ATTACH_BLOCK_SPLIT_RE = re.compile(
+    r"(?:^|\n\n)(?=\[附带(?:上下文|文件|图片文件): [^\n\]]+\])"
+)
+_ATTACH_HEADER_RE = re.compile(r"^\[附带(上下文|文件|图片文件): ([^\n\]]+)\]")
+_ATTACH_PATH_LINE_RE = re.compile(r"^(?:路径|完整路径): ([^\n]+)", re.MULTILINE)
+_FOLDED_IMAGE_BLOCK_RE = re.compile(r"^\[图片已折叠以节省 Token(?:；原图路径:\s*([^\]]+))?\]$")
+_DEFAULT_FILE_PROMPT = "请分析附带的文件。"
+
+
+def _parse_text_attachment_blocks(text: str, *, has_inline_images: bool = False):
+    """拆分用户消息文本中的附件块，返回 (干净正文, 附件元数据列表, 是否有图片块)。"""
+    if not isinstance(text, str) or "[附带" not in text:
+        return text, [], False
+
+    match = _ATTACH_BLOCK_SPLIT_RE.search(text)
+    if not match:
+        return text, [], False
+
+    leading = text[: match.start()].strip()
+    suffix = text[match.start() :].lstrip("\n")
+    raw_blocks = re.split(r"\n\n(?=\[附带(?:上下文|文件|图片文件): [^\n\]]+\])", suffix)
+
+    attachments = []
+    had_image_marker = False
+    for block in raw_blocks:
+        header = _ATTACH_HEADER_RE.match(block)
+        if not header:
+            continue
+        kind, raw_name = header.group(1), header.group(2).strip()
+        name = os.path.basename(raw_name) or raw_name
+        ext = os.path.splitext(name)[1].lstrip(".").lower()
+
+        if kind == "图片文件":
+            had_image_marker = True
+            if has_inline_images:
+                continue
+            path = ""
+            m_path = _ATTACH_PATH_LINE_RE.search(block)
+            if m_path:
+                raw_path = m_path.group(1).strip()
+                # 去掉 `（需要改图/垫图时…）` 提示尾部
+                raw_path = re.sub(r"（[^）]*）\s*$", "", raw_path).strip()
+                path = raw_path
+            size = None
+            if path:
+                try:
+                    if os.path.isfile(path):
+                        size = os.path.getsize(path)
+                except OSError:
+                    size = None
+            attachments.append({
+                "name": name,
+                "ext": ext,
+                "size": size,
+                "path": path,
+                "kind": "image",
+            })
+        elif kind == "文件":
+            path = ""
+            m_path = _ATTACH_PATH_LINE_RE.search(block)
+            if m_path:
+                path = m_path.group(1).strip()
+            size = None
+            if path:
+                try:
+                    if os.path.isfile(path):
+                        size = os.path.getsize(path)
+                except OSError:
+                    size = None
+            attachments.append({
+                "name": name,
+                "ext": ext,
+                "size": size,
+                "path": path,
+                "kind": "file",
+            })
+        elif kind == "上下文":
+            size = None
+            inline_content = None
+            fence_start = block.find("```\n")
+            if fence_start != -1:
+                body_start = fence_start + 4
+                fence_end = block.rfind("\n```")
+                if fence_end >= body_start:
+                    body = block[body_start:fence_end]
+                    if "文件超过 200KB，内容已截断" not in body:
+                        size = len(body.encode("utf-8"))
+                    inline_content = body
+            att_item = {
+                "name": name,
+                "ext": ext,
+                "size": size,
+                "path": "",
+                "kind": "file",
+            }
+            if inline_content is not None:
+                att_item["inline_content"] = inline_content
+            attachments.append(att_item)
+
+    if leading == _DEFAULT_FILE_PROMPT and (attachments or had_image_marker or has_inline_images):
+        leading = ""
+    return leading, attachments, had_image_marker
+
+
+def extract_user_message_display(content):
+    """供 GUI 历史加载使用：剥离 `[附带上下文/文件/图片文件: ...]` 块并返回结构化附件清单。
+
+    绝不修改数据库原始正文，也不影响发往 LLM 的消息构造。
+    """
+    if isinstance(content, str):
+        clean_text, attachments, _ = _parse_text_attachment_blocks(content)
+        return clean_text, attachments
+
+    if isinstance(content, list):
+        from core.agent_service import strip_context_suffix
+
+        has_inline_images = any(
+            isinstance(b, dict) and b.get("type") == "image_url"
+            for b in content
+        )
+        attachments = []
+        seen_paths: set[str] = set()
+        cleaned_blocks = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                raw_text = strip_context_suffix(str(block.get("text") or ""))
+                folded_m = _FOLDED_IMAGE_BLOCK_RE.match(raw_text.strip())
+                if folded_m:
+                    folded_path = (folded_m.group(1) or "").strip()
+                    norm_key = os.path.normcase(folded_path) if folded_path else ""
+                    if folded_path and norm_key not in seen_paths:
+                        seen_paths.add(norm_key)
+                        name = os.path.basename(folded_path) or folded_path
+                        ext = os.path.splitext(name)[1].lstrip(".").lower()
+                        size = None
+                        try:
+                            if os.path.isfile(folded_path):
+                                size = os.path.getsize(folded_path)
+                        except OSError:
+                            size = None
+                        attachments.append({
+                            "name": name,
+                            "ext": ext,
+                            "size": size,
+                            "path": folded_path,
+                            "kind": "image",
+                        })
+                    continue
+                clean_text, block_atts, _ = _parse_text_attachment_blocks(
+                    raw_text, has_inline_images=has_inline_images
+                )
+                for att in block_atts:
+                    p = str(att.get("path") or "")
+                    if p:
+                        seen_paths.add(os.path.normcase(p))
+                    attachments.append(att)
+                if clean_text:
+                    cleaned_blocks.append({**block, "text": clean_text})
+            else:
+                cleaned_blocks.append(block)
+        return cleaned_blocks, attachments
+
+    return content, []

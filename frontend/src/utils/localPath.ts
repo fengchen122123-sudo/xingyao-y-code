@@ -92,6 +92,10 @@ export function isDocxFilePath(path: string): boolean {
   return normalizedExt(path) === 'docx';
 }
 
+export function isXlsxFilePath(path: string): boolean {
+  return normalizedExt(path) === 'xlsx';
+}
+
 export function isPdfFilePath(path: string): boolean {
   return PDF_EXTENSIONS.has(normalizedExt(path));
 }

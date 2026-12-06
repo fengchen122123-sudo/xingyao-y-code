@@ -98,7 +98,7 @@ def test_accept_edits_still_asks_sandbox_outside_access(
     assert asked == ["sandbox_outside_access"]
 
 
-def test_full_mode_still_asks_sandbox_outside_access(
+def test_full_mode_auto_allows_sandbox_outside_access(
     interactive_env, clean_permission_state, monkeypatch
 ):
     monkeypatch.setattr(llm.app_context, "get_permission_mode", lambda: "full")
@@ -108,7 +108,100 @@ def test_full_mode_still_asks_sandbox_outside_access(
     assert llm.check_permission_and_ask(
         "sandbox_outside_access", {"path": "D:/outside/x.txt", "operation": "read_file"}
     ) is True
+    assert asked == []
+
+
+def test_plan_mode_opens_readonly_sandbox_and_denies_all_mutations(
+    interactive_env, clean_permission_state, monkeypatch, tmp_path
+):
+    from core import ai_output_paths
+    from core.permission_terminal import authorize_tool_call
+
+    monkeypatch.setattr(llm.app_context, "get_permission_mode", lambda: "plan")
+    ai_dir = tmp_path / "ai_out"
+    ai_dir.mkdir()
+    monkeypatch.setattr(ai_output_paths, "is_ai_output_write_target", lambda _p: True)
+
+    asked, requests = [], []
+    _auto_answer_broker(monkeypatch, 0, asked, requests)
+
+    # 工作区外只读自动放行（沙盒默认放开）
+    read_res = authorize_tool_call(
+        "sandbox_outside_access",
+        {"path": "D:/outside/doc.md", "operation": "read_file"},
+        tool_spec=None,
+    )
+    assert read_res.allowed is True
+    assert asked == []
+
+    # 工作区外写入 / AI 输出目录写入 / 删除 / 变更命令一律直接硬拒绝
+    write_outside = authorize_tool_call(
+        "sandbox_outside_access",
+        {"path": "D:/outside/doc.md", "operation": "write_file"},
+        tool_spec=None,
+    )
+    assert write_outside.allowed is False
+    assert write_outside.reason == "plan_mutation_denied"
+
+    write_ai_dir = authorize_tool_call(
+        "write_file",
+        {"file_path": str(ai_dir / "note.md"), "content": "hi"},
+        tool_spec=None,
+    )
+    assert write_ai_dir.allowed is False
+    assert write_ai_dir.reason == "plan_mutation_denied"
+
+    delete_res = authorize_tool_call(
+        "delete_file",
+        {"file_path": str(tmp_path / "x.txt")},
+        tool_spec=None,
+    )
+    assert delete_res.allowed is False
+    assert delete_res.reason == "plan_mutation_denied"
+
+    cmd_res = authorize_tool_call(
+        "execute_command",
+        {"command": "mkdir test_dir"},
+        tool_spec=None,
+    )
+    assert cmd_res.allowed is False
+    assert cmd_res.reason == "plan_mutation_denied"
+    assert asked == []
+
+
+def test_full_mode_still_requires_confirmation_for_credential_write(
+    interactive_env, clean_permission_state, monkeypatch
+):
+    from core.memory_kairos import YCODE_DIR
+
+    monkeypatch.setattr(llm.app_context, "get_permission_mode", lambda: "full")
+    asked, requests = [], []
+    _auto_answer_broker(monkeypatch, 0, asked, requests)
+
+    assert llm.check_permission_and_ask(
+        "sandbox_outside_access",
+        {"path": str(YCODE_DIR / "config.json"), "operation": "write_file"},
+    ) is True
     assert asked == ["sandbox_outside_access"]
+    assert len(requests[0].options) == 2
+
+
+def test_legacy_config_allow_outside_workspace_ignored_in_confirm_mode(
+    interactive_env, clean_permission_state, monkeypatch
+):
+    monkeypatch.setattr(llm.app_context, "get_permission_mode", lambda: "confirm")
+    monkeypatch.setattr(
+        "core.model_manager.load_config",
+        lambda: {"allow_outside_workspace": True},
+    )
+    asked, requests = [], []
+    _auto_answer_broker(monkeypatch, 0, asked, requests)
+
+    assert llm.check_permission_and_ask(
+        "sandbox_outside_access", {"path": "D:/outside/x.txt", "operation": "read_file"}
+    ) is True
+    assert asked == ["sandbox_outside_access"]
+    assert len(requests[0].options) == 3
 
 
 def test_sandbox_outside_access_third_option_sets_session_bypass(
@@ -322,15 +415,68 @@ def test_shell_override_never_reuses_default_shell_command_allowlist(
     llm._grant_command_add(("git", "push"))
 
     asked, requests = [], []
-    _auto_answer_broker(monkeypatch, 0, asked, requests)
+    _auto_answer_broker(monkeypatch, 2, asked, requests)
 
     assert llm.check_permission_and_ask(
         "execute_command",
         {"command": "git push origin dev", "shell_id": "cmd"},
     ) is True
     assert asked == ["execute_command"]
-    assert len(requests[0].options) == 2
+    # 支持允许本次 / 拒绝 / 本任务同类操作放行，但绝不支持加入项目持久化白名单
+    assert requests[0].option_keys == ("allow_once", "deny", "allow_task")
     assert requests[0].arguments["shell_id"] == "cmd"
+
+    # 同 shell + 同命令在本任务内自动放行
+    assert llm.check_permission_and_ask(
+        "execute_command",
+        {"command": "git push origin dev", "shell_id": "cmd"},
+    ) is True
+    assert len(asked) == 1
+
+    # 换 shell_id 仍必须重新确认
+    assert llm.check_permission_and_ask(
+        "execute_command",
+        {"command": "git push origin dev", "shell_id": "pwsh"},
+    ) is True
+    assert len(asked) == 2
+
+
+def test_all_other_tools_support_allow_once_and_allow_task(
+    interactive_env, clean_permission_state, monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(llm.app_context, "get_permission_mode", lambda: "confirm")
+    llm.check_session_reset()
+
+    asked, requests = [], []
+    _auto_answer_broker(monkeypatch, 2, asked, requests)
+
+    assert llm.check_permission_and_ask(
+        "delete_file",
+        {"file_path": str(tmp_path / "a.txt")},
+    ) is True
+    assert asked == ["delete_file"]
+    assert requests[0].option_keys == ("allow_once", "deny", "allow_task")
+
+    # 选了本任务同类操作放行后，同会话内再次调用自动放行
+    assert llm.check_permission_and_ask(
+        "delete_file",
+        {"file_path": str(tmp_path / "b.txt")},
+    ) is True
+    assert asked == ["delete_file"]
+
+    # 插件 / MCP 等任意工具也提供本任务放行
+    assert llm.check_permission_and_ask(
+        "mcp_srv__deploy",
+        {"env": "staging"},
+    ) is True
+    assert asked == ["delete_file", "mcp_srv__deploy"]
+    assert requests[1].option_keys == ("allow_once", "deny", "allow_task")
+    assert llm.check_permission_and_ask(
+        "mcp_srv__deploy",
+        {"env": "prod"},
+    ) is True
+    assert asked == ["delete_file", "mcp_srv__deploy"]
 
 
 def test_inline_exec_command_always_allow_is_session_exact_only(
@@ -444,7 +590,7 @@ def _bare_bridge():
     return bridge
 
 
-def test_gui_set_sandbox_enabled_writes_config(monkeypatch):
+def test_gui_set_sandbox_enabled_is_deprecated_and_does_not_write_config(monkeypatch):
     import config
 
     saved = {}
@@ -452,12 +598,9 @@ def test_gui_set_sandbox_enabled_writes_config(monkeypatch):
 
     bridge = _bare_bridge()
     res = bridge.set_sandbox_enabled(True)
-    assert res["ok"] is True
-    assert saved.get("allow_outside_workspace") is True
-
-    res = bridge.set_sandbox_enabled(False)
-    assert res["ok"] is True
-    assert saved.get("allow_outside_workspace") is False
+    assert res["ok"] is False
+    assert "完全访问" in res["msg"]
+    assert saved == {}
 
 
 def _make_request(function_name, options):

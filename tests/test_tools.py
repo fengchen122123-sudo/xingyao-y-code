@@ -1816,20 +1816,20 @@ def test_skill_markdown_is_trusted_for_read_only(tmp_path, monkeypatch):
     assert skills_mod.is_trusted_path(str(skill_file))
 
 
-def test_outside_workspace_allowed_reads_config(monkeypatch):
+def test_outside_workspace_allowed_follows_permission_mode(monkeypatch):
+    from core import app_context
     import core.tools as tools_mod
 
+    tools_mod._clear_sandbox_state_for_tests()
     monkeypatch.setattr(
         "core.model_manager.load_config",
         lambda: {"allow_outside_workspace": True},
     )
-    assert tools_mod._outside_workspace_allowed() is True
-
-    monkeypatch.setattr(
-        "core.model_manager.load_config",
-        lambda: {},
-    )
+    monkeypatch.setattr(app_context, "get_permission_mode", lambda: "confirm")
     assert tools_mod._outside_workspace_allowed() is False
+
+    monkeypatch.setattr(app_context, "get_permission_mode", lambda: "full")
+    assert tools_mod._outside_workspace_allowed() is True
 
 
 def test_search_news_no_results_returns_error_prefix(monkeypatch):
