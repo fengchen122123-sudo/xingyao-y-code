@@ -374,9 +374,3 @@ class TestBloatPruning:
         assert "('packaging/prompts.bin', '.')" in spec_text
         assert "('system_prompt_secretary_gui.md', '.')" not in spec_text
         assert "'win32gui'" in spec_text
-        setup_spec_text = (root / 'ycode_setup.spec').read_text(encoding='utf-8')
-        # 安装向导只播种干净的 config.json，从不写提示词；三份 md 已从向导
-        # 产物移除，避免明文提示词成为逆向取用的最短路径。
-        assert "('system_prompt_secretary_gui.md', '.')" not in setup_spec_text
-        assert "('system_prompt_gui.md', '.')" not in setup_spec_text
-        assert "('system_prompt.md', '.')" not in setup_spec_text

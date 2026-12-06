@@ -770,8 +770,9 @@ xingyao-y-code/
 ├── build_release.py        # Windows release build pipeline
 ├── publish_release.py      # Release upload script
 ├── ycode.spec              # PyInstaller spec for both entry points
-├── ycode_setup.py          # Windows install wizard (classic style, user/machine scopes)
-├── ycode_setup.spec        # Install wizard build spec (reference for manual builds)
+├── packaging/              # Inno Setup 6 installer config & license
+│   ├── ycode_inno.iss      # Inno Setup 6 installer script (GUI + CLI)
+│   └── LICENSE_DISCLAIMER.txt # Full disclaimer shown in the installer wizard
 ├── ycode_uninstall.py      # Windows uninstall wizard (classic-style GUI)
 ├── ycode_uninstall.spec    # Uninstall wizard build spec
 └── README.md               # Chinese version (this is README.en.md)

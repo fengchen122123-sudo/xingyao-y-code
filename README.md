@@ -790,8 +790,9 @@ xingyao-y-code/
 ├── build_release.py        # Windows 发布打包流水线
 ├── publish_release.py      # 发布上传脚本
 ├── ycode.spec              # PyInstaller 双主程序打包 spec
-├── ycode_setup.py          # Windows 安装向导（经典样式，user/machine 双范围）
-├── ycode_setup.spec        # 安装向导打包 spec（开发者手动构建参考用）
+├── packaging/              # Inno Setup 6 安装包配置与许可条款
+│   ├── ycode_inno.iss      # Inno Setup 6 安装脚本（GUI + CLI）
+│   └── LICENSE_DISCLAIMER.txt # 安装向导展示的完整免责条款
 ├── ycode_uninstall.py      # Windows 卸载向导（经典样式 GUI）
 ├── ycode_uninstall.spec    # 卸载向导打包 spec
 └── README.md               # 本文件（英文版 README.en.md）
