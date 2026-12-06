@@ -147,10 +147,10 @@ def test_server_rejection_clears_saved_session(store, monkeypatch):
     assert not store.exists()
 
 
-def test_keepalive_interval_defaults_to_25_minutes(monkeypatch):
+def test_keepalive_interval_defaults_to_10_minutes(monkeypatch):
     monkeypatch.delenv("YCODE_TR_KEEPALIVE_MINUTES", raising=False)
 
-    assert auth._keepalive_interval_seconds() == 25 * 60
+    assert auth._keepalive_interval_seconds() == 10 * 60
 
 
 def test_keepalive_interval_can_be_disabled(monkeypatch):
@@ -174,3 +174,61 @@ def test_ensure_keepalive_is_idempotent(store, monkeypatch):
 
     assert first is not None and first.is_alive()
     assert auth._KEEPALIVE_THREAD is first
+
+
+def test_cookie_digest_tracks_expires_and_load_preserves_expires(store):
+    import time
+
+    t1 = int(time.time()) + 1800
+    t2 = t1 + 1800
+    auth._save_session_if_changed(_client(("tr_session", "same", t1)))
+    first_raw = store.read_text(encoding="utf-8")
+
+    auth._save_session_if_changed(_client(("tr_session", "same", t2)))
+    second_raw = store.read_text(encoding="utf-8")
+    assert second_raw != first_raw
+
+    fresh = auth.httpx.Client()
+    assert auth._load_session(fresh) is True
+    restored = [c for c in fresh.cookies.jar if c.name == "tr_session"]
+    assert len(restored) == 1
+    assert restored[0].expires == t2
+
+
+def test_save_session_atomic_write_leaves_no_tmp_files(store):
+    auth._save_session(_client(("tr_session", "v1", None)))
+
+    assert store.exists()
+    leftover = [p for p in store.parent.iterdir() if p.name.endswith(".tmp")]
+    assert leftover == []
+
+
+def test_keepalive_loop_retries_sooner_on_transient_failure(monkeypatch):
+    waits: list[float] = []
+    calls = {"n": 0}
+    clock = [10000.0]
+    monkeypatch.setattr(auth, "_STATE", {"logged_in": True, "restored": False})
+    monkeypatch.setattr(auth.time, "time", lambda: clock[0])
+
+    def _fake_wait(timeout):
+        waits.append(timeout)
+        if len(waits) >= 3:
+            return True
+        clock[0] += 600.0 if len(waits) == 1 else 60.0
+        return False
+
+    def _fake_health(force=False):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"ok": False, "logged_in": True, "reason": auth._HEALTH_REASON_NETWORK}
+        return {"ok": True, "logged_in": True, "reason": ""}
+
+    monkeypatch.setattr(auth._KEEPALIVE_STOP, "wait", _fake_wait)
+    monkeypatch.setattr(auth, "session_health", _fake_health)
+
+    auth._keepalive_loop(600.0)
+
+    # 第二次在仅过去 60s（而非 600s）时即触发重试
+    assert calls["n"] == 2
+    assert len(waits) == 3
+    assert all(w <= 30.0 for w in waits)

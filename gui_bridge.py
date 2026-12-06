@@ -13540,9 +13540,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             health = tokenrhythm_auth.session_health() or {}
             if bool(health.get("ok")):
                 return None
-            logger.warning(
-                "基元律动会话不可用，已拦截发消息：%s", str(health.get("reason") or "")
-            )
+            reason = str(health.get("reason") or "")
+            if reason == getattr(tokenrhythm_auth, "_HEALTH_REASON_NETWORK", ""):
+                logger.warning("基元律动会话校验遇到网络/服务临时异常，本次放行：%s", reason)
+                return None
+            logger.warning("基元律动会话不可用，已拦截发消息：%s", reason)
             return {"ok": False, "msg": self._TR_NEED_LOGIN_MSG, "need_login": True}
         except Exception:
             logger.warning("基元律动会话守门校验失败，本次放行", exc_info=True)

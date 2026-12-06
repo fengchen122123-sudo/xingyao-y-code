@@ -968,3 +968,22 @@ def test_login_sync_and_logout_emit_tr_auth_changed(monkeypatch):
         "user": None,
         "settings": SETTINGS,
     }
+
+
+def test_send_message_fails_open_when_tr_session_health_is_network_error(monkeypatch):
+    bridge, spawned = _make_send_bridge(monkeypatch)
+    monkeypatch.setattr(tr_auth, "binding_active", lambda: True)
+    monkeypatch.setattr(
+        tr_auth,
+        "session_health",
+        lambda force=False: {
+            "ok": False,
+            "logged_in": True,
+            "reason": tr_auth._HEALTH_REASON_NETWORK,
+        },
+    )
+
+    result = bridge.send_user_message("你好", model_id="tr/m1")
+
+    assert result == {"ok": True}
+    assert len(spawned) == 1
