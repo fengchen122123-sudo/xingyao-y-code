@@ -2970,8 +2970,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.handleBridgeEvent(event);
       };
 
-      // 启动画面最少展示时长：后端太快时避免一闪而过
-      const SPLASH_MIN_MS = 900;
+      // 启动画面最少展示时长：后端太快时避免一闪而过；托盘快速唤醒（fast_open=1）跳过人工延时
+      const SPLASH_MIN_MS =
+        typeof window !== 'undefined' && (window as any).__ycFastOpen ? 0 : 900;
       const splashStart = Date.now();
       const finishSplash = async () => {
         const remain = SPLASH_MIN_MS - (Date.now() - splashStart);

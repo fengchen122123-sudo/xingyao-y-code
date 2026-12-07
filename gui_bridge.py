@@ -1659,6 +1659,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         self._lan_server = None
         # 保护 _lan_server 惰性创建的双检锁：并发（启动后台线程 + 用户点二维码）时不得创建两个实例
         self._lan_lock = threading.Lock()
+        self._local_gateway = None
+        self._ws_event_primary = False
         self._mcp_server = None
         self._mcp_server_lock = threading.Lock()
         self._feishu_service = None
@@ -2082,6 +2084,12 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 "窗口关闭请求已受理（前端标题栏按钮）：has_running_work=%s tray_available=%s",
                 has_running, tray_available,
             )
+            if getattr(self, "_ws_event_primary", False):
+                gw = getattr(self, "_local_gateway", None)
+                if gw is None or gw.client_count() == 0:
+                    logger.warning("关闭窗口时无在线 WS 客户端接收确认弹窗，直接执行兜底退出")
+                    self._lifecycle_exit()
+                    return {"ok": True, "fallback_exit": True}
             self.emit_event("close_requested", {
                 "has_running_work": has_running,
                 "tray_available": tray_available,
@@ -2216,6 +2224,17 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             shutdown_all_schedulers()
         except Exception:
             logger.exception("退出时停止计划调度器失败")
+
+        try:
+            if getattr(self, "_local_gateway", None) is not None:
+                self._local_gateway.stop()
+        except Exception:
+            logger.exception("退出时停止本地统一网关失败")
+
+        try:
+            media_server.detach_gateway()
+        except Exception:
+            logger.debug("退出时解绑媒体网关失败", exc_info=True)
 
         try:
             if self._lan_server is not None:
@@ -3475,6 +3494,40 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         except Exception:
             logger.debug("桌宠提示转发失败", exc_info=True)
 
+    def attach_local_gateway(self, gateway, *, ws_event_primary: bool = True) -> None:
+        """绑定本地统一 HTTP/WS 网关，并可选将事件主通道切换为 WS（停用 evaluate_js）。"""
+        self._local_gateway = gateway
+        self._ws_event_primary = bool(ws_event_primary)
+
+    def open_in_local_browser(self) -> Dict[str, Any]:
+        """生成一次性免密交换码并在系统默认浏览器中打开本机完整桌面 UI。"""
+        gw = getattr(self, "_local_gateway", None)
+        if gw is None or not getattr(gw, "port", 0):
+            return {"ok": False, "msg": "本地网关尚未启动"}
+        try:
+            import webbrowser
+
+            code = gw.create_browser_login_code()
+            url = f"http://127.0.0.1:{gw.port}/auth/exchange?code={code}"
+            webbrowser.open(url)
+            return {"ok": True, "url": f"http://127.0.0.1:{gw.port}/"}
+        except Exception as e:
+            logger.warning("打开系统浏览器失败: %s", e)
+            return {"ok": False, "msg": str(e)}
+
+    def push_dropped_paths(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """由外部桌面壳转发系统拖放文件真实路径并经 WS 推送给前端。"""
+        clean_items = [
+            {"name": str(it.get("name") or ""), "path": str(it.get("path") or "")}
+            for it in (items or [])
+            if isinstance(it, dict) and str(it.get("path") or "").strip()
+        ]
+        if not clean_items:
+            return {"ok": False, "count": 0}
+        self.store_dropped_paths([it["path"] for it in clean_items])
+        self.emit_event("dropped_paths_push", {"files": clean_items})
+        return {"ok": True, "count": len(clean_items)}
+
     def _emit_raw(self, event_type: str, data: Any):
         if self._shutting_down:
             return
@@ -3484,7 +3537,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         except Exception as e:
             logger.warning("序列化事件 %s 失败: %s", event_type, e)
             return
-        if self._window:
+        local_gw = getattr(self, "_local_gateway", None)
+        if local_gw is not None:
+            local_gw.broadcast(payload, event_type=event_type)
+        if self._window and not getattr(self, "_ws_event_primary", False):
             self._queue_js_payload(payload)
         # 广播到局域网手机客户端（broadcast 内部已吞异常，不影响桌面 JS 派发）；
         # event_type 供 LAN 层判定断线补发白名单（丢事件类别不参与补发）

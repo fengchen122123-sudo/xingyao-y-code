@@ -28,7 +28,7 @@
 
     <div
       v-for="edge in WINDOW_RESIZE_EDGES"
-      v-if="!windowMaximized"
+      v-if="showWindowChrome && !windowMaximized"
       :key="edge"
       class="window-resize-handle"
       :class="`resize-${edge.replace('_', '-')}`"
@@ -371,6 +371,7 @@ import ImageLightbox from './components/ImageLightbox.vue';
 import RemoteDirBrowser from './components/RemoteDirBrowser.vue';
 import Subpage from './components/Subpage.vue';
 import SettingsPage from './components/SettingsPage.vue';
+import { isDesktopShell } from './transport/desktopHost';
 
 type WindowResizeEdge =
   | 'left' | 'right' | 'top' | 'bottom'
@@ -389,6 +390,13 @@ function beginWindowResize(edge: WindowResizeEdge) {
 // 本地不再维护独立 ref 和事件监听。启动时仍需向宿主查询一次初始状态：
 // window_maximize_state 只覆盖启动后的切换，不能表示窗口以最大化状态启动。
 const windowMaximized = computed(() => store.windowMaximized);
+const showWindowChrome = computed(() => {
+  if (typeof window === 'undefined') return true;
+  if ((window as any).__ycTransportActive) {
+    return isDesktopShell.value;
+  }
+  return true;
+});
 
 async function syncInitialWindowMaximized() {
   try {

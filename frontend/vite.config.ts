@@ -15,6 +15,24 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    proxy: {
+      '/ws': {
+        target: `ws://127.0.0.1:${process.env.VITE_BACKEND_PORT || 42002}`,
+        ws: true,
+      },
+      '/media': {
+        target: `http://127.0.0.1:${process.env.VITE_BACKEND_PORT || 42002}`,
+      },
+      '/auth': {
+        target: `http://127.0.0.1:${process.env.VITE_BACKEND_PORT || 42002}`,
+      },
+      '/computer-preview': {
+        target: `http://127.0.0.1:${process.env.VITE_BACKEND_PORT || 42002}`,
+      },
+      '/health': {
+        target: `http://127.0.0.1:${process.env.VITE_BACKEND_PORT || 42002}`,
+      },
+    },
   },
   build: {
     outDir: 'dist',
