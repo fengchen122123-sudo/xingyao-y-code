@@ -434,11 +434,24 @@ def run_ui_shell(
 
         threading.Thread(target=_register_dnd, daemon=True, name="ui-shell-dnd").start()
 
-    webview.start(
-        debug=bool(debug),
-        private_mode=False,
-        storage_path=str(_data_dir() / "webview"),
+    from core.ui_shell_browser import start_ui_shell_browser_agent
+
+    browser_agent = start_ui_shell_browser_agent(
+        window, host=host, port=port, token=token
     )
+
+    try:
+        webview.start(
+            debug=bool(debug),
+            private_mode=False,
+            storage_path=str(_data_dir() / "webview"),
+        )
+    finally:
+        if browser_agent is not None:
+            try:
+                browser_agent.stop()
+            except Exception:
+                logger.debug("关闭 UI 壳内置浏览器代理失败", exc_info=True)
     return 0
 
 

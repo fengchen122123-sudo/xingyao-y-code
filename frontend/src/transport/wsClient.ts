@@ -16,11 +16,13 @@ const NO_TIMEOUT_METHODS = new Set([
   'save_media_image',
   'snip_save_image',
   'screen_snip_start',
+  'browser_pane_automation_endpoint',
 ]);
 const PING_INTERVAL_MS = 15000;
 const LOCAL_BACKOFF_MS = [250, 500, 1000, 2000];
 
 export const wsConnected = ref(false);
+export const helloReceived = ref(false);
 export const clientTrust = ref<ClientTrustLevel>('local_trusted');
 export const capabilities = ref<TransportCapabilities>({
   local_os_dialogs: true,
@@ -207,6 +209,7 @@ function applyHello(data: HelloPayload | undefined): void {
       ...data.capabilities,
     };
   }
+  helloReceived.value = true;
 }
 
 export function callRpc(method: string, args: unknown[] = [], opts?: RpcOptions): Promise<unknown> {
@@ -334,6 +337,7 @@ export function connectLocalWs(onOpen?: () => void): void {
   socket.onclose = (event: CloseEvent) => {
     clearPingTimer();
     wsConnected.value = false;
+    helloReceived.value = false;
     pending.forEach((item) => {
       if (item.timer) clearTimeout(item.timer);
       item.reject(new Error('连接已断开'));
@@ -375,6 +379,7 @@ export function disconnectLocalWs(): void {
   });
   pending.clear();
   wsConnected.value = false;
+  helloReceived.value = false;
 }
 
 export function resetWsClientForTest(): void {

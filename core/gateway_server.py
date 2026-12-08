@@ -129,8 +129,39 @@ class LocalGateway:
 
         self._rpc_pool: Optional[ThreadPoolExecutor] = None
         self._rpc_pool_lock = threading.Lock()
+        from core.ui_shell_browser import UiShellBrowserProxy
+
+        self._shell_browser_proxy = UiShellBrowserProxy(wake_shell=self._wake_ui_shell)
+        self._shell_browser_ws = None
+        self._shell_browser_ws_lock = threading.Lock()
         self._server = None
         self._thread: Optional[threading.Thread] = None
+
+    def _wake_ui_shell(self) -> None:
+        cb = self._on_ui_show
+        if callable(cb):
+            cb()
+
+    def has_shell_browser(self) -> bool:
+        return self._shell_browser_proxy.is_connected()
+
+    def supports_shell_browser(self) -> bool:
+        return sys.platform == "win32" and (
+            self.mode == "desktop_host" or self.has_shell_browser()
+        )
+
+    def get_shell_browser_proxy(
+        self,
+        *,
+        on_state: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_disconnect: Optional[Callable[[], None]] = None,
+    ):
+        self._shell_browser_proxy.set_callbacks(
+            on_state=on_state,
+            on_disconnect=on_disconnect,
+            wake_shell=self._wake_ui_shell,
+        )
+        return self._shell_browser_proxy
 
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self.port}" if self.port else ""
@@ -348,16 +379,62 @@ class LocalGateway:
                         self._outbound_dropped,
                     )
 
-    def _capabilities(self) -> Dict[str, Any]:
+    def _capabilities(self, client_kind: str = "") -> Dict[str, Any]:
+        in_process_window = (
+            self.bridge is not None and getattr(self.bridge, "_window", None) is not None
+        )
+        shell_browser_ok = (
+            client_kind == "desktop_shell" and self.supports_shell_browser()
+        )
         return {
             "local_os_dialogs": True,
-            "embedded_browser": bool(
-                self.bridge is not None and getattr(self.bridge, "_window", None) is not None
-            ),
+            "embedded_browser": bool(in_process_window or shell_browser_ok),
             "screen_snip": True,
             "desktop_pet": True,
             "http_upload": True,
         }
+
+    def _handle_shell_browser_ws(self, ws) -> None:
+        ws_send_lock = threading.Lock()
+
+        def _send_raw(payload: str) -> None:
+            with ws_send_lock:
+                ws.send(payload)
+
+        with self._shell_browser_ws_lock:
+            self._shell_browser_ws = ws
+        try:
+            _send_raw(
+                json.dumps(
+                    {
+                        "type": "hello",
+                        "role": "ui_shell_browser",
+                        "boot_id": PROCESS_BOOT_ID,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        except Exception:
+            with self._shell_browser_ws_lock:
+                if self._shell_browser_ws is ws:
+                    self._shell_browser_ws = None
+            return
+        conn_id = self._shell_browser_proxy.attach_connection(_send_raw)
+        try:
+            for raw in ws:
+                try:
+                    msg = json.loads(raw)
+                except Exception:
+                    continue
+                if isinstance(msg, dict):
+                    self._shell_browser_proxy.handle_message(msg)
+        except Exception:
+            logger.debug("UI 壳内置浏览器 WS 循环退出", exc_info=True)
+        finally:
+            with self._shell_browser_ws_lock:
+                if self._shell_browser_ws is ws:
+                    self._shell_browser_ws = None
+            self._shell_browser_proxy.detach_connection(conn_id)
 
     def _handle_ws(self, ws) -> None:
         conn_id = id(ws)
@@ -396,6 +473,16 @@ class LocalGateway:
                 if isinstance(msg.get("last_boot_id"), str):
                     last_boot_id = msg.get("last_boot_id").strip() or None
 
+            if client_kind == "ui_shell_browser":
+                if not token_ok:
+                    try:
+                        ws.close(code=4403, reason="local token required")
+                    except Exception:
+                        pass
+                    return
+                self._handle_shell_browser_ws(ws)
+                return
+
             self._register_and_collect_replay(ws)
             self._send_control(
                 ws,
@@ -405,7 +492,7 @@ class LocalGateway:
                     "trust": ClientTrust.LOCAL_TRUSTED,
                     "client_kind": client_kind,
                     "protocol_version": 2,
-                    "capabilities": self._capabilities(),
+                    "capabilities": self._capabilities(client_kind),
                 },
             )
             if last_boot_id is not None or last_seq is not None:
@@ -806,6 +893,15 @@ class LocalGateway:
             raise
 
     def stop(self) -> None:
+        with self._shell_browser_ws_lock:
+            shell_ws = self._shell_browser_ws
+            self._shell_browser_ws = None
+        if shell_ws is not None:
+            try:
+                shell_ws.close()
+            except Exception:
+                pass
+        self._shell_browser_proxy.close_all()
         for ws in list(self._outbound_queues):
             self._shutdown_outbound(ws)
         with self._rpc_pool_lock:

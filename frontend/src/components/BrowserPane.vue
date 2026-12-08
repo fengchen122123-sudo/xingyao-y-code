@@ -219,7 +219,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useAppStore } from '../stores/appStore';
 import AppIcon from './AppIcon.vue';
 import { useEmbeddedBrowserSurface } from '../composables/useEmbeddedBrowserSurface';
-import { capabilities, wsConnected } from '../transport/wsClient';
+import { capabilities, helloReceived } from '../transport/wsClient';
 
 const props = defineProps<{ active: boolean }>();
 
@@ -234,15 +234,14 @@ function openExternalSite(url: string): void {
 }
 
 watch(
-  () => [wsConnected.value, capabilities.value.embedded_browser] as const,
-  ([connected, embeddedSupported]) => {
+  () => [helloReceived.value, capabilities.value.embedded_browser] as const,
+  ([ready, embeddedSupported]) => {
     if (
       typeof window !== 'undefined' &&
       (window as any).__ycTransportActive &&
-      connected &&
-      embeddedSupported === false
+      ready
     ) {
-      store.embeddedBrowser.supported = false;
+      store.embeddedBrowser.supported = Boolean(embeddedSupported);
     }
   },
   { immediate: true },

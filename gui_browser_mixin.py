@@ -30,6 +30,8 @@ class BrowserBridgeMixin:
             return ctrl
         if sys.platform != "win32":
             return None
+        if self._is_headless_separated_mode():
+            return None
         lock = getattr(self, "_embedded_browser_lock", None)
         if lock is None:
             # 锁的创建也要防竞态：否则并发首调可能各持一把锁、双检被绕过。
@@ -47,11 +49,6 @@ class BrowserBridgeMixin:
             ctrl = getattr(self, "_embedded_browser", None)
             if ctrl is not None:
                 return ctrl
-            try:
-                from core.embedded_browser import EmbeddedBrowserController
-            except Exception:
-                logger.warning("内嵌浏览器模块加载失败", exc_info=True)
-                return None
 
             def _on_state(state: Dict[str, Any]) -> None:
                 try:
@@ -73,6 +70,30 @@ class BrowserBridgeMixin:
                     self.emit_event("embedded_browser", payload)
                 except Exception:
                     logger.debug("推送内嵌浏览器状态失败", exc_info=True)
+
+            gw = getattr(self, "_local_gateway", None)
+            if (
+                getattr(self, "_window", None) is None
+                and gw is not None
+                and callable(getattr(gw, "supports_shell_browser", None))
+                and gw.supports_shell_browser()
+                and callable(getattr(gw, "get_shell_browser_proxy", None))
+            ):
+                ctrl = gw.get_shell_browser_proxy(
+                    on_state=_on_state,
+                    on_disconnect=lambda: self._browser_pane_mark_content(""),
+                )
+                try:
+                    self._embedded_browser = ctrl
+                except Exception:
+                    pass
+                return ctrl
+
+            try:
+                from core.embedded_browser import EmbeddedBrowserController
+            except Exception:
+                logger.warning("内嵌浏览器模块加载失败", exc_info=True)
+                return None
 
             def _get_form():
                 try:
@@ -127,11 +148,18 @@ class BrowserBridgeMixin:
         return all(key in rect for key in _RECT_KEYS)
 
     def _is_headless_separated_mode(self) -> bool:
-        return (
-            getattr(self, "_window", None) is None
-            and getattr(self, "_local_gateway", None) is not None
-            and getattr(self, "_embedded_browser", None) is None
-        )
+        if (
+            getattr(self, "_window", None) is not None
+            or getattr(self, "_embedded_browser", None) is not None
+        ):
+            return False
+        gw = getattr(self, "_local_gateway", None)
+        if gw is None:
+            return False
+        supports_fn = getattr(gw, "supports_shell_browser", None)
+        if callable(supports_fn) and supports_fn():
+            return False
+        return True
 
     def _use_controller(self):
         if sys.platform != "win32" or self._is_headless_separated_mode():
@@ -580,3 +608,46 @@ class BrowserBridgeMixin:
                 return {"ok": False, "error": code, "message": str(exc)}
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "endpoint": endpoint}
+
+
+def wire_embedded_browser_automation(api, *, set_default_browser: bool = True) -> None:
+    """为电脑操控服务注册内置浏览器 CDP endpoint 提供者及视口变更监听。"""
+    try:
+        provider = getattr(api, "embedded_browser_automation_endpoint", None)
+        if not callable(provider):
+            return
+        from core.computer.controller import get_computer_control_service
+        from core.computer.settings import (
+            register_browser_viewport_listener,
+            set_process_default_browser,
+        )
+
+        if set_default_browser:
+            set_process_default_browser("embedded")
+        get_computer_control_service().set_embedded_endpoint_provider(provider)
+
+        def _on_browser_viewport_changed(_workdir, viewport):
+            # 事件必须带发起会话：browser_set_viewport 由某个会话的回合调用，前端据此
+            # 把浏览器页签开进该会话。
+            try:
+                from core import app_context
+
+                session_name = (
+                    app_context.get_thread_session()
+                    or app_context.get_current_session()
+                    or ""
+                )
+            except Exception:
+                session_name = ""
+            api.emit_event(
+                "embedded_browser_automation",
+                {
+                    "width": viewport[0],
+                    "height": viewport[1],
+                    "session_name": session_name,
+                },
+            )
+
+        register_browser_viewport_listener(_on_browser_viewport_changed)
+    except Exception:
+        logger.exception("接线内置浏览器自动化通道失败（保持外部浏览器可用）")

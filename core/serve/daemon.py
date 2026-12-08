@@ -182,6 +182,10 @@ def run_daemon(
     media_server.attach_gateway(gw.base_url(), gw.local_token, path_prefix="/media")
     api.attach_local_gateway(gw, ws_event_primary=True)
 
+    from gui_browser_mixin import wire_embedded_browser_automation
+
+    wire_embedded_browser_automation(api, set_default_browser=False)
+
     if with_lan:
         try:
             import config

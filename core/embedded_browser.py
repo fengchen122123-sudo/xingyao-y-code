@@ -1313,6 +1313,7 @@ class EmbeddedBrowserController:
                         return {
                             "ok": False,
                             "error": "recreate_confirmation_required",
+                            "current_url": current_url,
                             "msg": (
                                 "当前内置浏览器自动化调试端口已失联，接管需要刷新重建当前页面"
                                 "（仅尝试恢复当前 URL，表单与页面内存状态无法保证保留），"
@@ -1327,6 +1328,7 @@ class EmbeddedBrowserController:
                     return {
                         "ok": False,
                         "error": "recreate_confirmation_required",
+                        "current_url": current_url,
                         "msg": (
                             "当前内置浏览器已打开页面且未启用自动化调试端口；"
                             "接管自动化需要重建控件并重新加载当前 URL（表单输入、SPA 内存状态"

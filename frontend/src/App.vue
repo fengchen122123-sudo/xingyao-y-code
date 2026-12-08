@@ -372,6 +372,7 @@ import RemoteDirBrowser from './components/RemoteDirBrowser.vue';
 import Subpage from './components/Subpage.vue';
 import SettingsPage from './components/SettingsPage.vue';
 import { isDesktopShell } from './transport/desktopHost';
+import { capabilities, helloReceived } from './transport/wsClient';
 
 type WindowResizeEdge =
   | 'left' | 'right' | 'top' | 'bottom'
@@ -613,6 +614,19 @@ watch(
     else void gitStore.$reset();
   },
   { immediate: false }
+);
+watch(
+  [() => helloReceived.value, () => capabilities.value.embedded_browser] as const,
+  ([ready, embeddedSupported]) => {
+    if (
+      typeof window !== 'undefined' &&
+      (window as any).__ycTransportActive &&
+      ready
+    ) {
+      store.embeddedBrowser.supported = Boolean(embeddedSupported);
+    }
+  },
+  { immediate: true },
 );
 const statusTokenClass = computed(() => {
   if (statusTokenPct.value > 90) return 'tok-red';

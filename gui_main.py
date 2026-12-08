@@ -1229,9 +1229,19 @@ def main():
                 pass
 
         threading.Thread(target=_register_daemon_dnd, daemon=True, name="gui-dnd-register").start()
+        from core.ui_shell_browser import start_ui_shell_browser_agent
+
+        browser_agent = start_ui_shell_browser_agent(
+            window, host=d_host, port=d_port, token=d_token
+        )
         try:
             webview.start(**_webview_start_options())
         finally:
+            if browser_agent is not None:
+                try:
+                    browser_agent.stop()
+                except Exception:
+                    logger.debug("关闭外部 Daemon 附着内置浏览器代理失败", exc_info=True)
             try:
                 lifecycle._finalize_once()
             finally:
@@ -1312,6 +1322,9 @@ def main():
         except Exception:
             logging.getLogger(__name__).exception("启动自动化调度引擎失败")
 
+        from gui_browser_mixin import wire_embedded_browser_automation
+
+        wire_embedded_browser_automation(api, set_default_browser=True)
         _startup_computer_runtime()
         dist_watchdog_stop = _start_frontend_dist_watchdog(api)
 
@@ -1383,45 +1396,9 @@ def main():
         mode="desktop",
     )
 
-    try:
-        from core.computer.controller import get_computer_control_service
-        from core.computer.settings import (
-            register_browser_viewport_listener,
-            set_process_default_browser,
-        )
+    from gui_browser_mixin import wire_embedded_browser_automation
 
-        set_process_default_browser("embedded")
-        get_computer_control_service().set_embedded_endpoint_provider(
-            api.embedded_browser_automation_endpoint
-        )
-
-        def _on_browser_viewport_changed(_workdir, viewport):
-            # 事件必须带发起会话：browser_set_viewport 由某个会话的回合调用，前端据此
-            # 把浏览器页签开进该会话。缺 session_name 时前端只能回落「当前查看的会话」，
-            # 后台会话改一次分辨率就会把浏览器面板抢到用户正在看的另一个窗口上
-            # （2026-10-28 用户反馈：B 会话调 browser_set_viewport，页签冒到 A 会话）。
-            try:
-                from core import app_context
-
-                session_name = (
-                    app_context.get_thread_session()
-                    or app_context.get_current_session()
-                    or ""
-                )
-            except Exception:
-                session_name = ""
-            api.emit_event(
-                "embedded_browser_automation",
-                {
-                    "width": viewport[0],
-                    "height": viewport[1],
-                    "session_name": session_name,
-                },
-            )
-
-        register_browser_viewport_listener(_on_browser_viewport_changed)
-    except Exception:
-        logger.exception("接线内置浏览器自动化通道失败（保持外部浏览器可用）")
+    wire_embedded_browser_automation(api, set_default_browser=True)
 
     _clear_stale_webview_cache()
     # 校验前端入口可用（未开 Vite 5173 且缺少 frontend/dist 时弹窗退出）

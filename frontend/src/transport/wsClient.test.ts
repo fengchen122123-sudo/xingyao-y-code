@@ -13,6 +13,7 @@ import {
   connectLocalWs,
   extractAndStripLocalToken,
   getLocalToken,
+  helloReceived,
   resetWsClientForTest,
 } from './wsClient';
 
@@ -119,6 +120,7 @@ describe('unified wsClient & desktopHost transport', () => {
     connectLocalWs();
     const sock = MockWebSocket.instances[0];
     sock.triggerOpen();
+    expect(helloReceived.value).toBe(false);
     sock.triggerMessage({
       type: 'hello',
       data: {
@@ -127,11 +129,12 @@ describe('unified wsClient & desktopHost transport', () => {
         capabilities: { embedded_browser: true, local_os_dialogs: true },
       },
     });
+    expect(helloReceived.value).toBe(true);
     expect(clientTrust.value).toBe('local_trusted');
     expect(capabilities.value.embedded_browser).toBe(true);
 
-    // 交互弹窗方法不触发 30s 超时
     let settled = false;
+    const autoEndpointPromise = callRpc('browser_pane_automation_endpoint', ['s1']);
     const dialogPromise = callRpc('select_workspace_folder', []).then((v) => {
       settled = true;
       return v;
@@ -141,13 +144,19 @@ describe('unified wsClient & desktopHost transport', () => {
     vi.advanceTimersByTime(60000);
     await Promise.resolve();
     expect(settled).toBe(false);
-    const req = JSON.parse(sock.sent[1]);
+
+    const findReq = (method: string) =>
+      sock.sent.map((s) => JSON.parse(s)).find((m) => m.method === method);
+    const reqAuto = findReq('browser_pane_automation_endpoint');
+    sock.triggerMessage({ id: reqAuto.id, result: { ok: true, endpoint: 'http://127.0.0.1:9222' } });
+    await expect(autoEndpointPromise).resolves.toEqual({ ok: true, endpoint: 'http://127.0.0.1:9222' });
+    const req = findReq('select_workspace_folder');
     sock.triggerMessage({ id: req.id, result: { ok: true, path: 'E:\\proj' } });
     await expect(dialogPromise).resolves.toEqual({ ok: true, path: 'E:\\proj' });
-    const reqFolder = JSON.parse(sock.sent[2]);
+    const reqFolder = findReq('pick_folder_dialog');
     sock.triggerMessage({ id: reqFolder.id, result: { ok: true, path: 'E:\\folder' } });
     await expect(folderPromise).resolves.toEqual({ ok: true, path: 'E:\\folder' });
-    const reqSaveMedia = JSON.parse(sock.sent[3]);
+    const reqSaveMedia = findReq('save_media_image');
     sock.triggerMessage({ id: reqSaveMedia.id, result: { ok: true, path: 'E:\\img.png' } });
     await expect(saveMediaPromise).resolves.toEqual({ ok: true, path: 'E:\\img.png' });
 
@@ -155,6 +164,10 @@ describe('unified wsClient & desktopHost transport', () => {
     const normalPromise = callRpc('get_sessions', []);
     vi.advanceTimersByTime(31000);
     await expect(normalPromise).rejects.toThrow('请求超时');
+
+    // 断线后 helloReceived 重置为 false
+    sock.close();
+    expect(helloReceived.value).toBe(false);
 
     // 无宿主桥时 fallback 返回安全结构
     resetDesktopHostForTest();

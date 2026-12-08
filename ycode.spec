@@ -356,6 +356,7 @@ gui_hiddenimports = common_hiddenimports + [
     'core.gateway_server',
     'core.native_dialogs',
     'core.ui_shell',
+    'core.ui_shell_browser',
     'core.serve.daemon',
     'core.serve.cli_client',
 ]
