@@ -154,6 +154,14 @@ def run_daemon(
     from core.media_server import media_server
     from gui_bridge import ApiBridge
 
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            logger.debug("Daemon 设置 Per-Monitor V2 DPI awareness 失败（保持默认）", exc_info=True)
+
     if mcp_manager is None:
         try:
             from core.mcp_client import mcp_manager as default_mcp
@@ -201,6 +209,12 @@ def run_daemon(
         host="127.0.0.1",
         mode="daemon",
     )
+    try:
+        from core.screen_snip_native import prewarm_runtime
+
+        prewarm_runtime()
+    except Exception:
+        pass
     logger.info("Y-CODE Daemon 已就绪: %s (PID=%s)", gw.base_url(), os.getpid())
 
     prev_sigint = None

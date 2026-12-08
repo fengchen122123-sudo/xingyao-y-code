@@ -5,7 +5,16 @@ import type { ClientTrustLevel, HelloPayload, RpcOptions, TransportCapabilities 
 const DEFAULT_RPC_TIMEOUT_MS = 30000;
 const NO_TIMEOUT_METHODS = new Set([
   'select_workspace_folder',
+  'pick_folder_dialog',
   'pick_files',
+  'pick_workflow_files',
+  'import_gui_theme',
+  'export_gui_theme',
+  'import_gui_theme_image',
+  'pick_background_video',
+  'pick_background_output_dir',
+  'save_media_image',
+  'snip_save_image',
   'screen_snip_start',
 ]);
 const PING_INTERVAL_MS = 15000;

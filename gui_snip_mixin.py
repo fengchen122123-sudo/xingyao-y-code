@@ -316,6 +316,21 @@ def save_snip_png(png: bytes) -> str:
     return path
 
 
+def _foreground_window_hwnd() -> int:
+    if sys.platform != "win32":
+        return 0
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.argtypes = ()
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        hwnd = user32.GetForegroundWindow()
+        return int(hwnd) if hwnd else 0
+    except Exception:
+        return 0
+
+
 def _window_client_frame(
     hwnd: int,
 ) -> Tuple[Tuple[int, int], Tuple[int, int]]:
@@ -592,23 +607,31 @@ class SnipBridgeMixin:
             if sys.platform != "win32":
                 return {"ok": False, "msg": "面板截图仅 Windows 桌面端可用"}
             form = self._main_form()
-            if form is None:
-                return {"ok": False, "msg": "窗口尚未就绪"}
+            if form is not None:
+                def _read_geometry():
+                    hwnd = int(form.Handle.ToInt32())
+                    if not hwnd:
+                        return None
+                    from core.embedded_browser import EmbeddedBrowserController
 
-            def _read_geometry():
-                hwnd = int(form.Handle.ToInt32())
+                    scale = EmbeddedBrowserController._compute_scale(form)
+                    origin, client_size = _window_client_frame(hwnd)
+                    return scale, origin, client_size
+
+                ok, geometry = self._invoke_gui(form, _read_geometry)
+                if not ok or geometry is None:
+                    return {"ok": False, "msg": "窗口尚未就绪"}
+                scale, origin, client_size = geometry
+            elif getattr(self, "_local_gateway", None) is not None:
+                hwnd = _foreground_window_hwnd()
                 if not hwnd:
-                    return None
-                from core.embedded_browser import EmbeddedBrowserController
+                    return {"ok": False, "msg": "窗口尚未就绪"}
+                from core.screen_snip_native import resolve_dpi_scale
 
-                scale = EmbeddedBrowserController._compute_scale(form)
+                scale = resolve_dpi_scale(hwnd=hwnd)
                 origin, client_size = _window_client_frame(hwnd)
-                return scale, origin, client_size
-
-            ok, geometry = self._invoke_gui(form, _read_geometry)
-            if not ok or geometry is None:
+            else:
                 return {"ok": False, "msg": "窗口尚未就绪"}
-            scale, origin, client_size = geometry
             bbox = physical_bbox_for_css(rect, scale, origin, client_size)
             if bbox is None:
                 return {"ok": False, "msg": "截图区域无效"}
@@ -720,13 +743,6 @@ class SnipBridgeMixin:
             logger.exception("snip_save_image 解码失败")
             return {"ok": False, "msg": str(exc)}
         try:
-            import webview
-
-            if not getattr(self, "_window", None):
-                return {"ok": False, "msg": "窗口尚未就绪"}
-            form = self._main_form()
-            if form is None:
-                return {"ok": False, "msg": "窗口尚未就绪"}
             home = Path.home()
             directory = home / "Pictures"
             if not directory.is_dir():
@@ -736,16 +752,34 @@ class SnipBridgeMixin:
                 name = f"ycode截图_{time.strftime('%Y%m%d_%H%M%S')}.png"
             name = os.path.basename(name).replace("/", "_").replace("\\", "_") or "ycode截图.png"
 
-            def _ask_save_path():
-                # 文件对话框是 WinForms 控件操作，必须在 GUI 线程弹出
-                return self._window.create_file_dialog(
-                    webview.SAVE_DIALOG,
+            if getattr(self, "_window", None):
+                import webview
+
+                form = self._main_form()
+                if form is None:
+                    return {"ok": False, "msg": "窗口尚未就绪"}
+
+                def _ask_save_path():
+                    # 文件对话框是 WinForms 控件操作，必须在 GUI 线程弹出
+                    return self._window.create_file_dialog(
+                        webview.SAVE_DIALOG,
+                        directory=str(directory),
+                        save_filename=name,
+                    )
+
+                ok, result = self._invoke_gui(form, _ask_save_path)
+                if not ok:
+                    return {"ok": False, "msg": "窗口尚未就绪"}
+            elif getattr(self, "_local_gateway", None) is not None:
+                from core.native_dialogs import open_native_file_dialog
+
+                result = open_native_file_dialog(
+                    "save",
                     directory=str(directory),
                     save_filename=name,
+                    file_types=("PNG 图片 (*.png)",),
                 )
-
-            ok, result = self._invoke_gui(form, _ask_save_path)
-            if not ok:
+            else:
                 return {"ok": False, "msg": "窗口尚未就绪"}
             path = ""
             if isinstance(result, (list, tuple)):
@@ -780,18 +814,24 @@ class SnipBridgeMixin:
                     return {"ok": False, "msg": "屏幕捕获尺寸异常，请重试"}
 
                 self._screen_snip_source = image
-                buf = io.BytesIO()
-                image.save(buf, format="PNG")
-                png = buf.getvalue()
-
                 main_form = self._main_form()
-                if main_form is None:
+                if main_form is None and getattr(self, "_local_gateway", None) is None:
                     self._screen_snip_source = None
                     return {"ok": False, "msg": "主窗口尚未就绪"}
 
                 from core.screen_snip_native import SnipOverlayNative
 
-                overlay = SnipOverlayNative(png, self._on_snip_action)
+                if getattr(SnipOverlayNative, "ACCEPTS_PIL_IMAGE", False) and hasattr(
+                    image, "tobytes"
+                ):
+                    overlay = SnipOverlayNative(
+                        None, self._on_snip_action, source_image=image
+                    )
+                else:
+                    buf = io.BytesIO()
+                    image.save(buf, format="PNG")
+                    png = buf.getvalue()
+                    overlay = SnipOverlayNative(png, self._on_snip_action)
                 if not overlay.show(main_form):
                     self._screen_snip_source = None
                     return {"ok": False, "msg": "截图蒙版显示失败"}

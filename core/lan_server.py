@@ -54,6 +54,8 @@ _MOBILE_SHIM_FALLBACK_JS = """(function () {
     return;
   }
 
+  window.__ycMobileShimLoaded = true;
+
   var hostPywebview =
     window.pywebview && window.pywebview.api && !window.pywebview.__ycShim
       ? window.pywebview
@@ -581,6 +583,7 @@ class LanServer:
         "open_lan_peer_window",
         "open_in_local_browser",
         "push_dropped_paths",
+        "attach_local_gateway",
     })
 
     MESSAGE_ENTRY_METHODS = frozenset({"send_user_message"})

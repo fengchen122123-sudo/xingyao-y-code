@@ -7,6 +7,8 @@
     return;
   }
 
+  window.__ycMobileShimLoaded = true;
+
   var hostPywebview =
     window.pywebview && window.pywebview.api && !window.pywebview.__ycShim
       ? window.pywebview

@@ -123,3 +123,21 @@ it('pdf 进「文档」页签由 pdf.js 渲染，不写浏览器导航请求', a
   expect(store.browserNavNonce).toBe(0);
   expect(store.rightPanelTabs).not.toContain('browser');
 });
+
+it('embeddedBrowser.supported=false 时 md 直接走源码预览，不写预览 HTML', async () => {
+  const store = useAppStore();
+  store.embeddedBrowser.supported = false;
+  const previewCalls: string[] = [];
+  store.openFilePreview = (async (p: string) => { previewCalls.push(p); }) as any;
+  const readFilePreview = vi.fn();
+  const writePreviewPage = vi.fn();
+  (window as any).pywebview = {
+    api: { read_file_preview: readFilePreview, write_preview_page: writePreviewPage },
+  };
+
+  await store.openInRightPanel('D:\\proj\\docs\\readme.md');
+
+  expect(previewCalls).toEqual(['D:\\proj\\docs\\readme.md']);
+  expect(readFilePreview).not.toHaveBeenCalled();
+  expect(writePreviewPage).not.toHaveBeenCalled();
+});

@@ -5,7 +5,7 @@ import {
   resetDesktopHostForTest,
   setNativeHostBridge,
 } from './desktopHost';
-import { installHybridPywebviewProxy } from './pywebviewCompat';
+import { bootstrapTransport, installHybridPywebviewProxy } from './pywebviewCompat';
 import {
   callRpc,
   capabilities,
@@ -136,12 +136,20 @@ describe('unified wsClient & desktopHost transport', () => {
       settled = true;
       return v;
     });
+    const folderPromise = callRpc('pick_folder_dialog', []);
+    const saveMediaPromise = callRpc('save_media_image', ['http://127.0.0.1/m/a.png']);
     vi.advanceTimersByTime(60000);
     await Promise.resolve();
     expect(settled).toBe(false);
     const req = JSON.parse(sock.sent[1]);
     sock.triggerMessage({ id: req.id, result: { ok: true, path: 'E:\\proj' } });
     await expect(dialogPromise).resolves.toEqual({ ok: true, path: 'E:\\proj' });
+    const reqFolder = JSON.parse(sock.sent[2]);
+    sock.triggerMessage({ id: reqFolder.id, result: { ok: true, path: 'E:\\folder' } });
+    await expect(folderPromise).resolves.toEqual({ ok: true, path: 'E:\\folder' });
+    const reqSaveMedia = JSON.parse(sock.sent[3]);
+    sock.triggerMessage({ id: reqSaveMedia.id, result: { ok: true, path: 'E:\\img.png' } });
+    await expect(saveMediaPromise).resolves.toEqual({ ok: true, path: 'E:\\img.png' });
 
     // 普通方法仍遵守超时
     const normalPromise = callRpc('get_sessions', []);
@@ -183,5 +191,20 @@ describe('unified wsClient & desktopHost transport', () => {
 
     delete (window as any).chrome;
     delete (window as any).pywebview;
+  });
+
+  it('yields in bootstrapTransport when mobile-shim, remote bridge, or relay device is active', () => {
+    for (const flag of ['__ycMobileShimLoaded', '__ycRemoteBridge', '__ycRelayDevice'] as const) {
+      MockWebSocket.instances = [];
+      delete (window as any).__ycTransportActive;
+      (window as any)[flag] = flag === '__ycRelayDevice' ? 'dev-123' : true;
+      try {
+        bootstrapTransport({ force: true });
+        expect(MockWebSocket.instances).toHaveLength(0);
+        expect((window as any).__ycTransportActive).toBeUndefined();
+      } finally {
+        delete (window as any)[flag];
+      }
+    }
   });
 });

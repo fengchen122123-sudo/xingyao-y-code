@@ -61,10 +61,18 @@ export function installHybridPywebviewProxy(): void {
   };
 }
 
-export function bootstrapTransport(): void {
+export function bootstrapTransport(options?: { force?: boolean }): void {
   if (typeof window === 'undefined') return;
   const metaEnv = (import.meta as any).env;
-  if (metaEnv?.MODE === 'test' || metaEnv?.VITEST) return;
+  if (!options?.force && (metaEnv?.MODE === 'test' || metaEnv?.VITEST)) return;
+
+  if (
+    (window as any).__ycMobileShimLoaded ||
+    (window as any).__ycRemoteBridge ||
+    (window as any).__ycRelayDevice
+  ) {
+    return;
+  }
 
   const existingPw = (window as any).pywebview;
   // 云中转 / 旧 LAN mobile-shim 已安装则不重复接管

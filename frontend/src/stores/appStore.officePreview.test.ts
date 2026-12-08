@@ -228,3 +228,25 @@ it('xlsx 不依赖 Office/WPS 转 PDF：直接走内置表格预览 openFilePrev
   expect(previewOffice).not.toHaveBeenCalled();
   expect(previewCalls).toEqual(['D:\\proj\\数据表.xlsx']);
 });
+
+it('本地分离模式（__ycTransportActive=true 且 embeddedBrowser.supported=false）仍放行 Office 右栏预览', async () => {
+  const store = useAppStore();
+  store.embeddedBrowser.supported = false;
+  (window as any).__ycTransportActive = true;
+  const openLocal = vi.fn();
+  store.openDocumentInRightPanel = openLocal as any;
+  const previewOffice = vi.fn().mockResolvedValue({
+    ok: true,
+    path: CACHED_PDF,
+    source: 'D:\\proj\\分离报告.xls',
+  });
+  (window as any).pywebview = { api: { preview_office_doc: previewOffice } };
+
+  try {
+    await store.openInRightPanel('D:\\proj\\分离报告.xls');
+    expect(previewOffice).toHaveBeenCalledWith('D:\\proj\\分离报告.xls');
+    expect(openLocal).toHaveBeenCalledWith(CACHED_PDF, '分离报告.xls', 'D:\\proj\\分离报告.xls');
+  } finally {
+    delete (window as any).__ycTransportActive;
+  }
+});

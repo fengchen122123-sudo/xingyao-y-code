@@ -35,7 +35,7 @@ _HTTP_PORT_SOURCE = 42002
 _SESSION_COOKIE_NAME = "yc_local_session"
 _LOGIN_CODE_TTL_SECONDS = 60.0
 _SESSION_TTL_SECONDS = 86400.0
-_BLOCKED_LOCAL_RPC_METHODS = frozenset({"drain_js_queue"})
+_BLOCKED_LOCAL_RPC_METHODS = frozenset({"drain_js_queue", "attach_local_gateway"})
 _LOCAL_REPLAYABLE_EVENT_TYPES = REPLAYABLE_EVENT_TYPES | frozenset({
     "dropped_paths_push",
     "frontend_dist_updated",

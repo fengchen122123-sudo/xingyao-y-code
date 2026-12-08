@@ -127,7 +127,10 @@ def test_token_isolation_and_capability_boundaries():
         # LanServer 继续拦截桌面独占方法并强制 turn_source="lan"
         assert "open_in_local_browser" in LanServer.FORBIDDEN_METHODS
         assert "push_dropped_paths" in LanServer.FORBIDDEN_METHODS
+        assert "attach_local_gateway" in LanServer.FORBIDDEN_METHODS
         assert lan.dispatch_rpc("open_in_local_browser", []) == {"error": {"code": "method_not_allowed"}}
+        assert lan.dispatch_rpc("attach_local_gateway", [None]) == {"error": {"code": "method_not_allowed"}}
+        assert gw.dispatch_rpc("attach_local_gateway", [None]) == {"error": {"code": "method_not_allowed"}}
         assert lan.dispatch_rpc("save_ui_layout", [{"a": 1}]) == {"error": {"code": "method_not_allowed"}}
         lan_res = lan.dispatch_rpc("send_user_message", {"text": "hi", "turn_source": "local"})
         assert lan_res["turn_source"] == "lan"

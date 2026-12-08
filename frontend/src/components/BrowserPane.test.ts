@@ -841,3 +841,20 @@ it('set_bounds 命中后端已隐藏的代次冲突时同步代次并重新 open
   wrapper.unmount();
 });
 
+it('unsupported 本地模式下提供可点击的外部浏览器快捷入口并调用 open_external_url', async () => {
+  const openExternalUrl = vi.fn().mockResolvedValue({ ok: true });
+  const api = { ...mockApi(), open_external_url: openExternalUrl };
+  api.browser_pane_get_state.mockResolvedValue({ ok: false, error: 'unsupported_platform' });
+  (window as any).pywebview = { api };
+
+  const wrapper = await mountPane(true);
+  await vi.waitFor(() =>
+    expect(wrapper.find('[data-test="bp-unsupported"]').exists()).toBe(true),
+  );
+  const openBtn = wrapper.find('[data-test="bp-unsupported-open-baidu"]');
+  expect(openBtn.exists()).toBe(true);
+  await openBtn.trigger('click');
+  expect(openExternalUrl).toHaveBeenCalledWith('https://www.baidu.com');
+  wrapper.unmount();
+});
+

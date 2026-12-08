@@ -126,8 +126,15 @@ class BrowserBridgeMixin:
             return False
         return all(key in rect for key in _RECT_KEYS)
 
+    def _is_headless_separated_mode(self) -> bool:
+        return (
+            getattr(self, "_window", None) is None
+            and getattr(self, "_local_gateway", None) is not None
+            and getattr(self, "_embedded_browser", None) is None
+        )
+
     def _use_controller(self):
-        if sys.platform != "win32":
+        if sys.platform != "win32" or self._is_headless_separated_mode():
             return None, {"ok": False, "error": "unsupported_platform"}
         ctrl = self._browser_controller()
         if ctrl is None:
@@ -448,6 +455,8 @@ class BrowserBridgeMixin:
 
     def browser_pane_get_state(self, session_name: str = "") -> Dict[str, Any]:
         try:
+            if self._is_headless_separated_mode():
+                return {"ok": False, "error": "unsupported_platform"}
             ctrl = getattr(self, "_embedded_browser", None)
             if ctrl is None:
                 return {"ok": True, "state": None}

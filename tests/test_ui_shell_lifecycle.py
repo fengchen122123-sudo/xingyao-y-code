@@ -193,3 +193,53 @@ def test_backend_tray_host_lifecycle():
     assert terminated == [True]
     assert shutdown_calls == [True]
     assert tray.stopped == 1
+
+
+def test_delayed_exit_terminates_ui_shell_and_removes_daemon_info(monkeypatch):
+    import os
+    from gui_bridge import ApiBridge
+
+    events = []
+    bridge = ApiBridge.__new__(ApiBridge)
+    bridge._window = None
+    bridge._terminate_ui_shell = lambda: events.append("terminate_ui_shell")
+    bridge.shutdown = lambda: events.append("shutdown")
+
+    monkeypatch.setattr(
+        "core.serve.daemon.remove_daemon_info",
+        lambda expected_pid=None: events.append(("remove_daemon_info", expected_pid)),
+    )
+    monkeypatch.setattr("gui_main._remove_instance_info", lambda: events.append("remove_instance_info"))
+    monkeypatch.setattr("gui_bridge.time.sleep", lambda _s: None)
+    monkeypatch.setattr("gui_bridge.os._exit", lambda code: events.append(("os._exit", code)))
+
+    bridge._delayed_exit()
+
+    assert events[0] == "terminate_ui_shell"
+    assert events[1] == "shutdown"
+    assert ("remove_daemon_info", os.getpid()) in events
+    assert "remove_instance_info" in events
+    assert events[-1] == ("os._exit", 0)
+
+
+def test_window_host_api_without_bridge_delegates_to_ui_shell(monkeypatch):
+    from gui_main import WindowHostApi
+
+    host = WindowHostApi()
+    calls = []
+    monkeypatch.setattr(host._shell, "attach_window", lambda w: calls.append(("attach_window", w)))
+    monkeypatch.setattr(host._shell, "window_begin_drag", lambda: (calls.append("drag"), {"ok": True})[1])
+    monkeypatch.setattr(host._shell, "window_begin_resize", lambda edge: (calls.append(("resize", edge)), {"ok": True})[1])
+    monkeypatch.setattr(host._shell, "window_toggle_maximize", lambda: (calls.append("toggle_max"), {"ok": True, "maximized": True})[1])
+
+    fake_win = object()
+    host.set_window(fake_win)
+    assert host.window_begin_drag() == {"ok": True}
+    assert host.window_begin_resize("bottom_right") == {"ok": True}
+    assert host.window_toggle_maximize() == {"ok": True, "maximized": True}
+    assert calls == [
+        ("attach_window", fake_win),
+        "drag",
+        ("resize", "bottom_right"),
+        "toggle_max",
+    ]

@@ -899,9 +899,16 @@ class WindowHostApi:
         self._window = window
         self._lifecycle = lifecycle
         self._frameless_maximized = False
+        self._shell = None
+        if bridge is None:
+            from core.ui_shell import UiShellHostApi
+
+            self._shell = UiShellHostApi(window=window)
 
     def set_window(self, window) -> None:
         self._window = window
+        if self._shell is not None:
+            self._shell.attach_window(window)
 
     def set_lifecycle(self, lifecycle) -> None:
         self._lifecycle = lifecycle
@@ -909,6 +916,8 @@ class WindowHostApi:
     def window_minimize(self):
         if self._bridge is not None:
             return self._bridge.window_minimize()
+        if self._shell is not None:
+            return self._shell.window_minimize()
         try:
             if self._window is not None:
                 self._window.minimize()
@@ -919,6 +928,8 @@ class WindowHostApi:
     def window_toggle_maximize(self):
         if self._bridge is not None:
             return self._bridge.window_toggle_maximize()
+        if self._shell is not None:
+            return self._shell.window_toggle_maximize()
         try:
             if self._window is None:
                 return {"ok": False, "error": "窗口未就绪"}
@@ -934,6 +945,8 @@ class WindowHostApi:
     def window_native_maximize(self):
         if self._bridge is not None:
             return self._bridge.window_native_maximize()
+        if self._shell is not None:
+            return self._shell.window_native_maximize()
         return self.window_toggle_maximize()
 
     def window_close(self):
@@ -961,21 +974,29 @@ class WindowHostApi:
     def window_is_maximized(self):
         if self._bridge is not None:
             return self._bridge.window_is_maximized()
+        if self._shell is not None:
+            return self._shell.window_is_maximized()
         return {"ok": True, "maximized": bool(self._frameless_maximized)}
 
     def window_begin_drag(self):
         if self._bridge is not None:
             return self._bridge.window_begin_drag()
+        if self._shell is not None:
+            return self._shell.window_begin_drag()
         return {"ok": False, "error": "drag unavailable"}
 
     def window_begin_resize(self, edge: str):
         if self._bridge is not None:
             return self._bridge.window_begin_resize(edge)
+        if self._shell is not None:
+            return self._shell.window_begin_resize(edge)
         return {"ok": False, "error": "resize unavailable"}
 
     def set_titlebar_theme(self, dark: bool):
         if self._bridge is not None:
             return self._bridge.set_titlebar_theme(dark)
+        if self._shell is not None:
+            return self._shell.set_titlebar_theme(dark)
         return {"ok": True}
 
 
@@ -1283,6 +1304,7 @@ def main():
         )
         api._tray_ready_flag = tray_host.is_tray_ready
         api._exit_application = tray_host.exit_application
+        api._terminate_ui_shell = ui_manager.terminate_shell
         tray_host.start_tray()
 
         try:
@@ -1295,6 +1317,12 @@ def main():
 
         logger.info("常驻后端宿主就绪 (%s)，首次拉起独立前端窗口壳", local_gw.base_url())
         ui_manager.show_or_spawn(fast_open=True)
+        try:
+            from core.screen_snip_native import prewarm_runtime
+
+            prewarm_runtime()
+        except Exception:
+            pass
 
         prev_sigint = None
         installed_sigint = False

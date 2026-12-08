@@ -2654,6 +2654,66 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             result = result[0]
         return pathlib.Path(str(result))
 
+    def _can_open_native_dialog(self) -> bool:
+        return (
+            getattr(self, "_window", None) is not None
+            or getattr(self, "_local_gateway", None) is not None
+        )
+
+    def _open_file_dialog(
+        self,
+        kind: str,
+        *,
+        directory: str = "",
+        allow_multiple: bool = False,
+        save_filename: str = "",
+        file_types: Tuple[str, ...] = (),
+    ) -> Any:
+        win = getattr(self, "_window", None)
+        if win is not None:
+            import webview
+
+            if kind == "folder":
+                kwargs: Dict[str, Any] = {}
+                if directory:
+                    kwargs["directory"] = directory
+                return win.create_file_dialog(webview.FOLDER_DIALOG, **kwargs)
+            if kind == "open":
+                kwargs = {"allow_multiple": bool(allow_multiple)}
+                if directory:
+                    kwargs["directory"] = directory
+                if file_types:
+                    kwargs["file_types"] = file_types
+                return win.create_file_dialog(webview.OPEN_DIALOG, **kwargs)
+            if kind == "save":
+                kwargs = {}
+                if directory:
+                    kwargs["directory"] = directory
+                if save_filename:
+                    kwargs["save_filename"] = save_filename
+                if file_types:
+                    kwargs["file_types"] = file_types
+                return win.create_file_dialog(webview.SAVE_DIALOG, **kwargs)
+            raise ValueError(f"Unsupported dialog kind: {kind!r}")
+
+        if getattr(self, "_local_gateway", None) is not None:
+            from core.native_dialogs import open_native_file_dialog
+
+            return open_native_file_dialog(
+                kind,
+                directory=directory,
+                allow_multiple=allow_multiple,
+                save_filename=save_filename,
+                file_types=file_types,
+            )
+
+        raise RuntimeError("窗口尚未就绪")
+
+    def _open_theme_file_dialog(self, kind: str, **kwargs) -> Any:
+        if not self._can_open_native_dialog():
+            raise ThemeError("window_not_ready", "window", "窗口尚未就绪")
+        return self._open_file_dialog(kind, **kwargs)
+
     def _require_theme_window(self):
         if self._window is None:
             raise ThemeError("window_not_ready", "window", "窗口尚未就绪")
@@ -2772,10 +2832,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
     def import_gui_theme(self) -> Dict[str, Any]:
         def operation():
-            import webview
-
-            result = self._require_theme_window().create_file_dialog(
-                webview.OPEN_DIALOG,
+            result = self._open_theme_file_dialog(
+                "open",
                 allow_multiple=False,
                 file_types=("星瑶Code GUI Theme (*.zip)",),
             )
@@ -2789,10 +2847,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
     def export_gui_theme(self, theme_id: str) -> Dict[str, Any]:
         def operation():
-            import webview
-
-            result = self._require_theme_window().create_file_dialog(
-                webview.SAVE_DIALOG,
+            result = self._open_theme_file_dialog(
+                "save",
                 save_filename=f"{theme_id}.zip",
                 file_types=("星瑶Code GUI Theme (*.zip)",),
             )
@@ -2808,10 +2864,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
     def import_gui_theme_image(self, theme_id: str, region: str) -> Dict[str, Any]:
         def operation():
-            import webview
-
-            result = self._require_theme_window().create_file_dialog(
-                webview.OPEN_DIALOG,
+            result = self._open_theme_file_dialog(
+                "open",
                 allow_multiple=False,
                 file_types=("Images (*.png;*.jpg;*.jpeg;*.webp)",),
             )
@@ -2903,10 +2957,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     def pick_background_video(self) -> Dict[str, Any]:
         """选择待转换的视频，并返回探测信息 + 预检结论（能否转换、有哪些提醒）。"""
         def operation():
-            import webview
-
-            result = self._require_theme_window().create_file_dialog(
-                webview.OPEN_DIALOG,
+            result = self._open_theme_file_dialog(
+                "open",
                 allow_multiple=False,
                 file_types=("视频文件 (*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v)",),
             )
@@ -2970,15 +3022,13 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     def pick_background_output_dir(self) -> Dict[str, Any]:
         """选择转换结果的输出文件夹（默认落在桌面）。"""
         def operation():
-            import webview
-
             try:
                 from installer_common import get_desktop_dir
                 initial = get_desktop_dir()
             except Exception:
                 initial = os.path.expanduser("~")
-            result = self._require_theme_window().create_file_dialog(
-                webview.FOLDER_DIALOG,
+            result = self._open_theme_file_dialog(
+                "folder",
                 directory=initial,
             )
             if not result:
@@ -3386,6 +3436,12 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     def _delayed_exit(self):
         time.sleep(0.5)
         try:
+            term = getattr(self, "_terminate_ui_shell", None)
+            if callable(term):
+                try:
+                    term()
+                except Exception:
+                    logger.debug("更新退出前终止 UI 壳进程失败", exc_info=True)
             self.shutdown()
             if self._window is not None:
                 self._window.destroy()
@@ -3393,8 +3449,14 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             pass
         finally:
             logger.info("安装包已唤起，本进程按更新流程立即退出（os._exit，跳过常规收尾）")
-            # os._exit 会跳过 gui_main 的 finally，必须在这里清掉实例标记，
-            # 否则下次启动会被误判为「上次未正常退出」。
+            # os._exit 会跳过 gui_main 的 finally，必须在这里清掉实例标记与 daemon.json，
+            # 否则下次启动会被误判为「上次未正常退出」或残留死端口信息。
+            try:
+                from core.serve.daemon import remove_daemon_info
+
+                remove_daemon_info(expected_pid=os.getpid())
+            except Exception:
+                logger.debug("清理 daemon.json 失败（不影响退出）", exc_info=True)
             try:
                 from gui_main import _remove_instance_info
 
@@ -3846,15 +3908,13 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             source = None
         if not source:
             return {"ok": False, "msg": "该媒体不在本地媒体仓库中，无法另存"}
-        if self._window is None:
+        if not self._can_open_native_dialog():
             return {"ok": False, "msg": "窗口尚未就绪，无法打开保存对话框"}
 
         ext = os.path.splitext(source)[1].lower() or ".png"
         try:
-            import webview
-
-            result = self._window.create_file_dialog(
-                webview.SAVE_DIALOG,
+            result = self._open_file_dialog(
+                "save",
                 save_filename=_media_save_filename(suggested_name, ext),
                 file_types=_media_save_file_types(ext),
             )
@@ -4895,11 +4955,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     def select_workspace_folder(self) -> Dict[str, Any]:
         """弹出原生文件夹对话框，选择并切换项目工作区文件夹。"""
         try:
-            import webview
-            if not self._window:
+            if not self._can_open_native_dialog():
                 return {"ok": False, "msg": "窗口尚未就绪"}
-            result = self._window.create_file_dialog(
-                webview.FOLDER_DIALOG,
+            result = self._open_file_dialog(
+                "folder",
                 directory=os.getcwd(),
             )
             if not result:
@@ -4924,11 +4983,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
     def pick_folder_dialog(self) -> Dict[str, Any]:
         try:
-            import webview
-            if not self._window:
+            if not self._can_open_native_dialog():
                 return {"ok": False, "msg": "窗口尚未就绪"}
-            result = self._window.create_file_dialog(
-                webview.FOLDER_DIALOG,
+            result = self._open_file_dialog(
+                "folder",
                 directory=os.getcwd(),
             )
             if not result:
@@ -9684,12 +9742,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     def pick_workflow_files(self) -> Dict[str, Any]:
         """原生文件选择框（多选 .dwf.ts）；用户取消返回 ok=False + msg。"""
         try:
-            import webview
-
-            if not self._window:
+            if not self._can_open_native_dialog():
                 return {"ok": False, "msg": "窗口尚未就绪"}
-            result = self._window.create_file_dialog(
-                webview.OPEN_DIALOG,
+            result = self._open_file_dialog(
+                "open",
                 allow_multiple=True,
                 file_types=("Workflow (*.dwf.ts;*.ts)",),
             )
@@ -13683,11 +13739,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
     def pick_files(self) -> Dict[str, Any]:
         try:
-            import webview
-            if not self._window:
+            if not self._can_open_native_dialog():
                 return {"ok": False, "msg": "窗口尚未就绪"}
-            result = self._window.create_file_dialog(
-                webview.OPEN_DIALOG,
+            result = self._open_file_dialog(
+                "open",
                 allow_multiple=True,
                 directory=os.getcwd(),
             )

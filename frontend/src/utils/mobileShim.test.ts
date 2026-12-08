@@ -133,6 +133,7 @@ describe('mobile-shim hybrid pywebview bridge', () => {
     const postMessage = vi.fn();
 
     win.eval(loadShimSource());
+    expect(win.__ycMobileShimLoaded).toBe(true);
     expect(instances).toHaveLength(1);
     const ws = instances[0];
     ws.readyState = 1;
