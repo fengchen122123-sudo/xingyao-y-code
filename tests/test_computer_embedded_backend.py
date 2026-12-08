@@ -130,3 +130,33 @@ def test_connect_with_retry_aborts_immediately_when_stop_event_sets(monkeypatch)
     stopper.join(timeout=1.0)
     assert excinfo.value.code == "computer_browser_closed"
     assert elapsed < 0.5
+
+
+def test_normalize_frame_skips_giant_viewport_to_prevent_oom(caplog, monkeypatch):
+    import io
+    import logging
+
+    from PIL import Image
+
+    backend = _backend(viewport=(1440, 900))
+
+    class _GiantViewportPage:
+        def evaluate(self, _script):
+            return {"w": 26119, "h": 16324, "dpr": 1.0}
+
+    def _forbid_resize(*_args, **_kwargs):
+        raise AssertionError("Image.resize should not be called for giant viewport")
+
+    monkeypatch.setattr(Image.Image, "resize", _forbid_resize)
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (548, 343), (20, 40, 60)).save(buffer, format="JPEG", quality=80)
+    original = buffer.getvalue()
+
+    with caplog.at_level(logging.WARNING):
+        vp = backend._observation_viewport(_GiantViewportPage())
+        out = backend._normalize_frame(original, _GiantViewportPage(), viewport=vp)
+
+    assert out is original
+    assert any("异常视口尺寸" in rec.message for rec in caplog.records)
+    assert any("跳过 _normalize_frame 放大" in rec.message for rec in caplog.records)

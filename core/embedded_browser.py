@@ -33,7 +33,11 @@ _ZOOM_MIN = 0.25
 _ZOOM_MAX = 8.0
 
 _DEFAULT_BROWSER_MEMORY_ARGS = (
-    "--disable-features=CalculateNativeWinOcclusion --disk-cache-size=52428800"
+    "--disable-features=CalculateNativeWinOcclusion "
+    "--disable-backgrounding-occluded-windows "
+    "--disable-renderer-backgrounding "
+    "--disable-background-timer-throttling "
+    "--disk-cache-size=52428800"
 )
 
 

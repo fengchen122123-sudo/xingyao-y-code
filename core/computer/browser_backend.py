@@ -82,6 +82,12 @@ _ELEMENT_ACTION_TIMEOUT_MS = 10_000
 
 _SCREENSHOT_TIMEOUT_MS = 3000
 _SCREENSHOT_JPEG_QUALITY = 78
+_BLANK_FRAME_MAX_RETRIES = 2
+_BLANK_FRAME_RETRY_DELAY_S = 0.25
+_BLANK_FRAME_STDDEV_THRESHOLD = 2.0
+_BLANK_FRAME_NEUTRAL_SPREAD = 12.0
+_BLANK_FRAME_DARK_MAX = 45.0
+_BLANK_FRAME_LIGHT_MIN = 240.0
 
 _PAGE_TEXT_MAX_CHARS = 6000
 
@@ -129,19 +135,82 @@ _SETTLE_RAF_SCRIPT = """() => new Promise(resolve => {
 
 _SETTLE_NAV_SCRIPT = """() => new Promise(resolve => {
   let done = false;
-  const finish = (ok) => { if (!done) { done = true; resolve(ok); } };
-  const afterLoad = () => {
+  let waitingFrames = false;
+  let timer = 0;
+  let poller = 0;
+  let check = null;
+  const finish = (ok) => {
+    if (done) return;
+    done = true;
+    if (timer) clearTimeout(timer);
+    if (poller) clearInterval(poller);
+    if (check) window.removeEventListener('load', check);
+    resolve(ok);
+  };
+  const waitFrames = () => {
+    if (waitingFrames) return;
+    waitingFrames = true;
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => requestAnimationFrame(() => finish(true)));
     } else {
       finish(true);
     }
   };
-  setTimeout(() => finish(false), 350);
-  if (document.readyState !== 'loading') {
-    afterLoad();
+  const href = String((typeof location !== 'undefined' && location.href) || '').trim().toLowerCase();
+  if (!href || href === 'about:blank') {
+    timer = setTimeout(() => finish(false), 200);
+    waitFrames();
+    return;
+  }
+  const hasContent = () => {
+    const root = document.body || document.documentElement;
+    if (!root) return false;
+    if ((root.innerText || '').trim().length > 0) return true;
+    const nodes = root.querySelectorAll('canvas, img, svg, video, iframe, input:not([type="hidden"]), button, [role="button"]');
+    const limit = Math.min(nodes.length, 30);
+    for (let i = 0; i < limit; i++) {
+      const rect = nodes[i].getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return true;
+    }
+    return false;
+  };
+  const t0 = performance.now();
+  check = () => {
+    if (done || waitingFrames) return;
+    if (hasContent() && (document.readyState === 'complete' || (performance.now() - t0) >= 400)) {
+      waitFrames();
+    }
+  };
+  timer = setTimeout(() => finish(false), 1500);
+  poller = setInterval(check, 50);
+  window.addEventListener('load', check, { once: true });
+  check();
+})"""
+
+_FORCE_FRAME_SCRIPT = """() => new Promise(resolve => {
+  let done = false;
+  const target = document.body || document.documentElement;
+  const hasStyle = Boolean(target && target.style);
+  const prevOutline = hasStyle ? target.style.outline : '';
+  const finish = (ok) => {
+    if (done) return;
+    done = true;
+    if (hasStyle) {
+      try { target.style.outline = prevOutline; } catch (e) {}
+    }
+    resolve(ok);
+  };
+  setTimeout(() => finish(false), 400);
+  if (hasStyle) {
+    try {
+      target.style.outline = '1px solid transparent';
+      void target.offsetHeight;
+    } catch (e) {}
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => requestAnimationFrame(() => finish(true)));
   } else {
-    window.addEventListener('DOMContentLoaded', afterLoad, { once: true });
+    finish(true);
   }
 })"""
 
@@ -1059,6 +1128,35 @@ def _decode_worker_message(raw) -> dict:
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", errors="replace")
     return decode_response(raw)
+
+
+def _is_blank_url(url: str) -> bool:
+    return str(url or "").strip().lower() in ("", "about:blank")
+
+
+def _is_blank_frame(img_bytes: bytes) -> bool:
+    """检测截图是否为接近纯色的清屏/空白帧（覆盖纯白、浅灰及暗色空帧）。"""
+    try:
+        import io
+
+        from PIL import Image, ImageStat
+    except Exception:
+        return False
+    try:
+        with Image.open(io.BytesIO(img_bytes)) as image:
+            thumb = image.convert("RGB").resize((64, 36))
+            stat = ImageStat.Stat(thumb)
+    except Exception:
+        return False
+    if max(stat.stddev) > _BLANK_FRAME_STDDEV_THRESHOLD:
+        return False
+    mean = stat.mean
+    spread = max(mean) - min(mean)
+    return bool(
+        spread <= _BLANK_FRAME_NEUTRAL_SPREAD
+        or max(mean) <= _BLANK_FRAME_DARK_MAX
+        or min(mean) >= _BLANK_FRAME_LIGHT_MIN
+    )
 
 
 class BrowserComputerBackend:
@@ -2330,6 +2428,72 @@ class BrowserComputerBackend:
         except TypeError:
             return page.screenshot(type="png", timeout=_SCREENSHOT_TIMEOUT_MS)
 
+    @staticmethod
+    def _probe_visibility_state(page) -> str:
+        try:
+            res = page.evaluate(_VISIBILITY_PROBE)
+            if isinstance(res, (list, tuple)) and res:
+                return str(res[0])
+        except Exception:
+            pass
+        return "unknown"
+
+    def _capture_screenshot_with_recovery(
+        self, page, *, url: str
+    ) -> tuple[bytes | None, Exception | None, bool]:
+        try:
+            png = self._capture_screenshot(page)
+        except ComputerControlError:
+            raise
+        except Exception as error:
+            if (
+                self._is_timeout_exception(error)
+                and not self._worker_stop.is_set()
+                and self._remaining_budget_ms() >= _SCREENSHOT_TIMEOUT_MS + 1000
+            ):
+                _LOGGER.info("浏览器截图超时，尝试强制触发一帧合成后重试")
+                try:
+                    page.evaluate(_FORCE_FRAME_SCRIPT)
+                except Exception:
+                    pass
+                if self._worker_stop.is_set():
+                    return None, error, False
+                try:
+                    png = self._capture_screenshot(page)
+                except ComputerControlError:
+                    raise
+                except Exception as retry_error:
+                    return None, retry_error, False
+            else:
+                return None, error, False
+        if not isinstance(png, (bytes, bytearray)) or not bytes(png):
+            raise ComputerControlError(
+                "computer_action_failed", "浏览器截图未返回图像 bytes"
+            )
+        img_bytes = bytes(png)
+        retried_blank = False
+        if not _is_blank_url(url) and _is_blank_frame(img_bytes):
+            for _ in range(_BLANK_FRAME_MAX_RETRIES):
+                if self._worker_stop.is_set():
+                    break
+                if self._remaining_budget_ms() < _SCREENSHOT_TIMEOUT_MS + 500:
+                    break
+                if self._worker_stop.wait(_BLANK_FRAME_RETRY_DELAY_S):
+                    break
+                try:
+                    retry_png = self._capture_screenshot(page)
+                except ComputerControlError:
+                    raise
+                except Exception:
+                    break
+                if not isinstance(retry_png, (bytes, bytearray)) or not bytes(retry_png):
+                    break
+                img_bytes = bytes(retry_png)
+                retried_blank = True
+                if not _is_blank_frame(img_bytes):
+                    break
+        return img_bytes, None, retried_blank
+
     def _cmd_observe(
         self, run_id: str, *, skip_screenshot: bool = False
     ) -> ComputerObservation:
@@ -2375,32 +2539,27 @@ class BrowserComputerBackend:
         need_screenshot = (not skip_screenshot) or (pending_region is not None)
         png_bytes = b""
         screenshot_error = ""
+        retried_blank = False
         page_text = pending_read if pending_read is not None else ""
         if need_screenshot:
-            try:
-                # 显式短超时：默认 30s 在窗口被遮挡时会一直等新帧，把命令预算耗尽
-                # 变成笼统超时；短超时能快速判定"这次取不到图"并落到文本降级。
-                png = self._capture_screenshot(page)
-            except ComputerControlError:
-                raise
-            except Exception as error:
+            captured_bytes, capture_error, retried_blank = (
+                self._capture_screenshot_with_recovery(page, url=url)
+            )
+            if capture_error is not None:
                 # 不抛错：窗口被遮挡/最小化时截图等不到新帧属于预期内的环境状态，
                 # 抛错会让模型完全失去观察能力；降级为纯 DOM 观察更有用。
                 screenshot_error = (
-                    f"浏览器窗口不可见或被遮挡，本次未取到截图：{type(error).__name__}"
+                    f"浏览器窗口不可见或被遮挡，本次未取到截图：{type(capture_error).__name__}"
                 )
                 _LOGGER.warning(
-                    "浏览器截图失败，本次降级为纯文本观察：%s", type(error).__name__
+                    "浏览器截图失败，本次降级为纯文本观察：%s（visibility=%s）",
+                    type(capture_error).__name__,
+                    self._probe_visibility_state(page),
                 )
-                png = None
                 if pending_region is None and not page_text:
                     page_text = self._collect_page_text(page)
-            if png is not None:
-                if not isinstance(png, (bytes, bytearray)) or not bytes(png):
-                    raise ComputerControlError(
-                        "computer_action_failed", "浏览器截图未返回图像 bytes"
-                    )
-                png_bytes = bytes(png)
+            else:
+                png_bytes = captured_bytes or b""
         # 截图后再验证仍是同一受控页：期间切换则本次观察作废（R5）。降级路径
         # 同样必须复核——页面切换时旧页的文本/元素不得冒充新页观察。
         if self._page_token(self._resolve_active_page()) != page_token:
@@ -2426,6 +2585,30 @@ class BrowserComputerBackend:
         ):
             elements = ()
             ref_records = {}
+        if (
+            retried_blank
+            and not elements
+            and pending_region is None
+            and png_bytes
+            and self._page_token(self._resolve_active_page()) == page_token
+            and (page.url if isinstance(page.url, str) else "") == url
+        ):
+            elements, ref_records = self._collect_interactive_elements(
+                page,
+                run_id=run_id,
+                page_token=page_token,
+                obs_gen=obs_gen,
+                viewport_gen=viewport_gen,
+                view_w=view_w,
+                view_h=view_h,
+                main_doc_token=main_doc_token,
+            )
+            if elements and (
+                self._page_token(self._resolve_active_page()) != page_token
+                or (page.url if isinstance(page.url, str) else "") != url
+            ):
+                elements = ()
+                ref_records = {}
         # 只有真正拿到截图 bytes 才落盘：降级/跳过截图路径不写文件、不复用旧图。
         if png_bytes:
             png_bytes = self._normalize_frame(png_bytes, page, viewport=viewport)

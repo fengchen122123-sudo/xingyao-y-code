@@ -1116,3 +1116,23 @@ def test_init_failure_emits_error_phase():
     assert emitted[-1]["phase"] == "error"
     assert emitted[-1]["ready"] is False
 
+
+def test_default_browser_args_disable_occlusion_and_background_throttling():
+    expected_flags = (
+        "--disable-features=CalculateNativeWinOcclusion",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding",
+        "--disable-background-timer-throttling",
+        "--disk-cache-size=52428800",
+    )
+    for flag in expected_flags:
+        assert flag in eb._DEFAULT_BROWSER_MEMORY_ARGS
+
+    merged = eb._merge_additional_browser_args(
+        eb._DEFAULT_BROWSER_MEMORY_ARGS,
+        "--remote-debugging-port=51298",
+    )
+    tokens = merged.split()
+    for flag in (*expected_flags, "--remote-debugging-port=51298"):
+        assert flag in tokens
+
