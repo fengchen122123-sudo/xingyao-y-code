@@ -38,6 +38,88 @@ def _transform_api_keys(data, transform):
     return result
 
 
+def _is_protected_secret(value) -> bool:
+    return isinstance(value, str) and value.startswith((DPAPI_PREFIX, KEYRING_PREFIX))
+
+
+def _is_unreadable_protected_secret(value) -> bool:
+    if not _is_protected_secret(value):
+        return False
+    try:
+        unprotect_secret(value)
+        return False
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _count_provider_keys(data) -> int:
+    if not isinstance(data, dict):
+        return 0
+    providers = data.get("providers")
+    if not isinstance(providers, list):
+        return 0
+    return sum(
+        1
+        for provider in providers
+        if isinstance(provider, dict) and str(provider.get("api_key") or "").strip()
+    )
+
+
+def _file_provider_key_count(file_path) -> int:
+    try:
+        with open(file_path, "r", encoding="utf-8") as f:
+            parsed = json.load(f)
+    except Exception:  # noqa: BLE001
+        return 0
+    return _count_provider_keys(parsed)
+
+
+def _preserve_unreadable_disk_keys(path, stored_data):
+    """写回 config.json 前，若内存中某 provider api_key 为空，而磁盘原值为
+    当前环境无法解密的受保护密文（例如跨版本/跨熵/损坏密文），原样保留原密文，
+    避免一次常规配置写入把仅因版本差异暂时不可解的密钥永久覆盖为空串。"""
+    if (
+        os.path.abspath(path) != os.path.abspath(_CONFIG_FILE)
+        or not isinstance(stored_data, dict)
+        or not isinstance(stored_data.get("providers"), list)
+    ):
+        return stored_data
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            disk_data = json.load(f)
+    except Exception:  # noqa: BLE001
+        return stored_data
+    if not isinstance(disk_data, dict) or not isinstance(disk_data.get("providers"), list):
+        return stored_data
+    disk_keys_by_id = {}
+    for disk_provider in disk_data["providers"]:
+        if not isinstance(disk_provider, dict):
+            continue
+        pid = disk_provider.get("id")
+        disk_key = disk_provider.get("api_key")
+        if pid and _is_protected_secret(disk_key):
+            disk_keys_by_id[pid] = disk_key
+    if not disk_keys_by_id:
+        return stored_data
+    preserved = 0
+    for provider in stored_data["providers"]:
+        if not isinstance(provider, dict):
+            continue
+        if str(provider.get("api_key") or "").strip():
+            continue
+        disk_key = disk_keys_by_id.get(provider.get("id"))
+        if disk_key and _is_unreadable_protected_secret(disk_key):
+            provider["api_key"] = disk_key
+            preserved += 1
+    if preserved > 0:
+        _log_warning(
+            "%s 写入保护：保留 %d 个磁盘上当前环境无法解密的 provider api_key 原密文，避免被空串覆盖",
+            os.path.basename(path),
+            preserved,
+        )
+    return stored_data
+
+
 def _prepare_for_storage(path, data):
     if os.path.abspath(path) != os.path.abspath(_CONFIG_FILE):
         return data
@@ -83,7 +165,27 @@ def _prune_history_backups(path, keep=_HISTORY_BACKUP_KEEP):
         if len(candidates) <= keep:
             return
         candidates.sort(key=lambda item: (os.path.getmtime(item), item), reverse=True)
-        for stale in candidates[keep:]:
+        kept = set(candidates[:keep])
+        older = candidates[keep:]
+        if os.path.abspath(path) == os.path.abspath(_CONFIG_FILE):
+            max_kept_keys = max((_file_provider_key_count(c) for c in candidates[:keep]), default=0)
+            older_counts = [(c, _file_provider_key_count(c)) for c in older]
+            if max_kept_keys == 0:
+                for c, count in older_counts:
+                    if count > 0:
+                        kept.add(c)
+                        break
+            best_candidate = None
+            best_count = max_kept_keys
+            for c, count in older_counts:
+                if count > best_count:
+                    best_count = count
+                    best_candidate = c
+            if best_candidate is not None:
+                kept.add(best_candidate)
+        for stale in older:
+            if stale in kept:
+                continue
             try:
                 os.remove(stale)
             except OSError as error:
@@ -128,7 +230,7 @@ def _backup_if_valid(path):
     _rotate_history_backup(path, backup_path)
     try:
         with open(backup_path, "w", encoding="utf-8") as backup:
-            json.dump(_prepare_for_storage(path, _restore_after_read(path, existing)), backup, indent=2, ensure_ascii=False)
+            json.dump(_prepare_for_storage(path, existing), backup, indent=2, ensure_ascii=False)
     except Exception as error:  # noqa: BLE001
         _log_warning("%s 备份写入失败（%s），本次仅写主文件", os.path.basename(backup_path), error)
 
@@ -215,10 +317,11 @@ _DIAG_CALLER_DEPTH = 3
 
 def _diag_snapshot(data):
     if not isinstance(data, dict):
-        return {"providers": None, "active_model_id": None}
+        return {"providers": None, "providers_with_keys": None, "active_model_id": None}
     providers = data.get("providers")
     return {
         "providers": len(providers) if isinstance(providers, list) else None,
+        "providers_with_keys": _count_provider_keys(data) if isinstance(providers, list) else None,
         "active_model_id": data.get("active_model_id"),
     }
 
@@ -228,7 +331,7 @@ def _diag_disk_snapshot(path):
         with open(path, "r", encoding="utf-8") as f:
             return _diag_snapshot(json.load(f))
     except Exception:  # noqa: BLE001
-        return {"providers": None, "active_model_id": None}
+        return {"providers": None, "providers_with_keys": None, "active_model_id": None}
 
 
 def _diag_callers(limit=_DIAG_CALLER_DEPTH):
@@ -248,19 +351,23 @@ def _diag_callers(limit=_DIAG_CALLER_DEPTH):
 def _diag_write(path, before, after):
     try:
         payload = (
-            "%s 写入诊断：providers %s -> %s，active_model_id %r -> %r，调用方 %s",
+            "%s 写入诊断：providers %s -> %s，providers_with_keys %s -> %s，active_model_id %r -> %r，调用方 %s",
             os.path.basename(path),
             before.get("providers"),
             after.get("providers"),
+            before.get("providers_with_keys"),
+            after.get("providers_with_keys"),
             before.get("active_model_id"),
             after.get("active_model_id"),
             _diag_callers(),
         )
         logging.getLogger(_CONFIG_WRITE_LOGGER).debug(*payload)
         before_n, after_n = before.get("providers"), after.get("providers")
+        before_k, after_k = before.get("providers_with_keys"), after.get("providers_with_keys")
         shrunk = before_n is not None and after_n is not None and after_n < before_n
         emptied = after_n == 0 and before_n != 0
-        if shrunk or emptied:
+        keys_shrunk = before_k is not None and after_k is not None and after_k < before_k
+        if shrunk or emptied or keys_shrunk:
             _log_warning(*payload)
     except Exception:  # noqa: BLE001
         pass
@@ -281,7 +388,8 @@ def _atomic_write_json(path, data, indent=2):
         or "active_model_id" in (data if isinstance(data, dict) else {})
     )
     try:
-        stored_data = _prepare_for_storage(path, data)
+        stored_data = _preserve_unreadable_disk_keys(path, _prepare_for_storage(path, data))
+        diag_after = _diag_snapshot(stored_data)
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(stored_data, f, indent=indent, ensure_ascii=False)
             f.flush()
