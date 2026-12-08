@@ -144,6 +144,16 @@
         <AppIcon name="globe" :size="26" :stroke-width="1.5" />
         <p class="bp-notice-title">浏览器面板需要桌面端 GUI 宿主支持</p>
         <p class="bp-notice-sub">内置浏览器仅在 Windows 桌面端 GUI 中可用。</p>
+        <div v-if="bridgePhase === 'ready' && !store.isRemoteBridgeClient()" class="bp-unsupported-actions">
+          <button
+            v-for="site in QUICK_SITES"
+            :key="site.key"
+            type="button"
+            class="bp-unsupported-link"
+            :data-test="'bp-unsupported-open-' + site.key"
+            @click="openExternalSite(site.url)"
+          >{{ site.label }} ↗</button>
+        </div>
       </div>
 
       <!-- 桥尚未注入完成（启动竞态窗口，通常不足一秒）：等待而非判死 -->
@@ -209,6 +219,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useAppStore } from '../stores/appStore';
 import AppIcon from './AppIcon.vue';
 import { useEmbeddedBrowserSurface } from '../composables/useEmbeddedBrowserSurface';
+import { capabilities, helloReceived } from '../transport/wsClient';
 
 const props = defineProps<{ active: boolean }>();
 
@@ -217,6 +228,24 @@ const store = useAppStore();
 function stopBrowserControl(): void {
   void store.stopComputerControl();
 }
+
+function openExternalSite(url: string): void {
+  void store.openExternalUrl(url);
+}
+
+watch(
+  () => [helloReceived.value, capabilities.value.embedded_browser] as const,
+  ([ready, embeddedSupported]) => {
+    if (
+      typeof window !== 'undefined' &&
+      (window as any).__ycTransportActive &&
+      ready
+    ) {
+      store.embeddedBrowser.supported = Boolean(embeddedSupported);
+    }
+  },
+  { immediate: true },
+);
 
 const QUICK_SITES = [
   { key: 'baidu', label: '百度', url: 'https://www.baidu.com' },
@@ -839,6 +868,30 @@ onUnmounted(() => {
 .bp-notice-sub {
   margin: 0;
   font-size: 12px;
+}
+.bp-unsupported-actions {
+  pointer-events: auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.bp-unsupported-link {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+  color: var(--text);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.bp-unsupported-link:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 .bp-size-menu {
   position: absolute;

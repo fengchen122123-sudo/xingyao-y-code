@@ -13,6 +13,8 @@ _CDP_READY_POLL_INTERVAL = 0.25
 # CDP endpoint 必须是回环地址 + 1-65535 的合法端口
 _CDP_ENDPOINT_PREFIX = "http://127.0.0.1:"
 _ERROR_SUMMARY_MAX_CHARS = 300
+_MAX_NORMALIZE_EDGE = 4096
+_MAX_NORMALIZE_PIXELS = 4096 * 4096
 
 
 def _parse_cdp_port(endpoint: object) -> int | None:
@@ -141,6 +143,15 @@ class EmbeddedBrowserBackend(BrowserComputerBackend):
             )
             width = max(1, int(metrics.get("w") or 0))
             height = max(1, int(metrics.get("h") or 0))
+            if width > _MAX_NORMALIZE_EDGE or height > _MAX_NORMALIZE_EDGE:
+                _LOGGER.warning(
+                    "内置浏览器检测到异常视口尺寸：%dx%d (dpr=%s，配置视口 %dx%d)",
+                    width,
+                    height,
+                    metrics.get("dpr"),
+                    self._viewport_width,
+                    self._viewport_height,
+                )
         except Exception:
             return super()._observation_viewport(page)
         return {
@@ -159,8 +170,8 @@ class EmbeddedBrowserBackend(BrowserComputerBackend):
     ) -> bytes:
         """把截图重采样到 CSS 视口尺寸（见 _observation_viewport 的说明）。
 
-        尽力而为：Pillow 不可用、解码失败或尺寸本来就一致时原样返回——绝不
-        因为重采样失败让整条观察链报错；此时只是退回到旧的高 DPI 坐标风险。
+        尽力而为：Pillow 不可用、解码失败、尺寸异常过大或本来就一致时原样返回——绝不
+        因为重采样失败或异常巨视口让整条观察链报错或内存暴涨。
         """
         try:
             import io
@@ -173,6 +184,21 @@ class EmbeddedBrowserBackend(BrowserComputerBackend):
             vp = viewport if isinstance(viewport, dict) else self._observation_viewport(page)
             width = int(vp["width"])
             height = int(vp["height"])
+            if width <= 0 or height <= 0:
+                return png_bytes
+            if (
+                width > _MAX_NORMALIZE_EDGE
+                or height > _MAX_NORMALIZE_EDGE
+                or width * height > _MAX_NORMALIZE_PIXELS
+            ):
+                _LOGGER.warning(
+                    "内置浏览器视口尺寸异常（%dx%d，配置视口 %dx%d），跳过 _normalize_frame 放大以避免内存暴涨",
+                    width,
+                    height,
+                    self._viewport_width,
+                    self._viewport_height,
+                )
+                return png_bytes
             is_jpeg = detect_image_mime(png_bytes) == "image/jpeg"
             with Image.open(io.BytesIO(png_bytes)) as image:
                 if image.size == (width, height):

@@ -354,3 +354,197 @@ def test_paint_smoke_on_real_gdi_bitmap():
         g.Dispose()
         canvas.Dispose()
         overlay._dispose_gdi()
+
+
+class _FakeEventSlot:
+    def __init__(self):
+        self.handlers = []
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def fire(self, sender=None, args=None):
+        for h in list(self.handlers):
+            h(sender, args)
+
+
+def _install_fake_sta_runtime(monkeypatch, *, close_mode: str):
+    import threading
+    from types import SimpleNamespace
+
+    sta_records = []
+
+    class _FakeThread:
+        def __init__(self, target):
+            self._target = target
+            self.IsBackground = False
+            self.apartment = None
+            sta_records.append(self)
+
+        def SetApartmentState(self, state):
+            self.apartment = state
+
+        def Start(self):
+            t = threading.Thread(target=self._target, daemon=True)
+            t.start()
+
+    class _FakeForm:
+        def __init__(self):
+            self.Shown = _FakeEventSlot()
+            self.FormClosed = _FakeEventSlot()
+            self.TopMost = False
+            self.Handle = SimpleNamespace(ToInt64=lambda: 0)
+            self.ClientSize = SimpleNamespace(Width=800, Height=600)
+            self.hidden = False
+            self.closed_called = False
+            self.activated = False
+            self.focused = False
+            self._exit_evt = threading.Event()
+
+        def Activate(self):
+            self.activated = True
+
+        def Focus(self):
+            self.focused = True
+
+        def Hide(self):
+            self.hidden = True
+
+        def Close(self):
+            self.closed_called = True
+            self._exit_evt.set()
+            self.FormClosed.fire(self, None)
+
+    created_forms = []
+
+    class _FakeApplication:
+        @staticmethod
+        def Run(form):
+            created_forms.append(form)
+            form.Shown.fire(form, None)
+            form._exit_evt.wait(timeout=2.0)
+
+    fake_system = SimpleNamespace(
+        EventHandler=lambda fn: fn,
+        Threading=SimpleNamespace(
+            Thread=_FakeThread,
+            ThreadStart=lambda fn: fn,
+            ApartmentState=SimpleNamespace(STA="STA"),
+        ),
+    )
+    fake_forms = SimpleNamespace(
+        FormClosedEventHandler=lambda fn: fn,
+        Application=_FakeApplication,
+    )
+    monkeypatch.setattr(screen_snip_native, "_load", lambda: (fake_system, fake_forms, None))
+    monkeypatch.setattr(screen_snip_native.sys, "platform", "linux")
+
+    def _fake_build(self, *, show_now=True):
+        form = _FakeForm()
+        self._form = form
+        if close_mode == "external_close":
+            threading.Timer(0.02, form.Close).start()
+        return form
+
+    monkeypatch.setattr(SnipOverlayNative, "_build_form", _fake_build)
+    return sta_records, created_forms
+
+
+def test_standalone_sta_show_dispatches_action_after_form_closes(monkeypatch):
+    import threading
+
+    sta_records, created_forms = _install_fake_sta_runtime(monkeypatch, close_mode="explicit")
+    actions = []
+    done = threading.Event()
+
+    def _on_action(action, rect, strokes):
+        actions.append((action, rect, strokes))
+        done.set()
+
+    overlay = SnipOverlayNative(b"png", _on_action)
+    assert overlay.show(None) is True
+    assert len(sta_records) == 1
+    assert sta_records[0].apartment == "STA"
+    assert sta_records[0].IsBackground is True
+    assert len(created_forms) == 1
+    form = created_forms[0]
+    assert form.TopMost is True and form.activated is True and form.focused is True
+
+    overlay._sel = (10, 20, 30, 40)
+    overlay._do_action("send")
+
+    assert done.wait(timeout=2.0)
+    assert form.hidden is True
+    assert form.closed_called is True
+    assert actions == [("send", (10, 20, 30, 40), [])]
+
+
+def test_standalone_sta_form_closed_without_action_dispatches_cancel_once(monkeypatch):
+    import threading
+
+    _sta_records, created_forms = _install_fake_sta_runtime(monkeypatch, close_mode="external_close")
+    actions = []
+    done = threading.Event()
+
+    def _on_action(action, rect, strokes):
+        actions.append((action, rect, strokes))
+        done.set()
+
+    overlay = SnipOverlayNative(b"png", _on_action)
+    assert overlay.show(None) is True
+    assert done.wait(timeout=2.0)
+    assert len(created_forms) == 1
+    assert actions == [("cancel", None, [])]
+
+
+def test_standalone_sta_real_clr_event_binding():
+    pytest.importorskip("clr", reason="pythonnet 未安装，跳过真实 .NET 事件绑定测试")
+    try:
+        System, F, _D = screen_snip_native._load()
+    except Exception as exc:
+        pytest.skip(f"System.Windows.Forms 加载失败：{exc}")
+
+    assert hasattr(System, "EventHandler")
+    assert hasattr(System.Threading, "Thread")
+    assert hasattr(System.Threading, "ThreadStart")
+    assert hasattr(System.Threading.ApartmentState, "STA")
+    assert hasattr(F, "FormClosedEventHandler")
+    assert hasattr(F.Application, "Run")
+
+    form = F.Form()
+    try:
+        form.Shown += System.EventHandler(lambda _s, _e: None)
+        form.FormClosed += F.FormClosedEventHandler(lambda _s, _e: None)
+    finally:
+        form.Dispose()
+
+
+def test_pil_image_to_bitmap_roundtrip_and_pixel_accuracy():
+    pytest.importorskip("clr", reason="pythonnet 未安装，跳过 PIL→Bitmap 像素精度测试")
+    try:
+        screen_snip_native._load()
+    except Exception as exc:
+        pytest.skip(f"System.Drawing 加载失败：{exc}")
+
+    # 奇数宽度 (17x9) 验证 4 字节行对齐 stride 与 RGB/BGR 通道顺序
+    img = Image.new("RGB", (17, 9), (10, 20, 30))
+    img.putpixel((0, 0), (200, 100, 30))
+    img.putpixel((16, 0), (15, 220, 90))
+    img.putpixel((8, 4), (77, 88, 199))
+    img.putpixel((16, 8), (240, 12, 180))
+
+    bitmap = screen_snip_native.pil_image_to_bitmap(img)
+    try:
+        assert bitmap.Width == 17 and bitmap.Height == 9
+        for x, y, expected in (
+            (0, 0, (200, 100, 30)),
+            (16, 0, (15, 220, 90)),
+            (8, 4, (77, 88, 199)),
+            (16, 8, (240, 12, 180)),
+            (5, 5, (10, 20, 30)),
+        ):
+            c = bitmap.GetPixel(x, y)
+            assert (c.R, c.G, c.B) == expected
+    finally:
+        bitmap.Dispose()

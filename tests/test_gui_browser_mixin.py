@@ -431,3 +431,15 @@ def test_automation_endpoint_prompts_confirmation_via_permission_broker_for_non_
     endpoint = d.embedded_browser_automation_endpoint("sess-A")
     assert endpoint == "http://127.0.0.1:9444"
     assert d._embedded_browser.confirmed == [False, True]
+
+
+def test_separated_headless_mode_reports_unsupported_platform():
+    d = Dummy()
+    d._window = None
+    d._local_gateway = object()
+
+    assert d.browser_pane_get_state() == {"ok": False, "error": "unsupported_platform"}
+    assert d.browser_pane_open(VALID_RECT, "https://example.com") == {
+        "ok": False,
+        "error": "unsupported_platform",
+    }

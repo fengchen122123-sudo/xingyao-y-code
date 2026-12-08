@@ -2034,6 +2034,10 @@ navItems: [] as Array<{ id: number; preview: string }>,
     // 后再交浏览器打开。任一环节不可用（缺桥 / 读文件失败 / 落盘失败）都回退
     // 源码预览弹窗，不静默失败。
     async openMarkdownInRightPanel(this: any, path: string) {
+      if (this.embeddedBrowser.supported === false) {
+        await this.openFilePreview(path);
+        return;
+      }
       const api = this._api();
       if (!api || typeof api.read_file_preview !== 'function'
         || typeof api.write_preview_page !== 'function') {
@@ -2062,7 +2066,12 @@ navItems: [] as Array<{ id: number; preview: string }>,
     async openOfficeInRightPanel(this: any, path: string) {
       const target = String(path || '').trim();
       if (!target) return;
-      if (this.embeddedBrowser.supported === false || !isLoopbackPageHost()) {
+      const isLocalSeparatedTransport =
+        typeof window !== 'undefined' &&
+        Boolean((window as any).__ycTransportActive) &&
+        !this.isRemoteBridgeClient() &&
+        isLoopbackPageHost();
+      if ((!isLocalSeparatedTransport && this.embeddedBrowser.supported === false) || !isLoopbackPageHost()) {
         this.notifyModal('Office 预览', 'Office 文档右侧预览仅支持在本机桌面端使用');
         return;
       }
@@ -2970,8 +2979,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.handleBridgeEvent(event);
       };
 
-      // 启动画面最少展示时长：后端太快时避免一闪而过
-      const SPLASH_MIN_MS = 900;
+      // 启动画面最少展示时长：后端太快时避免一闪而过；托盘快速唤醒（fast_open=1）跳过人工延时
+      const SPLASH_MIN_MS =
+        typeof window !== 'undefined' && (window as any).__ycFastOpen ? 0 : 900;
       const splashStart = Date.now();
       const finishSplash = async () => {
         const remain = SPLASH_MIN_MS - (Date.now() - splashStart);
@@ -5112,6 +5122,8 @@ navItems: [] as Array<{ id: number; preview: string }>,
           if (res.sessions) this.sessionGroups = res.sessions;
           if (res.skills) this.skills = res.skills;
           this.notifyModal('项目分组', '已成功引入项目文件夹: ' + res.workdir);
+        } else if (res && res.ok === false && res.msg && res.msg !== '已取消选择') {
+          this.notifyModal('项目分组', '选择文件夹失败: ' + res.msg);
         }
       } catch (err) {
         this.connected = false;
@@ -8041,6 +8053,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
       try {
         const res = await api.pick_files();
         if (res && res.ok && res.paths) return res.paths;
+        if (res && res.ok === false && res.msg && res.msg !== '已取消选择') {
+          this.notifyChat('选择文件失败: ' + res.msg);
+        }
         return [];
       } catch (err) {
         this.connected = false;

@@ -2,6 +2,7 @@ import { computed, ref, onUnmounted } from 'vue';
 import { useAppStore } from '../stores/appStore';
 import { fileExt } from '../utils/fileIcon';
 import type { AttachmentItem } from '../types/composer';
+import { isDesktopShell } from '../transport/desktopHost';
 
 export type { AttachmentItem } from '../types/composer';
 
@@ -347,7 +348,11 @@ export function useAttachments() {
       }
     };
 
-    if (store.isRemoteBridgeClient()) {
+    const isBrowserTransport =
+      typeof window !== 'undefined' &&
+      Boolean((window as any).__ycTransportActive) &&
+      !isDesktopShell.value;
+    if (store.isRemoteBridgeClient() || isBrowserTransport) {
       try {
         await uploadFiles(dropped, target);
       } finally {

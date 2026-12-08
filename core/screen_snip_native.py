@@ -12,7 +12,9 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "clamp",
     "normalize_rect",
+    "pil_image_to_bitmap",
     "png_bytes_to_bitmap",
+    "prewarm_runtime",
     "resolve_dpi_scale",
     "compute_selection_handles",
     "hit_test_selection",
@@ -27,6 +29,31 @@ __all__ = [
 _System = None
 _F = None
 _D = None
+_PREWARM_LOCK = threading.Lock()
+_PREWARM_STARTED = False
+
+
+def prewarm_runtime() -> None:
+    """在后台线程静默预热 pythonnet / WinForms，消除分离模式下首次截图冷加载延迟。"""
+    global _PREWARM_STARTED
+    if sys.platform != "win32":
+        return
+    with _PREWARM_LOCK:
+        if _PREWARM_STARTED:
+            return
+        _PREWARM_STARTED = True
+
+    def _worker() -> None:
+        try:
+            _load()
+        except Exception:
+            logger.debug("预热原生截图 CLR 运行时失败（不影响后续按需加载）", exc_info=True)
+
+    threading.Thread(
+        target=_worker,
+        daemon=True,
+        name="snip-clr-prewarm",
+    ).start()
 
 
 def _load():
@@ -184,15 +211,67 @@ def resolve_dpi_scale(
     return clamp(dpi / 96.0, 1.0, 3.0)
 
 
+def pil_image_to_bitmap(image):
+    """PIL.Image → ``System.Drawing.Bitmap``（LockBits + ctypes.memmove 零压缩直写）。"""
+    _System, _F, D = _load()
+    img = image if getattr(image, "mode", None) == "RGB" else image.convert("RGB")
+    w, h = img.size
+    if w <= 0 or h <= 0:
+        raise ValueError("截图尺寸无效")
+    stride = (w * 3 + 3) & ~3
+    raw = img.tobytes("raw", "BGR", stride, 1)
+
+    bmp = D.Bitmap(w, h, D.Imaging.PixelFormat.Format24bppRgb)
+    try:
+        rect = D.Rectangle(0, 0, w, h)
+        data = bmp.LockBits(
+            rect,
+            D.Imaging.ImageLockMode.WriteOnly,
+            D.Imaging.PixelFormat.Format24bppRgb,
+        )
+        try:
+            scan0 = data.Scan0.ToInt64()
+            dst_stride = int(data.Stride)
+            if dst_stride == stride:
+                ctypes.memmove(scan0, raw, len(raw))
+            else:
+                src_buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+                src_base = ctypes.addressof(src_buf)
+                copy_bytes = min(stride, abs(dst_stride))
+                for row in range(h):
+                    ctypes.memmove(
+                        scan0 + row * dst_stride,
+                        src_base + row * stride,
+                        copy_bytes,
+                    )
+        finally:
+            bmp.UnlockBits(data)
+        return bmp
+    except Exception:
+        bmp.Dispose()
+        raise
+
+
 def png_bytes_to_bitmap(png_bytes):
-    """PNG 字节 → ``System.Drawing.Bitmap``（MemoryStream 中转）。
+    """PNG/BMP 字节 → ``System.Drawing.Bitmap``（Marshal.Copy + MemoryStream 中转）。
 
     GDI+ 要求源流在 Bitmap 整个生命周期内保持打开；这里从流解码后再复制一份
     独立像素并立即释放流与原位图，使返回的位图不悬挂任何流引用（否则流被 GC
     后 DrawImage 会抛"GDI+ 中发生一般性错误"）。
     """
     _System, _F, D = _load()
-    ms = _System.IO.MemoryStream(png_bytes)
+    raw = bytes(png_bytes or b"")
+    if not raw:
+        raise ValueError("图片字节为空")
+    net_arr = _System.Array.CreateInstance(_System.Byte, len(raw))
+    c_buf = (ctypes.c_char * len(raw)).from_buffer_copy(raw)
+    _System.Runtime.InteropServices.Marshal.Copy(
+        _System.IntPtr(ctypes.addressof(c_buf)),
+        net_arr,
+        0,
+        len(raw),
+    )
+    ms = _System.IO.MemoryStream(net_arr)
     try:
         decoded = D.Bitmap(ms)
         try:
@@ -529,13 +608,15 @@ def hit_test_toolbar(
 
 class SnipOverlayNative:
 
+    ACCEPTS_PIL_IMAGE = True
     MIN_SEL = 8
 
     PEN_WIDTH = 3
     PEN_COLORS = list(_DEFAULT_PEN_COLORS)
 
-    def __init__(self, png_bytes, on_action):
+    def __init__(self, png_bytes, on_action, *, source_image=None):
         self._png_bytes = png_bytes
+        self._source_image = source_image
         self._on_action = on_action
         self._form = None
         self._frame = None
@@ -567,32 +648,116 @@ class SnipOverlayNative:
         self._text_pos: Optional[Tuple[int, int]] = None
         self._closed = False
         self._lock = threading.Lock()
+        self._standalone_mode = False
+        self._pending_action = None
+        self._action_dispatched = False
+
+    def _dispatch_action_once(self, action, rect, strokes):
+        with self._lock:
+            if self._action_dispatched:
+                return
+            self._action_dispatched = True
+        try:
+            self._on_action(action, rect, strokes)
+        except Exception:
+            logger.exception("截图动作回调失败: %s", action)
 
     @property
     def closed(self) -> bool:
         """蒙版是否已关闭（供宿主做重复调用保护）。"""
         return self._closed
 
-    def show(self, invoker) -> bool:
-        """在主窗口 GUI 线程上创建并显示蒙版；成功返回 True，失败记日志返回 False。"""
+    def show(self, invoker=None) -> bool:
+        """创建并显示原生截图蒙版；支持宿主 GUI 线程 invoker 或独立 STA 线程。"""
+        if invoker is not None:
+            def _create():
+                self._build_form(show_now=True)
 
-        def _create():
-            self._build_form()
+            try:
+                _System, F, _D = _load()
+                invoker.Invoke(F.MethodInvoker(_create))
+                return True
+            except Exception:
+                logger.exception("创建原生截图蒙版失败")
+                return False
+
+        self._standalone_mode = True
+        ready = threading.Event()
+        started = [False]
+        error_box: Dict[str, Any] = {"exc": None}
 
         try:
             _System, F, _D = _load()
-            invoker.Invoke(F.MethodInvoker(_create))
-            return True
         except Exception:
-            logger.exception("创建原生截图蒙版失败")
+            logger.exception("加载原生截图蒙版运行时失败")
             return False
+
+        def _run_standalone():
+            try:
+                form = self._build_form(show_now=False)
+
+                def _on_shown(_sender, _args):
+                    started[0] = True
+                    try:
+                        form.TopMost = True
+                        form.Activate()
+                        form.Focus()
+                    except Exception:
+                        pass
+                    if sys.platform == "win32":
+                        try:
+                            hwnd = int(form.Handle.ToInt64())
+                            if hwnd:
+                                user32 = ctypes.windll.user32
+                                user32.SetForegroundWindow.argtypes = (ctypes.c_void_p,)
+                                user32.SetForegroundWindow.restype = ctypes.c_bool
+                                user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+                        except Exception:
+                            pass
+                    ready.set()
+
+                def _on_form_closed(_sender, _args):
+                    self._close()
+
+                form.Shown += _System.EventHandler(_on_shown)
+                form.FormClosed += F.FormClosedEventHandler(_on_form_closed)
+                F.Application.Run(form)
+            except Exception as exc:
+                error_box["exc"] = exc
+                logger.exception("独立 STA 原生截图蒙版运行失败")
+                ready.set()
+            finally:
+                ready.set()
+                self._close()
+                if started[0]:
+                    pending = self._pending_action or ("cancel", None, [])
+                    self._dispatch_action_once(*pending)
+
+        try:
+            thread = _System.Threading.Thread(_System.Threading.ThreadStart(_run_standalone))
+            thread.SetApartmentState(_System.Threading.ApartmentState.STA)
+            thread.IsBackground = True
+            thread.Start()
+        except Exception:
+            logger.exception("启动独立 STA 原生截图线程失败")
+            return False
+
+        ready.wait(timeout=5.0)
+        if error_box["exc"] is not None or not started[0]:
+            self._close()
+            return False
+        return True
 
     def _init_gdi_resources(self, dpi_scale: float):
         _System, _F, D = _load()
         s = clamp(float(dpi_scale or 1.0), 1.0, 3.0)
         self._dpi_scale = s
-        if self._frame is None and self._png_bytes:
-            self._frame = png_bytes_to_bitmap(self._png_bytes)
+        if self._frame is None:
+            if self._source_image is not None:
+                self._frame = pil_image_to_bitmap(self._source_image)
+                self._source_image = None
+            elif self._png_bytes:
+                self._frame = png_bytes_to_bitmap(self._png_bytes)
         self._dark = D.SolidBrush(D.Color.FromArgb(110, 0, 0, 0))
         self._border_shadow_pen = D.Pen(
             D.Color.FromArgb(75, 0, 0, 0), max(3.0, 3.0 * s)
@@ -611,7 +776,7 @@ class SnipOverlayNative:
             "Microsoft YaHei UI", float(max(12, round(12.0 * s))), D.FontStyle.Regular, px_unit
         )
 
-    def _build_form(self):
+    def _build_form(self, *, show_now: bool = True):
         _System, F, D = _load()
         from core.screen_snip import get_virtual_screen_rect
 
@@ -664,10 +829,12 @@ class SnipOverlayNative:
         form.MouseUp += F.MouseEventHandler(self._on_mouse_up)
         form.KeyDown += F.KeyEventHandler(self._on_key_down)
 
-        form.Show()
-        form.Activate()
-        form.Focus()
         self._form = form
+        if show_now:
+            form.Show()
+            form.Activate()
+            form.Focus()
+        return form
 
     def _get_toolbar_layout(
         self, client_w: Optional[int] = None, client_h: Optional[int] = None
@@ -2041,11 +2208,12 @@ class SnipOverlayNative:
             self._discard_text_box()
         rect = self._sel
         exported = self._export_strokes()
+        if self._standalone_mode:
+            self._pending_action = (action, rect, exported)
+            self._close()
+            return
         self._close()
-        try:
-            self._on_action(action, rect, exported)
-        except Exception:
-            logger.exception("截图动作回调失败: %s", action)
+        self._dispatch_action_once(action, rect, exported)
 
     def _close(self):
         """幂等关闭：加锁置位防重入，关窗容错，最后释放 GDI 资源。"""
@@ -2056,6 +2224,10 @@ class SnipOverlayNative:
         self._discard_text_box()
         try:
             if self._form is not None:
+                try:
+                    self._form.Hide()
+                except Exception:
+                    pass
                 self._form.Close()
         except Exception:
             logger.exception("关闭原生截图蒙版窗口失败")

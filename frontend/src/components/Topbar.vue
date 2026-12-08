@@ -36,8 +36,8 @@
 
     <div
       class="titlebar-drag"
-      @mousedown.left="beginDrag"
-      @dblclick="toggleMaximizeNative"
+      @mousedown.left="showWindowControls && beginDrag($event)"
+      @dblclick="showWindowControls && toggleMaximizeNative()"
     ></div>
 
     <button
@@ -66,7 +66,7 @@
       <AppIcon name="panel-right" :size="16" :stroke-width="2.25" />
     </button>
 
-    <div class="window-controls no-drag">
+    <div v-if="showWindowControls" class="window-controls no-drag">
       <button class="win-btn" title="最小化" data-test="win-min" @click="winMinimize">
         <AppIcon name="minus" :size="15" :stroke-width="2.5" />
       </button>
@@ -90,8 +90,16 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { useAppStore } from '../stores/appStore';
+import { isDesktopShell } from '../transport/desktopHost';
 
 const store = useAppStore();
+const showWindowControls = computed(() => {
+  if (typeof window === 'undefined') return true;
+  if ((window as any).__ycTransportActive) {
+    return isDesktopShell.value;
+  }
+  return true;
+});
 
 // 自绘标题栏窗口控制：通过 pywebview 桥调用，窗体控制按钮颜色随主题
 const maximized = ref(false);

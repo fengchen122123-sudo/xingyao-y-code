@@ -6,7 +6,13 @@ import io
 # 工具档位：必须写在 core.* 导入之前，core.llm 导入时就按它建表（coding 只留 24 个
 # 写代码工具，比全能档省约 77% 参数体积）。只在直接运行时设置，且不影响测试进程。
 if __name__ == "__main__":
-    os.environ.setdefault("YCODE_TOOL_PROFILE", "coding")
+    _is_serve_arg = (
+        (len(sys.argv) > 1 and sys.argv[1] == "serve")
+        or "--serve" in sys.argv
+        or "--stop-daemon" in sys.argv
+    )
+    if not _is_serve_arg:
+        os.environ.setdefault("YCODE_TOOL_PROFILE", "coding")
     try:
         from core.net_env import sanitize_dead_local_proxy
 
@@ -7025,6 +7031,10 @@ if __name__ == "__main__":
         pass
 
     import argparse
+    serve_subcommand = len(sys.argv) > 1 and sys.argv[1] == "serve"
+    if serve_subcommand:
+        sys.argv.pop(1)
+
     parser = argparse.ArgumentParser(
         prog="ycode",
         description="星瑶Code 终端 AI 编程助手",
@@ -7034,10 +7044,45 @@ if __name__ == "__main__":
                         help="Headless 模式：执行一次性任务后退出（- 读取 stdin）")
     parser.add_argument("--session", dest="session", default=None,
                         help="指定会话名（headless 模式下有效）")
+    parser.add_argument("--serve", action="store_true",
+                        help="启动独立后台 Daemon 服务（HTTP + WebSocket）")
+    parser.add_argument("--port", type=int, default=None,
+                        help="Daemon 监听端口（仅 --serve 有效）")
+    parser.add_argument("--lan", action="store_true",
+                        help="Daemon 同时开启局域网远程访问")
+    parser.add_argument("--lan-port", type=int, default=0,
+                        help="Daemon 局域网端口")
+    parser.add_argument("--attach", action="store_true",
+                        help="附着到正在运行的星瑶Code Daemon")
+    parser.add_argument("--stop-daemon", action="store_true",
+                        help="停止正在运行的星瑶Code Daemon")
     parser.add_argument("-h", "--help", action="help",
                         help="显示帮助信息")
 
     args, _ = parser.parse_known_args()
+
+    if serve_subcommand or args.serve:
+        from core.serve.daemon import run_daemon
+
+        sys.exit(
+            run_daemon(
+                port=args.port,
+                with_lan=bool(args.lan),
+                lan_port=int(args.lan_port or 0),
+            )
+        )
+    if args.stop_daemon:
+        from core.serve.daemon import stop_running_daemon
+
+        stopped = stop_running_daemon()
+        print("已停止后台 Daemon" if stopped else "未检测到正在运行的后台 Daemon")
+        sys.exit(0 if stopped else 1)
+    if args.attach:
+        from core.serve.cli_client import run_attached_cli, run_attached_headless
+
+        if args.prompt is not None:
+            sys.exit(run_attached_headless(prompt=args.prompt, session_name=args.session))
+        sys.exit(run_attached_cli(session_name=args.session))
 
     if args.prompt is not None:
         exit_code = run_headless(prompt=args.prompt, session_name=args.session)

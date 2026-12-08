@@ -64,6 +64,7 @@ class ApplicationLifecycle:
         tray_factory: Callable | None = None,
         has_running_work: Callable[[], bool] | None = None,
         confirm_close_running: Callable[[bool], str] | None = None,
+        open_in_browser: Callable[[], None] | None = None,
     ) -> None:
         self._window = window
         self._shutdown = shutdown
@@ -73,6 +74,7 @@ class ApplicationLifecycle:
         self._confirm_close_running = (
             confirm_close_running or self._native_confirm_close_running
         )
+        self._open_in_browser = open_in_browser
         self._tray = None
         self._tray_ready = False
         self._exiting = False
@@ -88,14 +90,15 @@ class ApplicationLifecycle:
         if not self._icon_path or not os.path.isfile(self._icon_path):
             raise FileNotFoundError(self._icon_path or "tray icon")
         image = Image.open(self._icon_path)
+        menu_items = [pystray.MenuItem("显示主窗口", show_window, default=True)]
+        if self._open_in_browser is not None:
+            menu_items.append(pystray.MenuItem("在浏览器中打开", self._open_in_browser))
+        menu_items.append(pystray.MenuItem("退出", exit_application))
         return pystray.Icon(
             "ycode",
             image,
             _app_title(),
-            menu=pystray.Menu(
-                pystray.MenuItem("显示主窗口", show_window, default=True),
-                pystray.MenuItem("退出", exit_application),
-            ),
+            menu=pystray.Menu(*menu_items),
         )
 
     def start_tray(self) -> bool:

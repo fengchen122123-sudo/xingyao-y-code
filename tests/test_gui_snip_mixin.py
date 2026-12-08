@@ -727,3 +727,85 @@ def test_draw_strokes_on_png_all_annotation_kinds():
     # 文字区域出现非白色像素
     text_region = img.crop((28, 148, 80, 180))
     assert any(b != 255 for b in text_region.tobytes())
+
+
+def test_screen_snip_start_uses_standalone_overlay_when_gateway_attached(monkeypatch):
+    image = FakeCaptureImage()
+    patch_native_snip_env(monkeypatch, image=image)
+    created = patch_native_overlay(monkeypatch)
+    d = Dummy(form=None)
+    d._local_gateway = object()
+
+    res = d.screen_snip_start()
+
+    assert res == {"ok": True}
+    assert len(created) == 1
+    assert created[0].show_invokers == [None]
+    assert d._screen_snip_overlay is created[0]
+    assert d._screen_snip_source is image
+
+
+def test_capture_right_panel_region_separated_mode_uses_foreground_hwnd(monkeypatch):
+    monkeypatch.setattr(gui_snip_mixin.sys, "platform", "win32")
+    monkeypatch.setattr(gui_snip_mixin, "_foreground_window_hwnd", lambda: 98765)
+    monkeypatch.setattr(
+        gui_snip_mixin,
+        "_window_client_frame",
+        lambda hwnd: ((100, 50), (1600, 900)) if hwnd == 98765 else ((0, 0), (0, 0)),
+    )
+    monkeypatch.setattr("core.screen_snip_native.resolve_dpi_scale", lambda hwnd=None: 1.25)
+    grabbed = []
+    monkeypatch.setattr(
+        gui_snip_mixin,
+        "default_panel_grab",
+        lambda bbox: grabbed.append(bbox) or Image.new("RGB", (40, 20), (4, 5, 6)),
+    )
+
+    d = Dummy(form=None)
+    d._local_gateway = object()
+    res = d.capture_right_panel_region({"x": 8, "y": 4, "width": 32, "height": 16})
+
+    assert res["ok"] is True
+    assert res["width"] == 40 and res["height"] == 20
+    assert res["data_url"].startswith("data:image/png;base64,")
+    assert grabbed == [(110, 55, 110 + 40, 55 + 20)]
+
+
+def test_screen_snip_start_skips_png_encode_for_real_pil_image(monkeypatch):
+    real_img = Image.new("RGB", (1920, 2280), (12, 34, 56))
+    save_calls = []
+    monkeypatch.setattr(
+        real_img, "save", lambda *a, **k: save_calls.append((a, k))
+    )
+    patch_native_snip_env(monkeypatch, image=real_img)
+
+    created = []
+
+    class FastFakeOverlay:
+        ACCEPTS_PIL_IMAGE = True
+
+        def __init__(self, png_bytes, on_action, *, source_image=None):
+            self.png_bytes = png_bytes
+            self.source_image = source_image
+            self.on_action = on_action
+            self._closed = False
+            created.append(self)
+
+        @property
+        def closed(self):
+            return self._closed
+
+        def show(self, invoker):
+            return True
+
+    monkeypatch.setattr("core.screen_snip_native.SnipOverlayNative", FastFakeOverlay)
+    d = Dummy(form=None)
+    d._local_gateway = object()
+
+    res = d.screen_snip_start()
+
+    assert res == {"ok": True}
+    assert save_calls == [], "传 PIL.Image 直写 Bitmap 时不得编码整屏 PNG"
+    assert len(created) == 1
+    assert created[0].png_bytes is None
+    assert created[0].source_image is real_img

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -473,7 +474,46 @@ def resolve_peer_web_url(peer: dict[str, Any]) -> tuple[str, str]:
     return url, peer_name
 
 
+def _has_running_webview_loop(webview_mod) -> bool:
+    return bool(getattr(webview_mod, "guilib", None))
+
+
+def _base_dir() -> str:
+    if getattr(sys, "frozen", False):
+        return getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _spawn_remote_shell_process(url: str, title: str, bg_color: str):
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, "--ycode-ui-shell"]
+    else:
+        cmd = [sys.executable, os.path.join(_base_dir(), "gui_main.py"), "--ycode-ui-shell"]
+    cmd.extend([
+        "--url", str(url),
+        "--title", str(title),
+        "--bg", str(bg_color or "#FFFFFF"),
+    ])
+    kwargs: Dict[str, Any] = {}
+    if sys.platform == "win32" and not getattr(sys, "frozen", False):
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.Popen(cmd, **kwargs)
+
+
 def _bring_window_front(entry: dict[str, Any]) -> bool:
+    proc = entry.get("proc")
+    if proc is not None:
+        if proc.poll() is not None:
+            return False
+        pid = getattr(proc, "pid", 0)
+        if pid:
+            try:
+                from core.ui_shell import activate_window_for_pid
+
+                activate_window_for_pid(int(pid))
+            except Exception:
+                pass
+        return True
     host_api = entry.get("host_api")
     hwnd = int(getattr(host_api, "_hwnd", 0) or 0)
     if sys.platform == "win32" and hwnd:
@@ -541,6 +581,25 @@ def open_remote_peer_window(peer_id: str) -> Dict[str, Any]:
         pass
 
     title = f"星瑶Code · {peer_name}（远程）"
+    if not _has_running_webview_loop(webview):
+        try:
+            proc = _spawn_remote_shell_process(target_url, title, bg_color)
+        except Exception as exc:
+            logger.exception("拉起远程节点独立壳进程失败")
+            return {"ok": False, "msg": f"创建窗口失败：{exc}"}
+        with _WINDOWS_LOCK:
+            _OPEN_WINDOWS[canonical_id] = {
+                "proc": proc,
+                "title": title,
+            }
+        return {
+            "ok": True,
+            "reused": False,
+            "peer_id": canonical_id,
+            "peer_name": peer_name,
+            "msg": f"已打开节点【{peer_name}】的远程操作窗口（文件与工作区均直连对端电脑）",
+        }
+
     host_api = RemoteWindowHostApi(canonical_id, title)
     try:
         win = webview.create_window(

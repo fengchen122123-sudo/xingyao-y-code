@@ -210,3 +210,67 @@ def test_lan_server_allows_clipboard_image_and_replays_tr_auth_changed():
 
     assert "save_clipboard_image" not in LanServer.FORBIDDEN_METHODS
     assert "tr_auth_changed" in REPLAYABLE_EVENT_TYPES
+
+
+def test_open_remote_peer_window_spawns_ui_shell_without_webview_loop(monkeypatch):
+    import types
+    import core.remote_window as rw
+
+    peer = {
+        "id": "peer-remote",
+        "name": "办公台式机",
+        "url": "http://192.168.1.9:8765/a2a",
+        "protocol": "a2a",
+        "token": "tok-remote",
+        "enabled": True,
+    }
+    monkeypatch.setattr(rw.lan_peers, "get_peer", lambda cid, include_secret=True: peer)
+    monkeypatch.setattr(
+        rw,
+        "resolve_peer_web_url",
+        lambda _p: ("http://192.168.1.9:55000/?token=tok-remote", "办公台式机"),
+    )
+    fake_webview = types.SimpleNamespace(guilib=None)
+    monkeypatch.setitem(sys.modules, "webview", fake_webview)
+
+    class _FakeProc:
+        def __init__(self, pid: int):
+            self.pid = pid
+            self._alive = True
+
+        def poll(self):
+            return None if self._alive else 0
+
+    spawned = []
+
+    def _fake_spawn(url, title, bg_color):
+        proc = _FakeProc(pid=43210 + len(spawned))
+        spawned.append((url, title, bg_color, proc))
+        return proc
+
+    activated = []
+    monkeypatch.setattr(rw, "_spawn_remote_shell_process", _fake_spawn)
+    monkeypatch.setattr("core.ui_shell.activate_window_for_pid", lambda pid: (activated.append(pid), True)[1])
+
+    with rw._WINDOWS_LOCK:
+        rw._OPEN_WINDOWS.clear()
+
+    res1 = rw.open_remote_peer_window("peer-remote")
+    assert res1["ok"] is True and res1["reused"] is False
+    assert len(spawned) == 1
+    assert "办公台式机" in spawned[0][1]
+
+    # 第二次点击复用已存活壳进程并置顶
+    res2 = rw.open_remote_peer_window("peer-remote")
+    assert res2["ok"] is True and res2["reused"] is True
+    assert len(spawned) == 1
+    assert activated == [43210]
+
+    # 进程关闭后可重新拉起
+    spawned[0][3]._alive = False
+    res3 = rw.open_remote_peer_window("peer-remote")
+    assert res3["ok"] is True and res3["reused"] is False
+    assert len(spawned) == 2
+
+    with rw._WINDOWS_LOCK:
+        rw._OPEN_WINDOWS.clear()

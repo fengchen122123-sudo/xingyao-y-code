@@ -352,6 +352,13 @@ gui_hiddenimports = common_hiddenimports + [
     'core.feishu.commands',
     'core.feishu.config',
     'core.feishu._lark_ws',
+    # 统一 HTTP+WS 网关、轻量独立前端壳与后台 Daemon/CLI 附着入口（函数内惰性 import）
+    'core.gateway_server',
+    'core.native_dialogs',
+    'core.ui_shell',
+    'core.ui_shell_browser',
+    'core.serve.daemon',
+    'core.serve.cli_client',
 ]
 
 a_gui = Analysis(

@@ -11,8 +11,10 @@ import threading
 import time
 
 import qrcode
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from typing import Any, Dict, Optional
+from urllib.parse import parse_qs, urlparse
 
 from websockets.http11 import Headers, Response
 from websockets.sync.server import serve
@@ -51,6 +53,8 @@ _MOBILE_SHIM_FALLBACK_JS = """(function () {
   ) {
     return;
   }
+
+  window.__ycMobileShimLoaded = true;
 
   var hostPywebview =
     window.pywebview && window.pywebview.api && !window.pywebview.__ycShim
@@ -534,6 +538,11 @@ def build_pair_payload(url: str, token: str, expires_in: int) -> Dict:
     }
 
 
+class ClientTrust:
+    LOCAL_TRUSTED = "local_trusted"
+    REMOTE_RESTRICTED = "remote_restricted"
+
+
 class LanServer:
 
     FORBIDDEN_METHODS = frozenset({
@@ -572,6 +581,9 @@ class LanServer:
         "get_lan_peers", "save_lan_peer", "delete_lan_peer",
         "test_lan_peer", "get_lan_peer_local_info",
         "open_lan_peer_window",
+        "open_in_local_browser",
+        "push_dropped_paths",
+        "attach_local_gateway",
     })
 
     MESSAGE_ENTRY_METHODS = frozenset({"send_user_message"})
@@ -608,6 +620,8 @@ class LanServer:
         self._event_seq = 0
         self._replay_buffer = self._replay.items
         self._preview_upstreams: Dict[str, str] = {}
+        self._rpc_pool: Optional[ThreadPoolExecutor] = None
+        self._rpc_pool_lock = threading.Lock()
 
     def _detect_lan_ip(self) -> str:
         try:
@@ -860,11 +874,34 @@ class LanServer:
         self._event_seq = self._replay.seq
         return stamped
 
+    @staticmethod
+    def _rewrite_media_urls(payload: str) -> str:
+        if "/media/" not in payload:
+            return payload
+        try:
+            from core.media_server import media_server
+
+            gw_base = media_server.gateway_base_url()
+            if gw_base and gw_base + "/media/" in payload:
+                return payload.replace(gw_base + "/media/", "/media/")
+        except Exception:
+            pass
+        return payload
+
+    def _get_rpc_pool(self) -> ThreadPoolExecutor:
+        with self._rpc_pool_lock:
+            if self._rpc_pool is None:
+                self._rpc_pool = ThreadPoolExecutor(
+                    max_workers=16, thread_name_prefix="lan-rpc"
+                )
+            return self._rpc_pool
+
     def broadcast(self, payload: str, event_type: str = "") -> None:
         if os.environ.get("YCODE_TOOL_PROFILE", "").strip().lower() == "server":
             payload = self._rewrite_preview_url(payload, event_type)
             payload = inline_local_images_in_payload(payload)
             self._note_serve_activity()
+        payload = self._rewrite_media_urls(payload)
         with self._clients_lock:
             clients = list(self._clients)
             if event_type in REPLAYABLE_EVENT_TYPES:
@@ -923,9 +960,25 @@ class LanServer:
             })
         elif replay_items:
             self._send_replay(ws, replay_items)
+        conn_sem = threading.Semaphore(32)
+
+        def _run_rpc(message_raw: str) -> None:
+            try:
+                self._route_message(ws, message_raw)
+            except Exception:
+                logger.debug("LAN WS RPC 执行异常", exc_info=True)
+            finally:
+                conn_sem.release()
+
         try:
+            pool = self._get_rpc_pool()
             for raw in ws:
-                self._route_message(ws, raw)
+                conn_sem.acquire()
+                try:
+                    pool.submit(_run_rpc, raw)
+                except Exception:
+                    conn_sem.release()
+                    break
         finally:
             with self._clients_lock:
                 try:
@@ -942,6 +995,9 @@ class LanServer:
             return
         if not isinstance(msg, dict):
             return
+        if msg.get("type") == "ping" and "method" not in msg:
+            self._safe_send(ws, json.dumps({"type": "pong"}))
+            return
         method = msg.get("method")
         args = msg.get("args") or {}
         msg_id = msg.get("id")
@@ -952,7 +1008,8 @@ class LanServer:
         if isinstance(error, dict) and error.get("code") == "method_not_allowed":
             self._safe_send(ws, json.dumps({"id": msg_id, "error": "method not allowed"}))
             return
-        self._safe_send(ws, inline_local_images_in_payload(json.dumps({"id": msg_id, "result": result})))
+        encoded = inline_local_images_in_payload(json.dumps({"id": msg_id, "result": result}))
+        self._safe_send(ws, self._rewrite_media_urls(encoded))
 
     def dispatch_rpc(self, method, args, turn_source: str | None = None) -> Dict[str, Any]:
         if not isinstance(method, str):
@@ -1140,7 +1197,38 @@ class LanServer:
             return self._serve_metrics(request)
         if path.startswith("/computer-preview/"):
             return self._serve_computer_preview(path, request)
+        if path.startswith("/media/"):
+            return self._serve_media(path, request)
         return self._serve_static(path)
+
+    def _serve_media(self, path: str, request) -> Response:
+        from core.media_server import media_server, serve_media_request
+
+        blob_name = path[len("/media/"):]
+        if "/" in blob_name:
+            return self._http_404()
+        parsed = urlparse(request.path)
+        query_token = (parse_qs(parsed.query).get("t") or [""])[0]
+        bearer = self._bearer_token(request)
+        range_header = ""
+        try:
+            range_header = request.headers.get("Range") or ""
+        except Exception:
+            range_header = ""
+        method = getattr(request, "method", "GET") or "GET"
+
+        def _check(tok: str) -> bool:
+            if media_server.check_token(tok) or self._verify_token(tok):
+                return True
+            return bool(bearer) and self._verify_token(bearer)
+
+        status, resp_headers, body = serve_media_request(
+            blob_name, query_token, range_header, method, _check
+        )
+        headers = Headers()
+        for k, v in resp_headers.items():
+            headers[k] = v
+        return Response(status, HTTPStatus(status).phrase, headers, body)
 
     @staticmethod
     def _dist_dir() -> str:
@@ -1347,6 +1435,14 @@ class LanServer:
         """关闭服务（关闭监听 socket 让 serve_forever 退出）。"""
         for ws in list(self._outbound_queues):
             self._shutdown_outbound(ws)
+        with self._rpc_pool_lock:
+            pool = self._rpc_pool
+            self._rpc_pool = None
+        if pool is not None:
+            try:
+                pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
         server = self._server
         self._server = None
         if server is not None:

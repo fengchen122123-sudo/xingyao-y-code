@@ -85,6 +85,11 @@ def _run_cli_entry(cli_main) -> int:
 
     import argparse
 
+    # 支持子命令形态 `ycode serve`
+    serve_subcommand = len(sys.argv) > 1 and sys.argv[1] == "serve"
+    if serve_subcommand:
+        sys.argv.pop(1)
+
     parser = argparse.ArgumentParser(
         prog="ycode",
         description="星瑶Code 终端 AI 编程助手",
@@ -94,15 +99,72 @@ def _run_cli_entry(cli_main) -> int:
                         help="Headless 模式：执行一次性任务后退出（- 读取 stdin）")
     parser.add_argument("--session", dest="session", default=None,
                         help="指定会话名（headless 模式下有效）")
+    parser.add_argument("--serve", action="store_true",
+                        help="启动独立后台 Daemon 服务（HTTP + WebSocket）")
+    parser.add_argument("--port", type=int, default=None,
+                        help="Daemon 监听端口（仅 --serve 有效）")
+    parser.add_argument("--lan", action="store_true",
+                        help="Daemon 同时开启局域网远程访问")
+    parser.add_argument("--lan-port", type=int, default=0,
+                        help="Daemon 局域网端口")
+    parser.add_argument("--attach", action="store_true",
+                        help="附着到正在运行的星瑶Code Daemon")
+    parser.add_argument("--stop-daemon", action="store_true",
+                        help="停止正在运行的星瑶Code Daemon")
     parser.add_argument("-h", "--help", action="help",
                         help="显示帮助信息")
 
     args, _unknown = parser.parse_known_args()
 
+    if serve_subcommand or args.serve:
+        from core.serve.daemon import run_daemon
+
+        return run_daemon(
+            port=args.port,
+            with_lan=bool(args.lan),
+            lan_port=int(args.lan_port or 0),
+        )
+    if args.stop_daemon:
+        from core.serve.daemon import stop_running_daemon
+
+        stopped = stop_running_daemon()
+        print("已停止后台 Daemon" if stopped else "未检测到正在运行的后台 Daemon")
+        return 0 if stopped else 1
+    if args.attach:
+        from core.serve.cli_client import run_attached_cli, run_attached_headless
+
+        if args.prompt is not None:
+            return run_attached_headless(prompt=args.prompt, session_name=args.session)
+        return run_attached_cli(session_name=args.session)
+
     if args.prompt is not None:
         return cli_main.run_headless(prompt=args.prompt, session_name=args.session)
     cli_main.run_cli()
     return 0
+
+
+def _dispatch_daemon_argv() -> None:
+    if "--ycode-daemon" not in sys.argv:
+        return
+    try:
+        sys.argv.remove("--ycode-daemon")
+    except ValueError:
+        pass
+    import argparse
+    from core.serve.daemon import run_daemon
+
+    parser = argparse.ArgumentParser(prog="ycode-daemon", add_help=False)
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--lan", action="store_true")
+    parser.add_argument("--lan-port", type=int, default=0)
+    args, _ = parser.parse_known_args()
+    raise SystemExit(
+        run_daemon(
+            port=args.port,
+            with_lan=bool(args.lan),
+            lan_port=int(args.lan_port or 0),
+        )
+    )
 
 
 def _dispatch_cli_argv() -> None:
@@ -113,10 +175,15 @@ def _dispatch_cli_argv() -> None:
         sys.argv.remove(_CLI_FLAG)
     except ValueError:
         pass
+    is_serve_cmd = (
+        (len(sys.argv) > 1 and sys.argv[1] == "serve")
+        or "--serve" in sys.argv
+        or "--stop-daemon" in sys.argv
+    )
     # CLI 专属写代码档位（coding）：core.llm 在 import 期按该变量构建工具表（仅保留核心
-    # 编程工具）。main.py 只在自身作为 __main__ 运行时设置它，这里是同一个「真实入口」语义，
-    # 必须早于 import main；普通 GUI 启动不进此分支，保留完整编程 + 办公能力。
-    os.environ.setdefault("YCODE_TOOL_PROFILE", "coding")
+    # 编程工具）。serve 子命令保留完整 full 档位，供桌面/浏览器/移动客户端共享。
+    if not is_serve_cmd:
+        os.environ.setdefault("YCODE_TOOL_PROFILE", "coding")
     # 必须先修好标准流：main.py 导入期就会按 isatty() 决定是否打印启动提示。
     _ensure_cli_stdio()
 
@@ -182,10 +249,45 @@ def _dispatch_relay_config_argv() -> None:
     raise SystemExit(0 if res.get("ok") else 2)
 
 
+def _dispatch_ui_shell_argv() -> None:
+    if "--ycode-ui-shell" not in sys.argv:
+        return
+    try:
+        sys.argv.remove("--ycode-ui-shell")
+    except ValueError:
+        pass
+    import argparse
+    from core.ui_shell import run_ui_shell
+
+    parser = argparse.ArgumentParser(prog="ycode-ui-shell", add_help=False)
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--token", default="")
+    parser.add_argument("--bg", default="#1a1a18")
+    parser.add_argument("--title", default="星瑶Code · 星瑶")
+    parser.add_argument("--debug", action="store_true")
+    args, _ = parser.parse_known_args()
+    token = os.environ.pop("YCODE_UI_SHELL_TOKEN", "") or args.token
+    raise SystemExit(
+        run_ui_shell(
+            url=args.url,
+            port=int(args.port or 0),
+            token=token,
+            host=args.host,
+            bg_color=args.bg,
+            title=args.title,
+            debug=bool(args.debug),
+        )
+    )
+
+
 # 必须排在 CLI 分派之前：本进程是被 core.office_preview 用 sys.executable 直接
 # 拉起的转换子进程，即使外层启动器（ycode.exe）再注入 --cli，也要先接住转换标志。
 _dispatch_office_convert_argv()
+_dispatch_ui_shell_argv()
 _dispatch_relay_config_argv()
+_dispatch_daemon_argv()
 _dispatch_cli_argv()
 
 
@@ -713,6 +815,25 @@ def _acquire_single_instance() -> bool:
     else:
         logger.warning("检测到已有实例（互斥体被持有），但无实例信息文件（可能是旧版本实例）")
 
+    # 优先通过本地网关 /api/ui/show 通知已有后台宿主唤起/重建前端窗口（方案 2 秒开）
+    try:
+        import urllib.request
+        from core.serve.daemon import discover_running_daemon
+
+        running = discover_running_daemon(timeout=1.0)
+        if running and running.get("port") and running.get("token"):
+            req = urllib.request.Request(
+                f"http://{running.get('host', '127.0.0.1')}:{int(running['port'])}/api/ui/show",
+                method="POST",
+                headers={"Authorization": f"Bearer {running['token']}"},
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                if resp.status == 200:
+                    logger.info("检测到已有实例，已通知后台唤起主窗口，本实例退出")
+                    return True
+    except Exception:
+        pass
+
     def _find_instance_hwnd():
         title = "星瑶Code · 星瑶"
         found = []
@@ -768,6 +889,137 @@ def _acquire_single_instance() -> bool:
         0x40,
     )
     return True
+
+
+class WindowHostApi:
+    """桌面 WebView2 极薄原生窗口壳：仅暴露 9 个无边框窗口方法。"""
+
+    def __init__(self, bridge=None, window=None, lifecycle=None):
+        self._bridge = bridge
+        self._window = window
+        self._lifecycle = lifecycle
+        self._frameless_maximized = False
+        self._shell = None
+        if bridge is None:
+            from core.ui_shell import UiShellHostApi
+
+            self._shell = UiShellHostApi(window=window)
+
+    def set_window(self, window) -> None:
+        self._window = window
+        if self._shell is not None:
+            self._shell.attach_window(window)
+
+    def set_lifecycle(self, lifecycle) -> None:
+        self._lifecycle = lifecycle
+
+    def window_minimize(self):
+        if self._bridge is not None:
+            return self._bridge.window_minimize()
+        if self._shell is not None:
+            return self._shell.window_minimize()
+        try:
+            if self._window is not None:
+                self._window.minimize()
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def window_toggle_maximize(self):
+        if self._bridge is not None:
+            return self._bridge.window_toggle_maximize()
+        if self._shell is not None:
+            return self._shell.window_toggle_maximize()
+        try:
+            if self._window is None:
+                return {"ok": False, "error": "窗口未就绪"}
+            if self._frameless_maximized:
+                self._window.restore()
+            else:
+                self._window.maximize()
+            self._frameless_maximized = not self._frameless_maximized
+            return {"ok": True, "maximized": self._frameless_maximized}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def window_native_maximize(self):
+        if self._bridge is not None:
+            return self._bridge.window_native_maximize()
+        if self._shell is not None:
+            return self._shell.window_native_maximize()
+        return self.window_toggle_maximize()
+
+    def window_close(self):
+        if self._bridge is not None:
+            return self._bridge.window_close()
+        try:
+            if self._lifecycle is not None:
+                self._lifecycle.exit_application()
+            elif self._window is not None:
+                self._window.destroy()
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def window_confirm_close(self, choice: str):
+        if self._bridge is not None:
+            return self._bridge.window_confirm_close(choice)
+        if choice in ("exit", "background") and self._lifecycle is not None:
+            if choice == "background" and self._window is not None:
+                self._window.hide()
+            else:
+                self._lifecycle.exit_application()
+        return {"ok": True}
+
+    def window_is_maximized(self):
+        if self._bridge is not None:
+            return self._bridge.window_is_maximized()
+        if self._shell is not None:
+            return self._shell.window_is_maximized()
+        return {"ok": True, "maximized": bool(self._frameless_maximized)}
+
+    def window_begin_drag(self):
+        if self._bridge is not None:
+            return self._bridge.window_begin_drag()
+        if self._shell is not None:
+            return self._shell.window_begin_drag()
+        return {"ok": False, "error": "drag unavailable"}
+
+    def window_begin_resize(self, edge: str):
+        if self._bridge is not None:
+            return self._bridge.window_begin_resize(edge)
+        if self._shell is not None:
+            return self._shell.window_begin_resize(edge)
+        return {"ok": False, "error": "resize unavailable"}
+
+    def set_titlebar_theme(self, dark: bool):
+        if self._bridge is not None:
+            return self._bridge.set_titlebar_theme(dark)
+        if self._shell is not None:
+            return self._shell.set_titlebar_theme(dark)
+        return {"ok": True}
+
+
+def _build_desktop_frontend_url(
+    base_url: str,
+    token: str,
+    gui_theme: dict,
+    *,
+    fast_open: bool = False,
+) -> str:
+    clean_base = str(base_url or "").rstrip("/")
+    frag = _build_gui_theme_fragment(gui_theme)
+    extra = "&fast_open=1" if fast_open else ""
+    return f"{clean_base}/?local_token={token}{extra}#{frag}"
+
+
+def _open_daemon_in_browser(host: str, port: int, token: str) -> None:
+    try:
+        import webbrowser
+
+        webbrowser.open(f"http://{host}:{port}/?local_token={token}")
+    except Exception:
+        logger.warning("在浏览器中打开 Daemon 页面失败", exc_info=True)
 
 
 def _create_main_window(api, url: str, gui_theme: dict):
@@ -885,6 +1137,236 @@ def main():
     if _acquire_single_instance():
         sys.exit(0)
     _audit_config_keys()
+
+    from core.serve.daemon import (
+        discover_running_daemon,
+        remove_daemon_info,
+        spawn_daemon_process,
+        write_daemon_info,
+    )
+
+    attach_daemon = "--attach-daemon" in sys.argv
+    spawn_daemon = "--spawn-daemon" in sys.argv
+    external_daemon = None
+    if spawn_daemon:
+        try:
+            external_daemon = spawn_daemon_process()
+        except Exception:
+            logger.exception("拉起独立 Daemon 失败，回落同进程模式")
+    elif attach_daemon:
+        external_daemon = discover_running_daemon()
+    else:
+        candidate = discover_running_daemon()
+        if candidate and candidate.get("mode") == "daemon":
+            external_daemon = candidate
+
+    gui_theme = _initial_gui_theme()
+    check_webview2_runtime()
+
+    if external_daemon is not None:
+        logger.info(
+            "检测到外部 Daemon (%s:%s)，桌面端以薄壳模式附着连接",
+            external_daemon.get("host", "127.0.0.1"),
+            external_daemon.get("port"),
+        )
+        d_host = str(external_daemon.get("host") or "127.0.0.1")
+        d_port = int(external_daemon["port"])
+        d_token = str(external_daemon["token"])
+        base_entry = f"http://{d_host}:{d_port}"
+        if not getattr(sys, "frozen", False) and is_port_open("127.0.0.1", 5173) and _is_ycode_vite_dev_server():
+            base_entry = "http://127.0.0.1:5173"
+        url = _build_desktop_frontend_url(base_entry, d_token, gui_theme)
+        host_api = WindowHostApi()
+        window = _create_main_window(host_api, url, gui_theme)
+        host_api.set_window(window)
+        lifecycle = ApplicationLifecycle(
+            window,
+            lambda: None,
+            icon_path=os.path.join(_get_base_dir(), "assets", "ycode.ico"),
+            open_in_browser=lambda: _open_daemon_in_browser(d_host, d_port, d_token),
+        )
+        host_api.set_lifecycle(lifecycle)
+        lifecycle.start_tray()
+        window.events.closing += lifecycle.on_closing
+
+        def _register_daemon_dnd():
+            try:
+                body = None
+                for _ in range(12):
+                    if window.events.loaded.wait(timeout=5):
+                        body = window.dom.get_element("body")
+                        if body:
+                            break
+                if not body:
+                    return
+
+                def _on_body_drop(event):
+                    files = event.get("dataTransfer", {}).get("files", [])
+                    items = [
+                        {
+                            "name": f.get("name") or os.path.basename(f.get("pywebviewFullPath") or ""),
+                            "path": f.get("pywebviewFullPath"),
+                        }
+                        for f in files
+                        if f.get("pywebviewFullPath")
+                    ]
+                    if not items:
+                        return
+                    try:
+                        from core.serve.cli_client import DaemonWsClient
+
+                        cli = DaemonWsClient(d_port, d_token, host=d_host, client_kind="desktop_dnd")
+                        cli.connect(timeout=2.0)
+                        try:
+                            cli.call("push_dropped_paths", [items], timeout=3.0)
+                        finally:
+                            cli.close()
+                    except Exception:
+                        logger.debug("外部 Daemon 拖放路径转发失败", exc_info=True)
+
+                body.on("drop", _on_body_drop)
+            except Exception:
+                pass
+
+        threading.Thread(target=_register_daemon_dnd, daemon=True, name="gui-dnd-register").start()
+        from core.ui_shell_browser import start_ui_shell_browser_agent
+
+        browser_agent = start_ui_shell_browser_agent(
+            window, host=d_host, port=d_port, token=d_token
+        )
+        try:
+            webview.start(**_webview_start_options())
+        finally:
+            if browser_agent is not None:
+                try:
+                    browser_agent.stop()
+                except Exception:
+                    logger.debug("关闭外部 Daemon 附着内置浏览器代理失败", exc_info=True)
+            try:
+                lifecycle._finalize_once()
+            finally:
+                _remove_instance_info()
+        return
+
+    single_process_mode = (
+        "--single-process" in sys.argv
+        or os.environ.get("YCODE_SINGLE_PROCESS_GUI", "").strip().lower() in ("1", "true", "yes", "on")
+    )
+
+    if not single_process_mode:
+        import signal
+        from core.gateway_server import LocalGateway
+        from core.lan_server import PROCESS_BOOT_ID
+        from core.media_server import media_server
+        from core.ui_shell import BackendTrayHost, UiShellManager
+
+        try:
+            from core.mcp_client import mcp_manager
+        except Exception:
+            mcp_manager = None
+
+        api = ApiBridge(mcp_manager=mcp_manager)
+        _start_preload_thread()
+
+        stop_event = threading.Event()
+        local_gw = LocalGateway(bridge=api, port=_frontend_http_port(), mode="desktop_host")
+        local_gw.start()
+        media_server.attach_gateway(local_gw.base_url(), local_gw.local_token, path_prefix="/media")
+        api.attach_local_gateway(local_gw, ws_event_primary=True)
+        write_daemon_info(
+            local_gw.port,
+            local_gw.local_token,
+            PROCESS_BOOT_ID,
+            pid=os.getpid(),
+            host="127.0.0.1",
+            mode="desktop_host",
+        )
+
+        _clear_stale_webview_cache()
+        entry_url = get_frontend_url()
+        frontend_base = entry_url if entry_url.startswith("http://127.0.0.1:5173") else local_gw.base_url()
+
+        def _shell_url(fast_open: bool) -> str:
+            latest_theme = _initial_gui_theme()
+            return _build_desktop_frontend_url(
+                frontend_base,
+                local_gw.local_token,
+                latest_theme,
+                fast_open=fast_open,
+            )
+
+        ui_manager = UiShellManager(
+            url_provider=_shell_url,
+            gateway_port_provider=lambda: local_gw.port,
+            gateway_token_provider=lambda: local_gw.local_token,
+            bg_color_provider=lambda: _initial_gui_theme()["background"],
+            debug_provider=_debug_enabled,
+        )
+        local_gw._on_ui_show = lambda: ui_manager.show_or_spawn(fast_open=True)
+
+        tray_host = BackendTrayHost(
+            on_show=lambda: ui_manager.show_or_spawn(fast_open=True),
+            on_open_browser=api.open_in_local_browser,
+            shutdown=api.shutdown,
+            stop_event=stop_event,
+            ui_manager=ui_manager,
+            icon_path=os.path.join(_get_base_dir(), "assets", "ycode.ico"),
+        )
+        api._tray_ready_flag = tray_host.is_tray_ready
+        api._exit_application = tray_host.exit_application
+        api._terminate_ui_shell = ui_manager.terminate_shell
+        tray_host.start_tray()
+
+        try:
+            api.start_automation_engine()
+        except Exception:
+            logging.getLogger(__name__).exception("启动自动化调度引擎失败")
+
+        from gui_browser_mixin import wire_embedded_browser_automation
+
+        wire_embedded_browser_automation(api, set_default_browser=True)
+        _startup_computer_runtime()
+        dist_watchdog_stop = _start_frontend_dist_watchdog(api)
+
+        logger.info("常驻后端宿主就绪 (%s)，首次拉起独立前端窗口壳", local_gw.base_url())
+        ui_manager.show_or_spawn(fast_open=True)
+        try:
+            from core.screen_snip_native import prewarm_runtime
+
+            prewarm_runtime()
+        except Exception:
+            pass
+
+        prev_sigint = None
+        installed_sigint = False
+        if threading.current_thread() is threading.main_thread():
+            try:
+                prev_sigint = signal.getsignal(signal.SIGINT)
+                signal.signal(signal.SIGINT, lambda *_a: tray_host.exit_application())
+                installed_sigint = True
+            except Exception:
+                installed_sigint = False
+
+        try:
+            while not stop_event.is_set():
+                stop_event.wait(timeout=0.5)
+        finally:
+            if installed_sigint and prev_sigint is not None:
+                try:
+                    signal.signal(signal.SIGINT, prev_sigint)
+                except Exception:
+                    pass
+            logger.info("常驻后端宿主退出收尾开始")
+            if dist_watchdog_stop is not None:
+                dist_watchdog_stop.set()
+            try:
+                tray_host.finalize()
+                _shutdown_computer_runtime()
+            finally:
+                remove_daemon_info(expected_pid=os.getpid())
+                _remove_instance_info()
+        return
+
     # 显式传入真正的 MCP 单例，避免桥接层拿到空的 MCP 管理器
     try:
         from core.mcp_client import mcp_manager
@@ -896,53 +1378,39 @@ def main():
     # 停止按钮也无法中断）。
     api = ApiBridge(mcp_manager=mcp_manager)
     _start_preload_thread()
-    try:
-        from core.computer.controller import get_computer_control_service
-        from core.computer.settings import (
-            register_browser_viewport_listener,
-            set_process_default_browser,
-        )
 
-        set_process_default_browser("embedded")
-        get_computer_control_service().set_embedded_endpoint_provider(
-            api.embedded_browser_automation_endpoint
-        )
+    from core.gateway_server import LocalGateway
+    from core.lan_server import PROCESS_BOOT_ID
+    from core.media_server import media_server
 
-        def _on_browser_viewport_changed(_workdir, viewport):
-            # 事件必须带发起会话：browser_set_viewport 由某个会话的回合调用，前端据此
-            # 把浏览器页签开进该会话。缺 session_name 时前端只能回落「当前查看的会话」，
-            # 后台会话改一次分辨率就会把浏览器面板抢到用户正在看的另一个窗口上
-            # （2026-10-28 用户反馈：B 会话调 browser_set_viewport，页签冒到 A 会话）。
-            try:
-                from core import app_context
+    local_gw = LocalGateway(bridge=api, port=_frontend_http_port(), mode="desktop")
+    local_gw.start()
+    media_server.attach_gateway(local_gw.base_url(), local_gw.local_token, path_prefix="/media")
+    api.attach_local_gateway(local_gw, ws_event_primary=True)
+    write_daemon_info(
+        local_gw.port,
+        local_gw.local_token,
+        PROCESS_BOOT_ID,
+        pid=os.getpid(),
+        host="127.0.0.1",
+        mode="desktop",
+    )
 
-                session_name = (
-                    app_context.get_thread_session()
-                    or app_context.get_current_session()
-                    or ""
-                )
-            except Exception:
-                session_name = ""
-            api.emit_event(
-                "embedded_browser_automation",
-                {
-                    "width": viewport[0],
-                    "height": viewport[1],
-                    "session_name": session_name,
-                },
-            )
+    from gui_browser_mixin import wire_embedded_browser_automation
 
-        register_browser_viewport_listener(_on_browser_viewport_changed)
-    except Exception:
-        logger.exception("接线内置浏览器自动化通道失败（保持外部浏览器可用）")
-
-    check_webview2_runtime()
+    wire_embedded_browser_automation(api, set_default_browser=True)
 
     _clear_stale_webview_cache()
-    url = get_frontend_url()
-    gui_theme = _initial_gui_theme()
-    url += ("&" if "#" in url else "#") + _build_gui_theme_fragment(gui_theme)
-    window = _create_main_window(api, url, gui_theme)
+    # 校验前端入口可用（未开 Vite 5173 且缺少 frontend/dist 时弹窗退出）
+    entry_url = get_frontend_url()
+    if entry_url.startswith("http://127.0.0.1:5173"):
+        url = _build_desktop_frontend_url(entry_url, local_gw.local_token, gui_theme)
+    else:
+        url = _build_desktop_frontend_url(local_gw.base_url(), local_gw.local_token, gui_theme)
+
+    host_api = WindowHostApi(bridge=api)
+    window = _create_main_window(host_api, url, gui_theme)
+    host_api.set_window(window)
 
     api.set_window(window)
     lifecycle = ApplicationLifecycle(
@@ -950,7 +1418,9 @@ def main():
         api.shutdown,
         icon_path=os.path.join(_get_base_dir(), "assets", "ycode.ico"),
         has_running_work=api.has_active_turns,
+        open_in_browser=lambda: api.open_in_local_browser(),
     )
+    host_api.set_lifecycle(lifecycle)
     api._tray_ready_flag = lambda: lifecycle.is_tray_ready()
     api._exit_application = lifecycle.exit_application
     lifecycle.start_tray()
@@ -962,55 +1432,6 @@ def main():
         logging.getLogger(__name__).exception("启动自动化调度引擎失败")
 
     _startup_computer_runtime()
-
-    # pywebview 桥注入看门狗：NavigationCompleted → inject_pywebview 在独立
-    # 线程执行，且首行 run_js 位于 try 之外——快速重启（上一个实例的 WebView2
-    # 浏览器进程尚未退净）等竞态下该线程可能异常终止或从未启动，前端
-    # pywebviewready 永不触发，启动页永久卡死。这里 15 秒探测一次注入结果，
-    # 失败则用与 edgechromium.on_navigation_completed 完全相同的调用重新注入，
-    # 把偶发竞态从"死屏"变成"晚几秒进入"。
-    def _register_bridge_watchdog():
-        ready_js = (
-            "!!(window.pywebview && window.pywebview.api"
-            " && typeof window.pywebview.api.get_initial_state === 'function')"
-        )
-
-        def _probe() -> bool:
-            try:
-                return bool(window.evaluate_js(ready_js))
-            except Exception:
-                return False
-
-        def _watch():
-            for _ in range(15):
-                time.sleep(1.0)
-                if _probe():
-                    return
-            logger.warning("pywebview 桥 15 秒未注入，尝试重新注入 js bridge")
-            try:
-                from webview.util import inject_pywebview
-
-                inject_pywebview("edgechromium", window)
-            except Exception:
-                logger.exception("重新注入 pywebview 桥失败")
-                return
-            for _ in range(10):
-                time.sleep(1.0)
-                if _probe():
-                    logger.info("pywebview 桥重新注入成功")
-                    return
-            logger.error("pywebview 桥重新注入后仍未就绪，前端将提示连接失败")
-            # 原生兜底告警：此刻前端大概率根本没起来（WebView2 初始化失败、
-            # 渲染进程被安全软件拦截等），用户面对的是一片空白窗口。原生弹窗
-            # 不依赖 WebView，黑屏下依然可见，且直接给出日志路径——否则反馈者
-            # 只能提供一张纯色截图（见 2026-09-16 Win10 黑屏反馈）。
-            warn_render_failure(_data_dir() / "logs" / "gui-runtime.log")
-
-        threading.Thread(
-            target=_watch, daemon=True, name="gui-bridge-watchdog"
-        ).start()
-
-    _register_bridge_watchdog()
 
     dist_watchdog_stop = _start_frontend_dist_watchdog(api)
 
@@ -1040,26 +1461,13 @@ def main():
                 ]
                 if not items:
                     return
-                api.store_dropped_paths([it['path'] for it in items])  # 兼容旧前端的轮询方式
-                # 事件驱动推送：必须走 api 的 _js_queue 单消费者派发（evaluate_js
-                # 只允许 dispatcher 线程调用）。此回调运行在 GUI 线程（WebView2 的
-                # WebMessageReceived 直接分发），回调内同步 evaluate_js 会因脚本的
-                # continuation 排在 GUI 消息队列而死锁整个窗口（拖放必卡死）。
-                api.emit_event("dropped_paths_push", {"files": items})
+                api.push_dropped_paths(items)
 
             body.on('drop', _on_body_drop)
         except Exception:
             pass
 
     threading.Thread(target=_register_dnd, daemon=True, name="gui-dnd-register").start()
-
-    # pywebview 的 asset 路由先 set_header 再 return static_file(...)，bottle
-    # 会丢弃前者——no-cache 从未真正发出，WebView2 启发式缓存 index.html 后，
-    # 端口复用 + dist 更新会让启动加载过期入口资产直接白屏。必须在服务器开始
-    # 服务前补上真正的缓存控制头。
-    from core.webview_no_cache import apply as apply_webview_no_cache
-
-    apply_webview_no_cache()
 
     # 启动 WebView 消息主循环（默认关闭开发者工具，YCODE_GUI_DEBUG=1 时打开）
     logger.info("准备启动 WebView 消息主循环（webview.start）")
@@ -1082,6 +1490,7 @@ def main():
         try:
             _finalize_gui_exit(lifecycle)
         finally:
+            remove_daemon_info(expected_pid=os.getpid())
             # 主循环已返回即视为「走到了正常收尾」：无论收尾本身是否抛异常，
             # 都必须清掉实例标记，否则下次启动会被误报为「上次未正常退出」。
             _remove_instance_info()

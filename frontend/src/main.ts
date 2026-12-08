@@ -9,6 +9,7 @@ import { useAppStore } from './stores/appStore';
 import { registerFrontendUpdateHandlers } from './utils/frontendUpdate';
 import { loadAppGlass } from './composables/appGlass';
 import { loadChatLayoutWidth } from './composables/chatLayoutWidth';
+import { bootstrapTransport } from './transport/pywebviewCompat';
 
 // 启动画面在 get_initial_state 返回前就会渲染：先同步恢复主题，避免浅色主题
 // 用户看到黑色 splash（后端真值返回后会再校正一次）。
@@ -21,6 +22,7 @@ try {
 // 全屏玻璃层与对话栏宽偏好：必须在 mount 之前应用，避免首帧闪回旧尺寸/无玻璃。
 loadAppGlass();
 loadChatLayoutWidth();
+bootstrapTransport();
 
 const app = createApp(App);
 app.use(createPinia());
