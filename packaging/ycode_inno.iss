@@ -2,10 +2,10 @@
 ; 从 packaging 目录解析相对路径；编译前需要先生成 ..\dist\ycode 与向导位图。
 
 #ifndef AppVersion
-  #define AppVersion "1.4.6"
+  #define AppVersion "1.4.7"
 #endif
 #ifndef VersionInfoVersion
-  #define VersionInfoVersion "1.4.6.0"
+  #define VersionInfoVersion "1.4.7.0"
 #endif
 #ifndef InstallMode
   #define InstallMode "full"
