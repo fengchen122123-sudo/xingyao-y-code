@@ -350,6 +350,87 @@ def _version_warning(version: str) -> str:
     return _version_warning_impl(PLAYWRIGHT_SPEC, version)
 
 
+_PYD_ABI_RE = re.compile(r"\.(cp\d{2,3})-[^.\\/]+\.pyd$", re.IGNORECASE)
+_PYTHON_ABI_RE = re.compile(r"^cp\d{2,3}$", re.IGNORECASE)
+_PYTHON_VER_RE = re.compile(r"^\s*(\d+)\.(\d+)")
+
+
+def current_python_abi() -> str:
+    """返回当前 Python 解释器的 ABI 标签（如 ``cp314``）。"""
+    return f"cp{sys.version_info.major}{sys.version_info.minor}"
+
+
+def _read_manifest_abi(base: str) -> str:
+    manifest = os.path.join(base, _COMPONENT_MANIFEST)
+    try:
+        with open(manifest, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    raw_abi = str(data.get("abi") or "").strip()
+    if _PYTHON_ABI_RE.match(raw_abi):
+        return raw_abi.lower()
+    raw_py_ver = str(data.get("python_version") or "").strip()
+    match = _PYTHON_VER_RE.match(raw_py_ver)
+    if match:
+        return f"cp{match.group(1)}{match.group(2)}"
+    return ""
+
+
+def _scan_pyd_abis(spec: ComponentSpec, base: str) -> set[str]:
+    if not spec.import_name:
+        return set()
+    abis: set[str] = set()
+    for directory in spec.required_dirs:
+        sub = os.path.join(base, directory)
+        if not os.path.isdir(sub):
+            continue
+        for _root, _dirs, files in os.walk(sub):
+            for filename in files:
+                match = _PYD_ABI_RE.search(filename)
+                if match:
+                    abis.add(match.group(1).lower())
+    return abis
+
+
+def _check_component_abi(
+    spec: ComponentSpec, base: str | None = None
+) -> tuple[bool | None, str]:
+    """检查 Python 组件目录的 ABI 是否与当前解释器兼容。
+
+    返回 ``(True/False/None, installed_abi)``：
+    - 非 Python 组件（``import_name`` 为空）或无任何 ABI 线索时返回 ``(None, "")``，避免误报。
+    - 优先读取 ``COMPONENT.json`` 的 ``abi`` / ``python_version``；缺失时回退扫描 ``.pyd`` 文件名。
+    """
+    if not spec.import_name:
+        return None, ""
+    root = base if base is not None else _component_dir(spec)
+    expected = current_python_abi()
+    manifest_abi = _read_manifest_abi(root)
+    if manifest_abi:
+        return manifest_abi == expected, manifest_abi
+    pyd_abis = _scan_pyd_abis(spec, root)
+    if not pyd_abis:
+        return None, ""
+    if expected in pyd_abis:
+        return True, expected
+    return False, sorted(pyd_abis)[0]
+
+
+def playwright_abi_compatible() -> bool | None:
+    """判断已安装 Playwright 组件的 Python ABI 是否与当前解释器兼容。"""
+    return _check_component_abi(PLAYWRIGHT_SPEC)[0]
+
+
+def _abi_warning_impl(spec: ComponentSpec, installed_abi: str) -> str:
+    return (
+        f"组件 Python ABI（{installed_abi}）与当前程序（{current_python_abi()}）"
+        f"不兼容，请在「{spec.settings_hint}」重新下载组件"
+    )
+
+
 _IMPORT_LOCK = threading.Lock()
 _import_ready = False
 
@@ -369,7 +450,8 @@ def _path_in_sys_path(path: str) -> bool:
 
 def _try_import_playwright() -> bool:
     try:
-        import playwright  # noqa: F401  # 只验证包可导入，不启动任何浏览器
+        import playwright  # noqa: F401
+        import playwright.sync_api  # noqa: F401  # 验证 C 扩展（greenlet._greenlet）可实际加载
     except Exception:
         return False
     return True
@@ -386,12 +468,30 @@ def ensure_playwright() -> None:
             _import_ready = True
             return
         playwright_dir = _playwright_dir()
+        installed = _is_component_installed(PLAYWRIGHT_SPEC)
+        if installed:
+            abi_ok, installed_abi = _check_component_abi(
+                PLAYWRIGHT_SPEC, playwright_dir
+            )
+            if abi_ok is False:
+                raise ComponentError(
+                    "playwright_component_incompatible",
+                    f"Playwright 组件 Python ABI（{installed_abi}）与当前程序"
+                    f"（{current_python_abi()}）不兼容，电脑操控无法启动。"
+                    "请打开「设置 → 电脑操控」点击「重新下载」后重试。",
+                )
         if not _path_in_sys_path(playwright_dir):
             sys.path.insert(0, playwright_dir)
             importlib.invalidate_caches()
         if _try_import_playwright():
             _import_ready = True
             return
+        if installed:
+            raise ComponentError(
+                "playwright_component_corrupt",
+                "Playwright 组件已安装但无法加载（可能缺少二进制扩展或文件损坏），"
+                "电脑操控无法启动。请打开「设置 → 电脑操控」重新下载组件后重试。",
+            )
         raise ComponentError(
             "playwright_component_missing",
             "Playwright 组件未安装，电脑操控无法启动。"
@@ -408,7 +508,9 @@ _search_import_ready = False
 
 def _try_import_ddgs() -> bool:
     try:
-        import ddgs  # noqa: F401  # 只验证包可导入，不发起任何网络请求
+        import ddgs  # noqa: F401
+        from ddgs import DDGS  # noqa: F401
+        import lxml.etree  # noqa: F401  # 验证 C 扩展可实际加载
     except Exception:
         return False
     return True
@@ -425,16 +527,41 @@ def ensure_search_component() -> None:
             _search_import_ready = True
             return
         search_dir = _component_dir(SEARCH_SPEC)
+        installed = _is_component_installed(SEARCH_SPEC)
+        if installed:
+            abi_ok, installed_abi = _check_component_abi(SEARCH_SPEC, search_dir)
+            if abi_ok is False:
+                raise ComponentError(
+                    "search_component_incompatible",
+                    f"网页搜索组件 Python ABI（{installed_abi}）与当前程序"
+                    f"（{current_python_abi()}）不兼容，"
+                    "请打开「设置 → 网页搜索」点击「重新下载」",
+                )
         if not _path_in_sys_path(search_dir):
             sys.path.insert(0, search_dir)
             importlib.invalidate_caches()
         if _try_import_ddgs():
             _search_import_ready = True
             return
+        if installed:
+            raise ComponentError(
+                "search_component_corrupt",
+                "网页搜索组件已安装但无法加载（可能缺少二进制扩展或文件损坏），"
+                "请到「设置 → 网页搜索」重新下载",
+            )
         raise ComponentError(
             "search_component_missing",
             "网页搜索组件未安装，请到「设置 → 网页搜索」下载",
         )
+
+
+def _reset_import_ready(spec: ComponentSpec) -> None:
+    global _import_ready, _search_import_ready
+    with _IMPORT_LOCK:
+        if spec is PLAYWRIGHT_SPEC:
+            _import_ready = False
+        elif spec is SEARCH_SPEC:
+            _search_import_ready = False
 
 
 _STATE_LOCK = threading.Lock()
@@ -553,9 +680,18 @@ def _check_cancel() -> None:
 def _get_status_impl(spec: ComponentSpec) -> dict:
     installed = _is_component_installed(spec)
     version = _read_component_version(spec) if installed else ""
-    # 版本比对（Minor 4）：只判断「能不能 import」不够——Release 升级主程序后沿用旧
-    # 组件时，界面必须能看见「组件版本与当前程序要求不匹配」的中文提示。
-    compatible = _version_compatible(spec, version) if installed else None
+    # 版本与 ABI 比对（Minor 4）：只判断「文件在不在」不够——Release 升级主程序
+    # 或跨越 Python 大版本后沿用旧组件时，界面必须能看见不兼容提示。
+    version_ok = _version_compatible(spec, version) if installed else None
+    abi_ok, installed_abi = _check_component_abi(spec) if installed else (None, "")
+    compatible = False if abi_ok is False else version_ok
+    warnings: list[str] = []
+    if abi_ok is False and installed_abi:
+        warnings.append(_abi_warning_impl(spec, installed_abi))
+    ver_warn = _version_warning_impl(spec, version) if installed else ""
+    if ver_warn:
+        warnings.append(ver_warn)
+    version_warning = "；".join(warnings)
     with _STATE_LOCK:
         snapshot = dict(_state_for(spec))
     return {
@@ -571,7 +707,7 @@ def _get_status_impl(spec: ComponentSpec) -> dict:
         "required_version": spec.version_spec,
         "version_compatible": compatible,
         "outdated": compatible is False,
-        "version_warning": _version_warning_impl(spec, version),
+        "version_warning": version_warning,
         "dir": _component_dir(spec),
         "stage": str(snapshot["stage"]),
     }
@@ -986,7 +1122,15 @@ def _download_worker_impl(
         _check_cancel_impl(spec)
 
         staging_root = _locate_component_root_impl(spec, staging_dir)
+        abi_ok, staged_abi = _check_component_abi(spec, staging_root)
+        if abi_ok is False:
+            raise ComponentError(
+                f"{spec.error_prefix}_incompatible",
+                f"下载的{spec.display_name} Python ABI（{staged_abi}）与当前程序"
+                f"（{current_python_abi()}）不兼容，已中止安装；请联系发版方更新组件包",
+            )
         _install_from_staging(staging_root, target_dir)
+        _reset_import_ready(spec)
 
         _cleanup_paths(archive_path)
 

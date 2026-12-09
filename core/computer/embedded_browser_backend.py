@@ -71,7 +71,7 @@ class EmbeddedBrowserBackend(BrowserComputerBackend):
                 ensure_playwright()
             except ComponentError as error:
                 raise ComputerControlError(
-                    "playwright_component_missing", str(error)
+                    error.code or "playwright_component_missing", str(error)
                 ) from error
             from playwright.sync_api import sync_playwright as factory
         try:

@@ -870,6 +870,9 @@ export const useAppStore = defineStore('app', {
       error: '',
       stage: '',
       dir: '',
+      outdated: false,
+      version_compatible: null,
+      version_warning: '',
     } as PlaywrightComponentStatus,
 
     ffmpegComponent: {
@@ -882,6 +885,9 @@ export const useAppStore = defineStore('app', {
       error: '',
       stage: '',
       dir: '',
+      outdated: false,
+      version_compatible: null,
+      version_warning: '',
     } as FfmpegComponentStatus,
 
     searchComponent: {
@@ -894,6 +900,9 @@ export const useAppStore = defineStore('app', {
       error: '',
       stage: '',
       dir: '',
+      outdated: false,
+      version_compatible: null,
+      version_warning: '',
     } as SearchComponentStatus,
 
     reasoning: {

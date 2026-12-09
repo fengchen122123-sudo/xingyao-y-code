@@ -24,7 +24,7 @@ _REASONING_FIELD_PROVIDERS = ("anthropic", "deepseek", "moonshot")
 
 _KIMI_NAME_RE = re.compile(r"(?:^|[^a-z0-9])k(?:2|3)(?:[._-]\d+)*(?=$|[^a-z0-9])")
 _GPT_NAME_RE = re.compile(r"(?:^|[^a-z0-9])(?:gpt-[3456]|o[134](?:-|$)|codex)")
-_TRANSPORT_PREFIXES = ("openai/", "anthropic/", "responses/")
+_TRANSPORT_PREFIXES = ("openai/", "anthropic/", "responses/", "gemini/")
 
 
 def _strip_protocol_prefix(model_name):
@@ -64,6 +64,8 @@ def _family_names(model_name):
         names.add("sensenova")
     if "agnes" in model:
         names.add("agnes")
+    if "grok" in model:
+        names.add("grok")
     if not names and _GPT_NAME_RE.search(model):
         names.add("gpt")
     return frozenset(names)
@@ -188,6 +190,19 @@ def _is_qwen_family(model_name, api_base=""):
     if names:
         return False  # 名称已属其他已知族 → 域名兜底不生效
     return _is_official_dashscope_route(api_base)
+
+
+def _is_claude_family(model_name, api_base=""):
+    return "claude" in _family_names(model_name)
+
+
+def _is_gemini_family(model_name, api_base=""):
+    names = _family_names(model_name)
+    if "gemini" in names:
+        return True
+    if names:
+        return False
+    return "generativelanguage.googleapis.com" in str(api_base or "").lower()
 
 
 _QWEN_CACHE_CONFIG_KEYS = (
@@ -1163,7 +1178,19 @@ def _strip_media_and_merge(
 
         # 保留工具链和 provider 原生推理字段，避免工具轮次破坏签名思考块。
         if "tool_calls" in msg and msg["tool_calls"]:
-            cleaned_msg["tool_calls"] = msg["tool_calls"]
+            raw_tool_calls = msg["tool_calls"]
+            if (
+                not _is_gemini_family(model_name, api_base)
+                and any(isinstance(tc, dict) and "thought_signature" in tc for tc in raw_tool_calls)
+            ):
+                cleaned_msg["tool_calls"] = [
+                    {k: v for k, v in tc.items() if k != "thought_signature"}
+                    if isinstance(tc, dict) and "thought_signature" in tc
+                    else tc
+                    for tc in raw_tool_calls
+                ]
+            else:
+                cleaned_msg["tool_calls"] = raw_tool_calls
         if "tool_call_id" in msg:
             cleaned_msg["tool_call_id"] = msg["tool_call_id"]
         if "name" in msg:
@@ -1460,8 +1487,13 @@ def _apply_reasoning_choice(result, model_name, model_cfg, *, anthropic_route=Fa
         else:
             extra_body.pop("reasoning_effort", None)
     elif strategy == "effort_switch":
-        result["reasoning_effort"] = "none" if choice == "off" else choice
-        result["allowed_openai_params"] = ["reasoning_effort"]
+        if anthropic_route and _is_claude_family(model_name):
+            if choice != "off":
+                result["output_config"] = {"effort": choice}
+                result["allowed_openai_params"] = ["output_config"]
+        else:
+            result["reasoning_effort"] = "none" if choice == "off" else choice
+            result["allowed_openai_params"] = ["reasoning_effort"]
     elif strategy == "thinking_object_toggle":
         result.setdefault("extra_body", {})["thinking"] = {
             "type": "enabled" if choice == "on" else "disabled"
@@ -1600,6 +1632,16 @@ def _builtin_default_max_tokens(model_name, api_base=""):
         return 200000
     if "minimax-m2.7" in model:
         return 192000
+    if "gemini-4" in model:
+        return 65536
+    if (
+        "gpt-6.1" in model
+        or "gpt-6.2" in model
+        or "claude-opus-5" in model
+        or "claude-sonnet-5" in model
+        or "grok-4" in model
+    ):
+        return 128000
     return _BUILTIN_DEFAULT_MAX_TOKENS
 
 

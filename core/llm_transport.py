@@ -132,7 +132,17 @@ def abort_inflight_streams(cancel_event):
 
 
 _NATIVE_PROVIDER_PREFIXES = frozenset(
-    ("deepseek", "moonshot", "zhipu", "openai", "dashscope", "minimax", "anthropic")
+    (
+        "deepseek",
+        "moonshot",
+        "zhipu",
+        "openai",
+        "dashscope",
+        "minimax",
+        "anthropic",
+        "gemini",
+        "responses",
+    )
 )
 
 
@@ -157,8 +167,8 @@ def _dispatch_completion(**kwargs):
 
         raise NativeLLMError(
             f"模型 {kwargs.get('model')!r} 不在自研引擎支持范围内："
-            "o1/o3 思考模型与厂商云路由（azure/gemini 等）暂未实现，"
-            "请改用 OpenAI 兼容或 anthropic 协议的模型路由。"
+            "o1/o3 思考模型与未适配厂商云路由（azure 等）暂未实现，"
+            "请改用 OpenAI 兼容、anthropic 或 gemini 协议的模型路由。"
         )
     from core.llm_native_transport import native_completion
 
@@ -166,12 +176,9 @@ def _dispatch_completion(**kwargs):
 
 
 def _dispatch_responses(**kwargs):
-    from core.llm_native_transport import NativeLLMError
+    from core.llm_native_transport import native_responses
 
-    raise NativeLLMError(
-        "自研引擎暂不支持 OpenAI Responses 协议："
-        "请将该 provider 的协议改为 openai 兼容（chat completions）。"
-    )
+    return native_responses(**kwargs)
 
 
 def _token_counter(model, messages):

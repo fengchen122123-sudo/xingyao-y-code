@@ -169,6 +169,17 @@ def read_playwright_version(project_dir):
 PLAYWRIGHT_COMPONENT_SOURCES = ("playwright", "greenlet", "pyee")
 
 
+def _component_zip_matches_abi(zip_path, expected_abi):
+    """检查已有组件压缩包内 COMPONENT.json 的 abi 是否与当前构建环境一致。"""
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            data = json.loads(zf.read("COMPONENT.json").decode("utf-8"))
+        actual_abi = str((data or {}).get("abi") or "").strip().lower()
+        return bool(actual_abi and actual_abi == str(expected_abi or "").strip().lower())
+    except Exception:
+        return False
+
+
 def step0b_build_playwright_component(project_dir):
     print("\n[步骤 0b/5] 正在产出 playwright 组件包 (dist/playwright-component-*.zip)...")
     site_packages = os.path.join(project_dir, "venv", "Lib", "site-packages")
@@ -181,12 +192,15 @@ def step0b_build_playwright_component(project_dir):
         sys.exit(1)
 
     version = read_playwright_version(project_dir)
+    expected_abi = f"cp{sys.version_info.major}{sys.version_info.minor}"
     dist_dir = os.path.join(project_dir, "dist")
     os.makedirs(dist_dir, exist_ok=True)
     zip_path = os.path.join(dist_dir, f"playwright-component-{version}.zip")
     if os.path.exists(zip_path):
-        print(f"✅ 已存在同版本组件包，跳过压缩: {zip_path} ({format_size_mb(zip_path)})")
-        return zip_path
+        if _component_zip_matches_abi(zip_path, expected_abi):
+            print(f"✅ 已存在同版本同 ABI 组件包 ({expected_abi})，跳过压缩: {zip_path} ({format_size_mb(zip_path)})")
+            return zip_path
+        print(f"⚠️ 已存在组件包 ABI 与当前构建环境不匹配（期望 {expected_abi}），将重新打包: {zip_path}")
 
     tmp_dir = os.path.join(project_dir, "build", "_playwright_component_tmp")
     if os.path.exists(tmp_dir):
@@ -330,12 +344,15 @@ def step0e_build_search_component(project_dir):
         return None
 
     version = read_search_version(project_dir)
+    expected_abi = f"cp{sys.version_info.major}{sys.version_info.minor}"
     dist_dir = os.path.join(project_dir, "dist")
     os.makedirs(dist_dir, exist_ok=True)
     zip_path = os.path.join(dist_dir, f"search-component-{version}.zip")
     if os.path.exists(zip_path):
-        print(f"✅ 已存在同版本组件包，跳过压缩: {zip_path} ({format_size_mb(zip_path)})")
-        return zip_path
+        if _component_zip_matches_abi(zip_path, expected_abi):
+            print(f"✅ 已存在同版本同 ABI 组件包 ({expected_abi})，跳过压缩: {zip_path} ({format_size_mb(zip_path)})")
+            return zip_path
+        print(f"⚠️ 已存在组件包 ABI 与当前构建环境不匹配（期望 {expected_abi}），将重新打包: {zip_path}")
 
     tmp_dir = os.path.join(project_dir, "build", "_search_component_tmp")
     if os.path.exists(tmp_dir):
@@ -352,6 +369,8 @@ def step0e_build_search_component(project_dir):
 
         manifest = {
             "search_version": version,
+            "python_version": f"{sys.version_info.major}.{sys.version_info.minor}",
+            "abi": expected_abi,
             "platform": "win-amd64",
             "built_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
         }

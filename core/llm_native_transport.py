@@ -9,6 +9,7 @@ import ssl
 import threading
 import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import httpx
 from httpcore._backends.sync import SyncBackend, SyncStream
@@ -94,7 +95,7 @@ class ToolCallFunction:
 
 
 class ChunkToolCall:
-    __slots__ = ("index", "id", "type", "function")
+    __slots__ = ("index", "id", "type", "function", "thought_signature")
 
     def __init__(
         self,
@@ -102,11 +103,13 @@ class ChunkToolCall:
         id: Optional[str] = None,
         type: str = "function",
         function: Optional[ToolCallFunction] = None,
+        thought_signature: Optional[str] = None,
     ):
         self.index = index
         self.id = id
         self.type = type
         self.function = function or ToolCallFunction()
+        self.thought_signature = thought_signature
 
     def get(self, key: str, default: Any = None) -> Any:
         return getattr(self, key, default)
@@ -306,12 +309,17 @@ class ChunkNormalizer:
                     name=str(fn_dict.get("name") or ""),
                     arguments=str(fn_dict.get("arguments") or ""),
                 )
+                thought_sig = (
+                    tc.get("thought_signature")
+                    or ((tc.get("extra_content") or {}).get("google") or {}).get("thought_signature")
+                )
                 tool_calls_list.append(
                     ChunkToolCall(
                         index=int(tc.get("index") or 0),
                         id=tc.get("id"),
                         type=tc.get("type") or "function",
                         function=fn_obj,
+                        thought_signature=str(thought_sig) if thought_sig else None,
                     )
                 )
 
@@ -398,6 +406,10 @@ class NativeSyncResponse:
                 if not isinstance(tc, dict):
                     continue
                 fn = tc.get("function") or {}
+                thought_sig = (
+                    tc.get("thought_signature")
+                    or ((tc.get("extra_content") or {}).get("google") or {}).get("thought_signature")
+                )
                 tool_calls_list.append(
                     ChunkToolCall(
                         index=int(tc.get("index") or 0),
@@ -407,6 +419,7 @@ class NativeSyncResponse:
                             name=str(fn.get("name") or ""),
                             arguments=str(fn.get("arguments") or ""),
                         ),
+                        thought_signature=str(thought_sig) if thought_sig else None,
                     )
                 )
             choices_list.append(
@@ -782,10 +795,57 @@ _NATIVE_PASSTHROUGH_KEYS = frozenset({
 })
 
 
+_CLAUDE_FORBIDDEN_ROOT_SCHEMA_KEYS = ("allOf", "anyOf", "oneOf")
+
+
+def _sanitize_claude_tool_schema(schema: Any) -> Dict[str, Any]:
+    """剥离 Claude / Anthropic 禁止出现在工具根 schema 的组合关键字。"""
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+    if not any(key in schema for key in _CLAUDE_FORBIDDEN_ROOT_SCHEMA_KEYS):
+        return schema
+    cleaned = dict(schema)
+    for key in _CLAUDE_FORBIDDEN_ROOT_SCHEMA_KEYS:
+        cleaned.pop(key, None)
+    return cleaned
+
+
+def _sanitize_openai_tools_for_model(tools: Any, clean_model: str) -> Any:
+    """仅对 Claude 系列模型清理工具参数根节点的 allOf/anyOf/oneOf，其余模型原样透传。"""
+    if "claude" not in str(clean_model or "").lower():
+        return tools
+    if not isinstance(tools, list):
+        return tools
+    sanitized = []
+    changed = False
+    for tool in tools:
+        if not isinstance(tool, dict):
+            sanitized.append(tool)
+            continue
+        fn = tool.get("function")
+        if not isinstance(fn, dict):
+            sanitized.append(tool)
+            continue
+        params = fn.get("parameters")
+        cleaned_params = _sanitize_claude_tool_schema(params)
+        if cleaned_params is not params:
+            changed = True
+            tool_copy = dict(tool)
+            fn_copy = dict(fn)
+            fn_copy["parameters"] = cleaned_params
+            tool_copy["function"] = fn_copy
+            sanitized.append(tool_copy)
+        else:
+            sanitized.append(tool)
+    return sanitized if changed else tools
+
+
 def native_completion(**kwargs) -> NativeStreamResponse:
     model = kwargs.get("model") or ""
     if _is_anthropic_route(model):
         return _anthropic_completion(**kwargs)
+    if _is_gemini_route(model, kwargs.get("api_base")):
+        return _gemini_completion(**kwargs)
     api_key = kwargs.get("api_key")
     api_base = kwargs.get("api_base")
     policy = get_model_policy(model_name=model, api_base=api_base)
@@ -820,7 +880,7 @@ def native_completion(**kwargs) -> NativeStreamResponse:
         payload["temperature"] = kwargs.get("temperature")
 
     if kwargs.get("tools"):
-        payload["tools"] = kwargs["tools"]
+        payload["tools"] = _sanitize_openai_tools_for_model(kwargs["tools"], clean_model)
         if kwargs.get("tool_choice"):
             payload["tool_choice"] = kwargs["tool_choice"]
         else:
@@ -1126,9 +1186,7 @@ def _anthropic_translate_tools(tools: Any) -> List[Dict[str, Any]]:
         fn = tool.get("function") or tool
         if not isinstance(fn, dict) or not fn.get("name"):
             continue
-        schema = fn.get("parameters")
-        if not isinstance(schema, dict):
-            schema = {"type": "object", "properties": {}}
+        schema = _sanitize_claude_tool_schema(fn.get("parameters"))
         anthropic_tools.append({
             "name": str(fn.get("name")),
             "description": str(fn.get("description") or ""),
@@ -1410,3 +1468,926 @@ def _anthropic_completion(**kwargs):
     return _dispatch_request(
         url, headers, payload, is_stream, timeout_arg, AnthropicStreamNormalizer()
     )
+
+
+_GEMINI_UNSUPPORTED_SCHEMA_KEYS = (
+    "additionalProperties",
+    "$schema",
+    "$defs",
+    "definitions",
+    "default",
+    "allOf",
+    "oneOf",
+    "anyOf",
+    "not",
+    "const",
+    "title",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "pattern",
+    "format",
+    "examples",
+    "$id",
+    "$ref",
+)
+
+_GEMINI_THINKING_LEVEL_MAP = {
+    "minimal": "MINIMAL",
+    "low": "LOW",
+    "medium": "MEDIUM",
+    "high": "HIGH",
+    "xhigh": "HIGH",
+    "max": "HIGH",
+}
+
+_GEMINI_KNOWN_KWARGS = {
+    "model", "messages", "api_key", "api_base", "timeout", "stream",
+    "max_tokens", "max_completion_tokens", "max_output_tokens",
+    "temperature", "top_p", "top_k", "stop", "seed",
+    "tools", "tool_choice", "reasoning_effort", "thinking", "output_config",
+    "response_format", "parallel_tool_calls", "presence_penalty",
+    "frequency_penalty", "user", "metadata", "extra_body", "extra_headers",
+    "stream_options",
+}
+
+
+def _is_gemini_route(model: str, api_base: Optional[str] = None) -> bool:
+    raw = str(model or "").strip().lower()
+    if not raw:
+        return False
+    if raw.startswith("gemini/"):
+        return True
+    if raw.startswith("anthropic/"):
+        return False
+    stripped = raw
+    for prefix in ("openai/", "responses/"):
+        if stripped.startswith(prefix):
+            stripped = stripped[len(prefix):]
+            break
+    if "gemini" not in stripped:
+        return False
+    try:
+        host = str(urlsplit(str(api_base or "").strip()).hostname or "").lower()
+    except Exception:
+        host = ""
+    return host == "openai-next.com" or host.endswith(".openai-next.com")
+
+
+def _gemini_resolve_endpoint(
+    clean_model: str,
+    api_base: Optional[str],
+    api_key: Optional[str],
+    is_stream: bool,
+    extra_headers: Optional[Dict[str, str]],
+) -> Tuple[str, Dict[str, str]]:
+    base = (api_base or "https://generativelanguage.googleapis.com").strip().rstrip("/")
+    path_no_query = base.split("?", 1)[0]
+    if path_no_query.endswith((":streamGenerateContent", ":generateContent")):
+        url = base
+        if is_stream and path_no_query.endswith(":streamGenerateContent") and "alt=sse" not in base:
+            url = f"{base}{'&' if '?' in base else '?'}alt=sse"
+    else:
+        root = base
+        for suffix in (
+            "/v1/chat/completions",
+            "/chat/completions",
+            "/v1beta/models",
+            "/v1beta",
+            "/v1",
+        ):
+            if root.lower().endswith(suffix):
+                root = root[:-len(suffix)]
+                break
+        root = root.rstrip("/")
+        action = "streamGenerateContent?alt=sse" if is_stream else "generateContent"
+        url = f"{root}/v1beta/models/{clean_model}:{action}"
+
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream" if is_stream else "application/json",
+        "User-Agent": DEFAULT_USER_AGENT,
+    }
+    effective_key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    if effective_key:
+        try:
+            host = str(urlsplit(url).hostname or "").lower()
+        except Exception:
+            host = ""
+        if host == "generativelanguage.googleapis.com":
+            headers["x-goog-api-key"] = effective_key
+        else:
+            headers["Authorization"] = f"Bearer {effective_key}"
+
+    headers.update(tokenrhythm_agent_headers(url))
+    headers.update(session_id_headers())
+    if extra_headers:
+        headers.update(extra_headers)
+    return url, headers
+
+
+def _gemini_sanitize_schema(schema: Any) -> Dict[str, Any]:
+    """将工具 JSON Schema 递归清洗为 Gemini functionDeclarations 可接受的子集。"""
+    if not isinstance(schema, dict):
+        return {"type": "object"}
+
+    def _clean(node: Any) -> Any:
+        if not isinstance(node, dict):
+            return node
+        out: Dict[str, Any] = {}
+        for k, v in node.items():
+            if k in _GEMINI_UNSUPPORTED_SCHEMA_KEYS:
+                continue
+            if k == "type" and isinstance(v, list):
+                non_null = [str(item) for item in v if item != "null"]
+                if "string" in non_null:
+                    out["type"] = "string"
+                elif non_null:
+                    out["type"] = non_null[0]
+                else:
+                    out["type"] = "string"
+            elif k == "properties" and isinstance(v, dict):
+                cleaned_props = {
+                    str(pk): _clean(pv)
+                    for pk, pv in v.items()
+                }
+                if cleaned_props:
+                    out["properties"] = cleaned_props
+            elif k == "items":
+                if isinstance(v, dict):
+                    out["items"] = _clean(v)
+                elif isinstance(v, list) and v:
+                    out["items"] = _clean(v[0]) if isinstance(v[0], dict) else {"type": "string"}
+            else:
+                out[k] = v
+
+        props = out.get("properties")
+        if not isinstance(props, dict) or not props:
+            out.pop("properties", None)
+            out.pop("required", None)
+        elif isinstance(out.get("required"), list):
+            filtered_req = [r for r in out["required"] if r in props]
+            if filtered_req:
+                out["required"] = filtered_req
+            else:
+                out.pop("required", None)
+        return out
+
+    cleaned = _clean(schema)
+    if not isinstance(cleaned, dict) or not cleaned:
+        return {"type": "object"}
+    return cleaned
+
+
+def _gemini_translate_tools(tools: Any) -> List[Dict[str, Any]]:
+    decls: List[Dict[str, Any]] = []
+    for tool in tools or []:
+        if not isinstance(tool, dict):
+            continue
+        fn = tool.get("function") or tool
+        if not isinstance(fn, dict) or not fn.get("name"):
+            continue
+        decls.append({
+            "name": str(fn["name"]),
+            "description": str(fn.get("description") or ""),
+            "parameters": _gemini_sanitize_schema(fn.get("parameters")),
+        })
+    return [{"functionDeclarations": decls}] if decls else []
+
+
+def _gemini_translate_tool_choice(tool_choice: Any) -> Optional[Dict[str, Any]]:
+    if tool_choice is None or tool_choice == "auto":
+        return {"functionCallingConfig": {"mode": "AUTO"}}
+    if tool_choice == "none":
+        return {"functionCallingConfig": {"mode": "NONE"}}
+    if tool_choice in ("required", "any"):
+        return {"functionCallingConfig": {"mode": "ANY"}}
+    if isinstance(tool_choice, dict):
+        fn = tool_choice.get("function") or {}
+        if fn.get("name"):
+            return {
+                "functionCallingConfig": {
+                    "mode": "ANY",
+                    "allowedFunctionNames": [str(fn["name"])],
+                }
+            }
+    return {"functionCallingConfig": {"mode": "AUTO"}}
+
+
+def _gemini_image_part(url: str) -> Optional[Dict[str, Any]]:
+    url = str(url or "")
+    if url.startswith("data:"):
+        head, _, b64 = url.partition(",")
+        mime_type = head[5:].split(";", 1)[0] or "image/png"
+        if not b64:
+            return None
+        return {"inlineData": {"mimeType": mime_type, "data": b64}}
+    if url:
+        return {"fileData": {"fileUri": url}}
+    return None
+
+
+def _gemini_content_parts(content: Any) -> List[Dict[str, Any]]:
+    if content is None:
+        return []
+    if isinstance(content, str):
+        return [{"text": content}] if content else []
+    parts: List[Dict[str, Any]] = []
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        if item_type in ("text", "input_text"):
+            text = str(item.get("text") or "")
+            if text:
+                parts.append({"text": text})
+        elif item_type == "image_url":
+            img_part = _gemini_image_part((item.get("image_url") or {}).get("url"))
+            if img_part is not None:
+                parts.append(img_part)
+        elif item_type == "image":
+            source = item.get("source") or {}
+            if source.get("type") == "base64" and source.get("data"):
+                parts.append({
+                    "inlineData": {
+                        "mimeType": str(source.get("media_type") or "image/png"),
+                        "data": str(source["data"]),
+                    }
+                })
+            elif source.get("url"):
+                parts.append({"fileData": {"fileUri": str(source["url"])}})
+    return parts
+
+
+def _gemini_append_turn(
+    contents: List[Dict[str, Any]],
+    role: str,
+    parts: List[Dict[str, Any]],
+) -> None:
+    if not parts:
+        return
+    if contents and contents[-1].get("role") == role:
+        contents[-1]["parts"].extend(parts)
+    else:
+        contents.append({"role": role, "parts": list(parts)})
+
+
+def _gemini_translate_messages(messages: Any) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    system_texts: List[str] = []
+    contents: List[Dict[str, Any]] = []
+    tool_call_id_to_name: Dict[str, str] = {}
+
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        content = msg.get("content")
+
+        if role == "system":
+            if isinstance(content, list):
+                text = "\n".join(
+                    str(item.get("text") or "")
+                    for item in content
+                    if isinstance(item, dict) and item.get("type") in ("text", "input_text")
+                )
+            else:
+                text = str(content or "")
+            if text:
+                system_texts.append(text)
+            continue
+
+        if role == "assistant":
+            parts = _gemini_content_parts(content)
+            for tc in msg.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") or {}
+                fn_name = str(fn.get("name") or "")
+                call_id = str(tc.get("id") or "")
+                if call_id and fn_name:
+                    tool_call_id_to_name[call_id] = fn_name
+                try:
+                    args_obj = json.loads(fn.get("arguments") or "{}")
+                except (TypeError, ValueError):
+                    args_obj = {}
+                if not isinstance(args_obj, dict):
+                    args_obj = {"value": args_obj}
+                fc_obj: Dict[str, Any] = {"name": fn_name, "args": args_obj}
+                if call_id:
+                    fc_obj["id"] = call_id
+                fc_part: Dict[str, Any] = {"functionCall": fc_obj}
+                thought_sig = tc.get("thought_signature")
+                if thought_sig:
+                    fc_part["thoughtSignature"] = str(thought_sig)
+                parts.append(fc_part)
+            if not parts:
+                parts = [{"text": ""}]
+            _gemini_append_turn(contents, "model", parts)
+            continue
+
+        if role == "tool":
+            call_id = str(msg.get("tool_call_id") or "")
+            fn_name = str(msg.get("name") or tool_call_id_to_name.get(call_id) or "unknown_tool")
+            extra_parts: List[Dict[str, Any]] = []
+            if isinstance(content, list):
+                text_chunks: List[str] = []
+                for item in content:
+                    if not isinstance(item, dict):
+                        continue
+                    item_type = item.get("type")
+                    if item_type in ("text", "input_text"):
+                        text_chunks.append(str(item.get("text") or ""))
+                    elif item_type == "image_url":
+                        img_part = _gemini_image_part((item.get("image_url") or {}).get("url"))
+                        if img_part is not None:
+                            extra_parts.append(img_part)
+                result_text = "\n".join(t for t in text_chunks if t)
+            else:
+                result_text = str(content or "")
+            fn_resp: Dict[str, Any] = {
+                "name": fn_name,
+                "response": {"result": result_text},
+            }
+            if call_id:
+                fn_resp["id"] = call_id
+            _gemini_append_turn(contents, "user", [{"functionResponse": fn_resp}, *extra_parts])
+            continue
+
+        user_parts = _gemini_content_parts(content)
+        if not user_parts:
+            user_parts = [{"text": ""}]
+        _gemini_append_turn(contents, "user", user_parts)
+
+    system_instruction = (
+        {"parts": [{"text": "\n\n".join(system_texts)}]}
+        if system_texts
+        else None
+    )
+    return system_instruction, contents
+
+
+def _gemini_usage_to_chunk_usage(usage_raw: Any) -> Optional[ChunkUsage]:
+    if not isinstance(usage_raw, dict):
+        return None
+    prompt_tokens = int(usage_raw.get("promptTokenCount") or 0)
+    candidates_tokens = int(usage_raw.get("candidatesTokenCount") or 0)
+    thoughts_tokens = int(usage_raw.get("thoughtsTokenCount") or 0)
+    completion_tokens = candidates_tokens + thoughts_tokens
+    total_tokens = int(usage_raw.get("totalTokenCount") or (prompt_tokens + completion_tokens))
+    cached_raw = usage_raw.get("cachedContentTokenCount")
+    cached_tokens = int(cached_raw) if cached_raw is not None else None
+    return ChunkUsage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        prompt_tokens_details={"cached_tokens": cached_tokens} if cached_tokens is not None else None,
+        prompt_cache_hit_tokens=cached_tokens,
+    )
+
+
+def _gemini_map_stream_error(error: Dict[str, Any]) -> NativeLLMError:
+    code = error.get("code")
+    status_str = str(error.get("status") or "").upper()
+    msg = str(error.get("message") or error)
+    http_code = int(code) if isinstance(code, int) else None
+    if http_code in (401, 403) or status_str in ("UNAUTHENTICATED", "PERMISSION_DENIED"):
+        return AuthenticationError(f"Gemini 鉴权失败: {msg}", status_code=http_code)
+    if http_code == 429 or status_str == "RESOURCE_EXHAUSTED":
+        return RateLimitError(f"Gemini 频率或配额受限: {msg}", status_code=http_code)
+    if (http_code is not None and http_code >= 500) or status_str in ("INTERNAL", "UNAVAILABLE", "DEADLINE_EXCEEDED"):
+        return APIConnectionError(f"Gemini 服务端故障: {msg}", status_code=http_code)
+    return APIError(f"Gemini 请求失败: {msg}", status_code=http_code)
+
+
+class GeminiStreamNormalizer:
+    """将 Gemini Native generateContent / streamGenerateContent 响应归一化为 StreamChunk。"""
+
+    def __init__(self, model: str = ""):
+        self._model = model
+        self._tool_index = 0
+        self._saw_tool_calls = False
+
+    def _map_finish_reason(self, raw_reason: Optional[str]) -> Optional[str]:
+        if not raw_reason:
+            return None
+        upper = str(raw_reason).upper()
+        if upper == "STOP":
+            return "tool_calls" if self._saw_tool_calls else "stop"
+        if upper == "MAX_TOKENS":
+            return "length"
+        return "stop"
+
+    def normalize(self, raw: Any) -> Optional[StreamChunk]:
+        if not isinstance(raw, dict):
+            return None
+        if isinstance(raw.get("error"), dict):
+            raise _gemini_map_stream_error(raw["error"])
+
+        usage_obj = _gemini_usage_to_chunk_usage(raw.get("usageMetadata"))
+        content_parts: List[str] = []
+        reasoning_parts: List[str] = []
+        tool_calls_list: List[ChunkToolCall] = []
+        finish_reason: Optional[str] = None
+
+        candidates = raw.get("candidates") or []
+        if candidates and isinstance(candidates[0], dict):
+            cand = candidates[0]
+            parts = ((cand.get("content") or {}).get("parts")) or []
+            for part in parts:
+                if not isinstance(part, dict):
+                    continue
+                if "functionCall" in part and isinstance(part["functionCall"], dict):
+                    fc = part["functionCall"]
+                    self._saw_tool_calls = True
+                    call_id = str(fc.get("id") or f"call_{self._tool_index}")
+                    args_str = json.dumps(fc.get("args") or {}, ensure_ascii=False)
+                    thought_sig = part.get("thoughtSignature")
+                    tool_calls_list.append(
+                        ChunkToolCall(
+                            index=self._tool_index,
+                            id=call_id,
+                            type="function",
+                            function=ToolCallFunction(
+                                name=str(fc.get("name") or ""),
+                                arguments=args_str,
+                            ),
+                            thought_signature=str(thought_sig) if thought_sig else None,
+                        )
+                    )
+                    self._tool_index += 1
+                elif part.get("thought") is True:
+                    text = part.get("text") or ""
+                    if text:
+                        reasoning_parts.append(str(text))
+                elif "text" in part:
+                    text = part.get("text") or ""
+                    if text:
+                        content_parts.append(str(text))
+
+            finish_reason = self._map_finish_reason(cand.get("finishReason"))
+
+        if not content_parts and not reasoning_parts and not tool_calls_list and finish_reason is None and usage_obj is None:
+            return None
+
+        choices = []
+        if content_parts or reasoning_parts or tool_calls_list or finish_reason is not None:
+            choices.append(
+                ChunkChoice(
+                    delta=ChunkDelta(
+                        content="".join(content_parts),
+                        reasoning_content="".join(reasoning_parts),
+                        tool_calls=tool_calls_list,
+                    ),
+                    finish_reason=finish_reason,
+                    index=0,
+                )
+            )
+        return StreamChunk(
+            choices=choices,
+            usage=usage_obj,
+            id=raw.get("responseId"),
+            model=raw.get("modelVersion") or self._model,
+        )
+
+    def finalize_sync(self, raw: dict) -> NativeSyncResponse:
+        if isinstance(raw, dict) and isinstance(raw.get("error"), dict):
+            raise _gemini_map_stream_error(raw["error"])
+        content_parts: List[str] = []
+        reasoning_parts: List[str] = []
+        tool_calls_raw: List[Dict[str, Any]] = []
+        finish_reason: Optional[str] = None
+        candidates = (raw or {}).get("candidates") or []
+        if candidates and isinstance(candidates[0], dict):
+            cand = candidates[0]
+            for part in ((cand.get("content") or {}).get("parts")) or []:
+                if not isinstance(part, dict):
+                    continue
+                if "functionCall" in part and isinstance(part["functionCall"], dict):
+                    fc = part["functionCall"]
+                    self._saw_tool_calls = True
+                    tc_dict: Dict[str, Any] = {
+                        "index": len(tool_calls_raw),
+                        "id": str(fc.get("id") or f"call_{len(tool_calls_raw)}"),
+                        "type": "function",
+                        "function": {
+                            "name": str(fc.get("name") or ""),
+                            "arguments": json.dumps(fc.get("args") or {}, ensure_ascii=False),
+                        },
+                    }
+                    if part.get("thoughtSignature"):
+                        tc_dict["thought_signature"] = str(part["thoughtSignature"])
+                    tool_calls_raw.append(tc_dict)
+                elif part.get("thought") is True:
+                    if part.get("text"):
+                        reasoning_parts.append(str(part["text"]))
+                elif "text" in part and part.get("text"):
+                    content_parts.append(str(part["text"]))
+            finish_reason = self._map_finish_reason(cand.get("finishReason"))
+
+        usage_raw = (raw or {}).get("usageMetadata") or {}
+        prompt_tokens = int(usage_raw.get("promptTokenCount") or 0)
+        completion_tokens = int(usage_raw.get("candidatesTokenCount") or 0) + int(usage_raw.get("thoughtsTokenCount") or 0)
+        cached_raw = usage_raw.get("cachedContentTokenCount")
+        openai_usage: Dict[str, Any] = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": int(usage_raw.get("totalTokenCount") or (prompt_tokens + completion_tokens)),
+        }
+        if cached_raw is not None:
+            openai_usage["prompt_tokens_details"] = {"cached_tokens": int(cached_raw)}
+            openai_usage["prompt_cache_hit_tokens"] = int(cached_raw)
+
+        openai_shaped = {
+            "id": (raw or {}).get("responseId"),
+            "model": (raw or {}).get("modelVersion") or self._model,
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "".join(content_parts),
+                    "reasoning_content": "".join(reasoning_parts),
+                    "tool_calls": tool_calls_raw or None,
+                },
+                "finish_reason": finish_reason or "stop",
+            }],
+            "usage": openai_usage,
+        }
+        return NativeSyncResponse(
+            openai_shaped,
+            ChunkNormalizer(get_model_policy(model_name="openai/standard", api_base="")),
+        )
+
+
+def _gemini_completion(**kwargs):
+    model = str(kwargs.get("model") or "")
+    clean_model = model
+    for prefix in ("gemini/", "openai/", "responses/"):
+        if clean_model.lower().startswith(prefix):
+            clean_model = clean_model[len(prefix):]
+            break
+
+    is_stream = bool(kwargs.get("stream", False))
+    url, headers = _gemini_resolve_endpoint(
+        clean_model=clean_model,
+        api_base=kwargs.get("api_base"),
+        api_key=kwargs.get("api_key"),
+        is_stream=is_stream,
+        extra_headers=kwargs.get("extra_headers"),
+    )
+
+    for litellm_meta_key in ("num_retries", "allowed_openai_params", "metadata", "stream_options"):
+        kwargs.pop(litellm_meta_key, None)
+
+    unknown_keys = sorted(set(kwargs) - _GEMINI_KNOWN_KWARGS)
+    if unknown_keys:
+        logger.warning(
+            "native gemini 传输忽略未识别的请求参数（不会发送到服务端）: %s",
+            ", ".join(unknown_keys),
+        )
+
+    system_instruction, contents = _gemini_translate_messages(kwargs.get("messages"))
+    payload: Dict[str, Any] = {"contents": contents}
+    if system_instruction is not None:
+        payload["systemInstruction"] = system_instruction
+
+    gemini_tools = _gemini_translate_tools(kwargs.get("tools"))
+    if gemini_tools:
+        payload["tools"] = gemini_tools
+        tool_cfg = _gemini_translate_tool_choice(kwargs.get("tool_choice"))
+        if tool_cfg is not None:
+            payload["toolConfig"] = tool_cfg
+
+    gen_cfg: Dict[str, Any] = {}
+    max_tok = (
+        kwargs.get("max_completion_tokens")
+        or kwargs.get("max_tokens")
+        or kwargs.get("max_output_tokens")
+    )
+    if max_tok is not None:
+        gen_cfg["maxOutputTokens"] = min(int(max_tok), 65536)
+    if kwargs.get("temperature") is not None:
+        gen_cfg["temperature"] = kwargs["temperature"]
+    if kwargs.get("top_p") is not None:
+        gen_cfg["topP"] = kwargs["top_p"]
+    if kwargs.get("top_k") is not None:
+        gen_cfg["topK"] = kwargs["top_k"]
+    if kwargs.get("seed") is not None:
+        gen_cfg["seed"] = kwargs["seed"]
+    stop = kwargs.get("stop")
+    if stop:
+        gen_cfg["stopSequences"] = [stop] if isinstance(stop, str) else list(stop)
+
+    effort = str(kwargs.get("reasoning_effort") or "").strip().lower()
+    if effort in ("none", "off"):
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+    elif effort in _GEMINI_THINKING_LEVEL_MAP:
+        gen_cfg["thinkingConfig"] = {
+            "thinkingLevel": _GEMINI_THINKING_LEVEL_MAP[effort],
+            "includeThoughts": True,
+        }
+    elif max_tok is None or int(max_tok) > 16:
+        gen_cfg["thinkingConfig"] = {"includeThoughts": True}
+
+    if gen_cfg:
+        payload["generationConfig"] = gen_cfg
+
+    extra_body = kwargs.get("extra_body")
+    if isinstance(extra_body, dict):
+        for ek, ev in extra_body.items():
+            if ek == "generationConfig" and isinstance(ev, dict) and isinstance(payload.get("generationConfig"), dict):
+                payload["generationConfig"].update(ev)
+            else:
+                payload[ek] = ev
+
+    req_timeout = kwargs.get("timeout")
+    timeout_arg = None
+    if req_timeout is not None:
+        timeout_arg = httpx.Timeout(
+            connect=min(15.0, float(req_timeout)),
+            read=600.0 if is_stream else float(req_timeout),
+            write=30.0,
+            pool=10.0,
+        )
+
+    return _dispatch_request(
+        url, headers, payload, is_stream, timeout_arg, GeminiStreamNormalizer(clean_model)
+    )
+
+
+_RESPONSES_PASSTHROUGH_KEYS = (
+    "instructions",
+    "previous_response_id",
+    "reasoning",
+    "temperature",
+    "top_p",
+    "parallel_tool_calls",
+    "store",
+    "truncation",
+    "text",
+    "include",
+    "user",
+    "metadata",
+    "prompt_cache_key",
+    "service_tier",
+    "max_tool_calls",
+)
+
+_RESPONSES_KNOWN_KWARGS = frozenset({
+    "model",
+    "input",
+    "api_key",
+    "api_base",
+    "stream",
+    "timeout",
+    "tools",
+    "tool_choice",
+    "max_output_tokens",
+    "max_tokens",
+    "max_completion_tokens",
+    "extra_headers",
+    "extra_body",
+}) | frozenset(_RESPONSES_PASSTHROUGH_KEYS)
+
+_RESPONSES_MIN_OUTPUT_TOKENS = 16
+
+
+def _responses_resolve_endpoint(
+    model: str,
+    api_key: Optional[str],
+    api_base: Optional[str],
+    policy: ModelPolicy,
+    extra_headers: Optional[Dict[str, str]],
+    is_stream: bool,
+) -> Tuple[str, Dict[str, str], str]:
+    clean_model = model
+    if "/" in model:
+        prefix, remainder = model.split("/", 1)
+        if prefix.lower() in (
+            "openai",
+            "responses",
+            "deepseek",
+            "moonshot",
+            "zhipu",
+            "dashscope",
+            "minimax",
+        ):
+            clean_model = remainder
+
+    if api_base:
+        base = str(api_base).strip().rstrip("/")
+        if base.endswith("/responses"):
+            url = base
+        elif base.endswith("/chat/completions"):
+            url = f"{base[:-len('/chat/completions')]}/responses"
+        else:
+            url = f"{base}/responses"
+    else:
+        url = "https://api.openai.com/v1/responses"
+
+    headers: Dict[str, str] = {
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream" if is_stream else "application/json",
+    }
+    effective_key = api_key or os.environ.get("OPENAI_API_KEY")
+    if effective_key:
+        headers["Authorization"] = f"Bearer {effective_key}"
+
+    headers.update(policy.default_headers)
+    headers.update(tokenrhythm_agent_headers(url))
+    headers.update(session_id_headers())
+    if extra_headers:
+        headers.update(extra_headers)
+
+    return url, headers, clean_model
+
+
+class NativeResponsesStreamResponse:
+    """包装原生 OpenAI Responses SSE 流，产出原始事件字典并支持硬中断关闭。"""
+
+    def __init__(self, response: httpx.Response):
+        self._response = response
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def __iter__(self) -> Iterator[Dict[str, Any]]:
+        current_event: Optional[str] = None
+        try:
+            for raw_line in self._response.iter_lines():
+                line = raw_line.strip()
+                if not line:
+                    current_event = None
+                    continue
+                if line.startswith(":"):
+                    continue
+                if line.startswith("event:"):
+                    current_event = line[6:].strip() or None
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    event_obj = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(event_obj, dict):
+                    if current_event and not event_obj.get("type"):
+                        event_obj.setdefault("type", current_event)
+                    yield event_obj
+                current_event = None
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        """物理级硬中断：立即关闭底层响应流。"""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            self._response.close()
+        except Exception:
+            pass
+
+
+class _ResponsesSyntheticEventStream:
+    """将非流式 JSON 响应包装为带 close() 的轻量事件迭代器。"""
+
+    def __init__(self, events: List[Dict[str, Any]]):
+        self._events = events
+
+    def __iter__(self) -> Iterator[Dict[str, Any]]:
+        return iter(self._events)
+
+    def close(self) -> None:
+        pass
+
+
+def _responses_events_from_sync_json(
+    raw_json: Dict[str, Any],
+) -> _ResponsesSyntheticEventStream:
+    events: List[Dict[str, Any]] = []
+    if not isinstance(raw_json, dict):
+        return _ResponsesSyntheticEventStream(events)
+    resp_id = str(raw_json.get("id") or "")
+    if resp_id:
+        events.append({"type": "response.created", "response": {"id": resp_id}})
+    for item in raw_json.get("output") or ():
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        for part in item.get("content") or ():
+            if (
+                isinstance(part, dict)
+                and part.get("type") in ("output_text", "text")
+                and part.get("text")
+            ):
+                events.append({
+                    "type": "response.output_text.delta",
+                    "delta": str(part["text"]),
+                })
+    events.append({"type": "response.completed", "response": raw_json})
+    return _ResponsesSyntheticEventStream(events)
+
+
+def native_responses(**kwargs) -> Any:
+    model = str(kwargs.get("model") or "")
+    api_base = kwargs.get("api_base")
+    api_key = kwargs.get("api_key")
+    is_stream = bool(kwargs.get("stream", False))
+
+    policy = get_model_policy(model_name=model, api_base=api_base)
+    url, headers, clean_model = _responses_resolve_endpoint(
+        model=model,
+        api_key=api_key,
+        api_base=api_base,
+        policy=policy,
+        extra_headers=kwargs.get("extra_headers"),
+        is_stream=is_stream,
+    )
+
+    for litellm_meta_key in ("num_retries", "allowed_openai_params", "stream_options"):
+        kwargs.pop(litellm_meta_key, None)
+
+    unknown_keys = sorted(set(kwargs) - _RESPONSES_KNOWN_KWARGS)
+    if unknown_keys:
+        logger.warning(
+            "native responses 传输忽略未识别的请求参数（不会发送到服务端）: %s",
+            ", ".join(unknown_keys),
+        )
+
+    raw_input = kwargs.get("input")
+    payload: Dict[str, Any] = {
+        "model": clean_model,
+        "input": [] if raw_input is None else raw_input,
+        "stream": is_stream,
+    }
+
+    tools = kwargs.get("tools")
+    if tools:
+        payload["tools"] = tools
+        if kwargs.get("tool_choice") is not None:
+            payload["tool_choice"] = kwargs["tool_choice"]
+
+    max_out = kwargs.get("max_output_tokens")
+    if max_out is None:
+        max_out = kwargs.get("max_tokens")
+    if max_out is None:
+        max_out = kwargs.get("max_completion_tokens")
+    if max_out is not None:
+        payload["max_output_tokens"] = max(_RESPONSES_MIN_OUTPUT_TOKENS, int(max_out))
+
+    for passthrough_key in _RESPONSES_PASSTHROUGH_KEYS:
+        value = kwargs.get(passthrough_key)
+        if value is not None:
+            payload[passthrough_key] = value
+
+    extra_body = kwargs.get("extra_body")
+    if isinstance(extra_body, dict):
+        payload.update(extra_body)
+
+    req_timeout = kwargs.get("timeout")
+    timeout_arg = None
+    if req_timeout is not None:
+        timeout_arg = httpx.Timeout(
+            connect=min(15.0, float(req_timeout)),
+            read=600.0 if is_stream else float(req_timeout),
+            write=30.0,
+            pool=10.0,
+        )
+
+    client = _get_shared_client()
+    req = client.build_request(
+        "POST", url, headers=headers, json=payload, timeout=timeout_arg
+    )
+    try:
+        resp = client.send(req, stream=is_stream)
+    except httpx.RequestError as exc:
+        raise APIConnectionError(f"无法建立与模型服务端的连接: {exc}") from exc
+
+    if resp.status_code != 200:
+        try:
+            resp.read()
+        except httpx.HTTPError as exc:
+            raise APIConnectionError(f"错误响应体读取失败: {exc}") from exc
+        finally:
+            resp.close()
+        raise _map_http_error(resp)
+
+    if is_stream:
+        resp_headers = getattr(resp, "headers", None) or {}
+        content_type = str(resp_headers.get("content-type") or "").lower()
+        if "application/json" in content_type:
+            try:
+                resp.read()
+                raw_json = resp.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                raise APIConnectionError(f"Responses JSON 响应读取失败: {exc}") from exc
+            finally:
+                resp.close()
+            return _responses_events_from_sync_json(raw_json)
+        return NativeResponsesStreamResponse(resp)
+
+    try:
+        return resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise APIConnectionError(f"非流式响应体读取失败: {exc}") from exc
