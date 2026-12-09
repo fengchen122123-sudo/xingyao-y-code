@@ -29,6 +29,13 @@ from core.computer.models import (
 
 _LOGGER = logging.getLogger(__name__)
 
+
+def _format_boot_error_message(error: BaseException) -> str:
+    """格式化浏览器 backend 启动异常，保留缺失模块名但不泄露路径。"""
+    if isinstance(error, ModuleNotFoundError) and getattr(error, "name", None):
+        return f"浏览器 backend 启动失败：{type(error).__name__}（缺少模块 {error.name}）"
+    return f"浏览器 backend 启动失败：{type(error).__name__}"
+
 _CHANNELS = {"edge": "msedge", "chrome": "chrome", "chromium": None}
 WORKER_ARGV_FLAG = "--ycode-browser-worker"
 _VIEWPORT_WIDTH = 1440
@@ -1654,7 +1661,7 @@ class BrowserComputerBackend:
                 _LOGGER.exception("浏览器 backend worker 启动失败")
                 self._boot_error = ComputerControlError(
                     "computer_backend_start_failed",
-                    f"浏览器 backend 启动失败：{type(error).__name__}",
+                    _format_boot_error_message(error),
                 )
             self._ready.set()
             self._teardown()
@@ -1684,7 +1691,7 @@ class BrowserComputerBackend:
                 ensure_playwright()
             except ComponentError as error:
                 raise ComputerControlError(
-                    "playwright_component_missing", str(error)
+                    error.code or "playwright_component_missing", str(error)
                 ) from error
             from playwright.sync_api import sync_playwright as factory
         try:

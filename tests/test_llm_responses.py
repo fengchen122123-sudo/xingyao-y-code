@@ -473,3 +473,259 @@ def test_stream_assembler_merges_computer_call_chunks():
         )
     )
     assert plain.finish().computer_call is None
+
+
+class _FakeResponsesHttpResponse:
+    def __init__(self, status_code=200, lines=None, json_payload=None, headers=None, text=""):
+        self.status_code = status_code
+        self._lines = lines or []
+        self._json_payload = json_payload
+        self.headers = headers or {}
+        self.text = text or (
+            "" if json_payload is None else __import__("json").dumps(json_payload)
+        )
+        self.closed = False
+
+    def iter_lines(self):
+        for line in self._lines:
+            yield line
+
+    def read(self):
+        return self.text.encode("utf-8")
+
+    def json(self):
+        return self._json_payload
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeResponsesClient:
+    def __init__(self, response):
+        self._response = response
+        self.last_url = None
+        self.last_headers = None
+        self.last_payload = None
+        self.last_stream = None
+
+    def build_request(self, method, url, headers=None, json=None, timeout=None):
+        self.last_url = url
+        self.last_headers = headers or {}
+        self.last_payload = json
+        return object()
+
+    def send(self, req, stream=False):
+        self.last_stream = stream
+        return self._response
+
+
+def test_native_responses_endpoint_resolution_and_prefix_stripping():
+    import core.llm_native_transport as nt
+    from core.llm_policy import get_model_policy
+
+    policy = get_model_policy("openai/gpt-6.1-sol", "https://api.xingchiapi.com/v1")
+
+    url1, headers1, m1 = nt._responses_resolve_endpoint(
+        "openai/gpt-6.1-sol", "k-1", "https://api.xingchiapi.com/v1", policy, None, True
+    )
+    assert url1 == "https://api.xingchiapi.com/v1/responses"
+    assert m1 == "gpt-6.1-sol"
+    assert headers1["Authorization"] == "Bearer k-1"
+    assert headers1["Accept"] == "text/event-stream"
+
+    url2, _, m2 = nt._responses_resolve_endpoint(
+        "responses/gpt-6.2-sol", "k-2", "https://example.com/v1/responses/", policy, None, False
+    )
+    assert url2 == "https://example.com/v1/responses"
+    assert m2 == "gpt-6.2-sol"
+
+    url3, _, _ = nt._responses_resolve_endpoint(
+        "gpt-6.1-sol", "k-3", "https://example.com/v1/chat/completions", policy, None, True
+    )
+    assert url3 == "https://example.com/v1/responses"
+
+    url4, _, _ = nt._responses_resolve_endpoint(
+        "openai/gpt-6.1-sol", "k-4", None, policy, None, True
+    )
+    assert url4 == "https://api.openai.com/v1/responses"
+
+
+def test_native_responses_payload_shaping_and_max_output_tokens_clamp(monkeypatch):
+    import core.llm_native_transport as nt
+
+    client = _FakeResponsesClient(_FakeResponsesHttpResponse(lines=['data: {"type":"response.completed","response":{}}']))
+    monkeypatch.setattr(nt, "_client_instance", client)
+
+    nt.native_responses(
+        model="openai/gpt-6.1-sol",
+        api_key="sk-test",
+        api_base="https://api.example.com/v1",
+        input=[{"role": "user", "content": "ping"}],
+        tools=[],
+        tool_choice="auto",
+        max_tokens=1,
+        stream=True,
+    )
+    assert client.last_payload["max_output_tokens"] == 16
+    assert "tools" not in client.last_payload
+    assert "tool_choice" not in client.last_payload
+
+    nt.native_responses(
+        model="responses/gpt-6.2-sol",
+        api_key="sk-test",
+        api_base="https://api.example.com/v1",
+        input=[{"role": "user", "content": "check"}],
+        tools=[{"type": "function", "name": "read_file", "parameters": {"type": "object"}}],
+        tool_choice="auto",
+        max_output_tokens=2048,
+        reasoning={"effort": "high"},
+        instructions="sys",
+        previous_response_id="resp_prev",
+        extra_body={"store": False},
+        stream=True,
+    )
+    assert client.last_payload["model"] == "gpt-6.2-sol"
+    assert client.last_payload["max_output_tokens"] == 2048
+    assert len(client.last_payload["tools"]) == 1
+    assert client.last_payload["tool_choice"] == "auto"
+    assert client.last_payload["reasoning"] == {"effort": "high"}
+    assert client.last_payload["instructions"] == "sys"
+    assert client.last_payload["previous_response_id"] == "resp_prev"
+    assert client.last_payload["store"] is False
+
+
+def test_native_responses_streaming_e2e_through_request_stream_and_assembler(monkeypatch):
+    import core.llm_native_transport as nt
+    from core.harness.stream_assembler import StreamAssembler
+
+    sse_lines = [
+        'data: {"type":"response.created","response":{"id":"resp_e2e"}}',
+        'data: {"type":"response.queued","response":{"id":"resp_e2e"}}',
+        'data: {"type":"response.reasoning_summary_text.delta","delta":"Plan "}',
+        'event: response.reasoning_text.delta',
+        'data: {"delta":"steps"}',
+        'data: {"type":"response.output_text.delta","delta":"Checking..."}',
+        'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"list_directory"}}',
+        'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\\"dir_path\\":\\".\\"}"}',
+        'data: {"type":"response.metadata","response_id":"resp_e2e"}',
+        'data: {"type":"response.completed","response":{"id":"resp_e2e","usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60,"input_tokens_details":{"cached_tokens":20}}}}',
+        'data: [DONE]',
+    ]
+    resp = _FakeResponsesHttpResponse(lines=sse_lines)
+    client = _FakeResponsesClient(resp)
+    monkeypatch.setattr(nt, "_client_instance", client)
+
+    stream, holder = llm._request_stream(
+        "responses",
+        {
+            "model": "openai/gpt-6.1-sol",
+            "api_key": "sk-test",
+            "api_base": "https://api.example.com/v1",
+            "messages": [{"role": "user", "content": "list dir"}],
+            "tools": [],
+            "stream": True,
+            "max_tokens": 256,
+            "reasoning_effort": "high",
+        },
+        timeout=30,
+    )
+
+    asm = StreamAssembler(keep_reasoning_fields=False)
+    for ch in stream:
+        asm.consume(ch)
+    result = asm.finish()
+
+    assert result.content == "Checking..."
+    assert asm.raw_reasoning_content == "Plan steps"
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0]["id"] == "call_1"
+    assert result.tool_calls[0]["function"]["name"] == "list_directory"
+    assert result.tool_calls[0]["function"]["arguments"] == '{"dir_path":"."}'
+    assert result.finish_reason == "tool_calls"
+    assert result.usage.prompt_tokens == 50
+    assert result.usage.prompt_tokens_details.cached_tokens == 20
+    assert resp.closed is True
+
+    # Ensure holder.close() can hard-abort stream
+    resp2 = _FakeResponsesHttpResponse(lines=sse_lines)
+    monkeypatch.setattr(nt, "_client_instance", _FakeResponsesClient(resp2))
+    raw_stream = nt.native_responses(
+        model="openai/gpt-6.1-sol",
+        api_key="sk-test",
+        api_base="https://api.example.com/v1",
+        input=[{"role": "user", "content": "hi"}],
+        stream=True,
+    )
+    raw_stream.close()
+    assert resp2.closed is True
+
+
+def test_native_responses_sync_json_fallback_and_http_errors(monkeypatch):
+    import core.llm_native_transport as nt
+
+    sync_payload = {
+        "id": "resp_sync_1",
+        "output": [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "pong"}],
+            }
+        ],
+        "usage": {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7},
+    }
+    resp = _FakeResponsesHttpResponse(
+        status_code=200,
+        json_payload=sync_payload,
+        headers={"content-type": "application/json"},
+    )
+    monkeypatch.setattr(nt, "_client_instance", _FakeResponsesClient(resp))
+
+    raw_stream = nt.native_responses(
+        model="openai/gpt-6.1-sol",
+        api_key="sk-test",
+        api_base="https://api.example.com/v1",
+        input=[{"role": "user", "content": "ping"}],
+        stream=True,
+    )
+    chunks = list(llm._responses_stream_as_chat_chunks(raw_stream))
+    assert "".join(c.choices[0].delta.content for c in chunks) == "pong"
+    assert chunks[-1].choices[0].finish_reason == "stop"
+    assert resp.closed is True
+
+    for status, exc_cls in (
+        (400, nt.APIError),
+        (403, nt.AuthenticationError),
+        (429, nt.RateLimitError),
+    ):
+        err_resp = _FakeResponsesHttpResponse(
+            status_code=status,
+            text=f'{{"error":{{"message":"err-{status}"}}}}',
+        )
+        monkeypatch.setattr(nt, "_client_instance", _FakeResponsesClient(err_resp))
+        with pytest.raises(exc_cls):
+            nt.native_responses(
+                model="openai/gpt-6.1-sol",
+                api_key="sk-test",
+                api_base="https://api.example.com/v1",
+                input=[{"role": "user", "content": "ping"}],
+                stream=True,
+            )
+        assert err_resp.closed is True
+
+
+def test_responses_adapter_ignores_metadata_and_handles_reasoning_text_delta():
+    events = [
+        _event("response.queued"),
+        _event("response.reasoning_text.delta", delta="thinking "),
+        _event("response.reasoning_text.done"),
+        _event("response.reasoning_summary_text.delta", delta="summary"),
+        _event("response.metadata", response_id="resp_m"),
+        _event("response.keepalive"),
+        _event("response.output_text.delta", delta="ok"),
+        _event("response.completed", response=SimpleNamespace(id="resp_m", output=[])),
+    ]
+    chunks = list(llm._responses_stream_as_chat_chunks(events))
+    assert "".join(c.choices[0].delta.reasoning_content for c in chunks) == "thinking summary"
+    assert "".join(c.choices[0].delta.content for c in chunks) == "ok"
+    assert chunks[-1].choices[0].finish_reason == "stop"

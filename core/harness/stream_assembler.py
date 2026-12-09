@@ -210,6 +210,10 @@ class StreamAssembler:
             if arguments:
                 assembled["function"]["arguments"] += arguments
 
+            thought_sig = getattr(tool_call, "thought_signature", None)
+            if thought_sig and not assembled.get("thought_signature"):
+                assembled["thought_signature"] = str(thought_sig)
+
         computer_call = getattr(delta, "computer_call", None)
         if computer_call is not None:
             self._computer_call = computer_call

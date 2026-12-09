@@ -218,12 +218,7 @@
             <h2>浏览器操控组件</h2>
             <p>Playwright 运行依赖（约 25 MB），按需下载。</p>
             <div class="playwright-component-state">
-              <span
-                v-if="playwrightComponent.installed"
-                class="playwright-component-ready"
-                data-test="playwright-component-ready"
-              >已就绪 · v{{ playwrightComponent.version || '未知' }}</span>
-              <template v-else-if="playwrightComponent.downloading">
+              <template v-if="playwrightComponent.downloading">
                 <div
                   class="playwright-component-progress"
                   role="progressbar"
@@ -236,22 +231,35 @@
                 </div>
                 <span class="playwright-component-size" data-test="playwright-component-size">{{ playwrightSizeText }}</span>
               </template>
+              <span
+                v-else-if="playwrightComponent.installed && playwrightComponent.outdated"
+                class="playwright-component-outdated"
+                data-test="playwright-component-outdated"
+              >不兼容 · v{{ playwrightComponent.version || '未知' }}</span>
+              <span
+                v-else-if="playwrightComponent.installed"
+                class="playwright-component-ready"
+                data-test="playwright-component-ready"
+              >已就绪 · v{{ playwrightComponent.version || '未知' }}</span>
               <span v-else class="playwright-component-missing" data-test="playwright-component-missing">未安装</span>
             </div>
+            <p v-if="playwrightComponent.version_warning" class="setting-warning" data-test="playwright-component-warning">
+              {{ playwrightComponent.version_warning }}
+            </p>
             <p v-if="playwrightComponent.error" class="setting-error" data-test="playwright-component-error">
               {{ playwrightComponent.error }}
             </p>
           </div>
           <div v-if="!isMobile" class="playwright-component-actions">
             <button
-              v-if="!playwrightComponent.installed && !playwrightComponent.downloading"
+              v-if="(!playwrightComponent.installed || playwrightComponent.outdated) && !playwrightComponent.downloading"
               data-test="playwright-component-download"
               class="setting-save"
               type="button"
               :disabled="playwrightBusy"
               @click="downloadPlaywrightComponent"
             >
-              下载组件
+              {{ playwrightComponent.installed && playwrightComponent.outdated ? '重新下载' : '下载组件' }}
             </button>
             <button
               v-if="playwrightComponent.downloading"
@@ -366,12 +374,7 @@
             <h2>网页搜索组件</h2>
             <p>网页搜索组件 · 约 18 MB · 让星瑶能够联网搜索最新信息</p>
             <div class="search-component-state">
-              <span
-                v-if="searchComponent.installed"
-                class="search-component-ready"
-                data-test="search-component-ready"
-              >已就绪 · v{{ searchComponent.version || '未知' }}</span>
-              <template v-else-if="searchComponent.downloading">
+              <template v-if="searchComponent.downloading">
                 <div
                   class="search-component-progress"
                   role="progressbar"
@@ -384,22 +387,35 @@
                 </div>
                 <span class="search-component-size" data-test="search-component-size">{{ searchSizeText }}</span>
               </template>
+              <span
+                v-else-if="searchComponent.installed && searchComponent.outdated"
+                class="search-component-outdated"
+                data-test="search-component-outdated"
+              >不兼容 · v{{ searchComponent.version || '未知' }}</span>
+              <span
+                v-else-if="searchComponent.installed"
+                class="search-component-ready"
+                data-test="search-component-ready"
+              >已就绪 · v{{ searchComponent.version || '未知' }}</span>
               <span v-else class="search-component-missing" data-test="search-component-missing">未安装</span>
             </div>
+            <p v-if="searchComponent.version_warning" class="setting-warning" data-test="search-component-warning">
+              {{ searchComponent.version_warning }}
+            </p>
             <p v-if="searchComponent.error" class="setting-error" data-test="search-component-error">
               {{ searchComponent.error }}
             </p>
           </div>
           <div v-if="!isMobile" class="search-component-actions">
             <button
-              v-if="!searchComponent.installed && !searchComponent.downloading"
+              v-if="(!searchComponent.installed || searchComponent.outdated) && !searchComponent.downloading"
               data-test="search-component-download"
               class="setting-save"
               type="button"
               :disabled="searchBusy"
               @click="downloadSearchComponent"
             >
-              下载组件
+              {{ searchComponent.installed && searchComponent.outdated ? '重新下载' : '下载组件' }}
             </button>
             <button
               v-if="searchComponent.downloading"
@@ -776,6 +792,7 @@ async function selectComputerBrowser(browser: string) {
 .setting-save:hover:not(:disabled) { background: var(--bg3); }
 .setting-save:disabled { cursor: not-allowed; opacity: .6; }
 .setting-error { margin: 8px 0 0; color: var(--red); font-size: 12px; }
+.setting-warning { margin: 8px 0 0; color: var(--amber, #f59e0b); font-size: 12px; }
 
 .setting-switch { position: relative; flex: 0 0 auto; width: 44px; height: 24px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg3); cursor: pointer; transition: background .15s ease, border-color .15s ease; }
 .setting-switch[aria-checked='true'] { background: var(--accent); border-color: var(--accent); }
@@ -789,6 +806,7 @@ async function selectComputerBrowser(browser: string) {
 .playwright-component-card { align-items: flex-start; }
 .playwright-component-state { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .playwright-component-missing { color: var(--text-faint); font-size: 12px; }
+.playwright-component-outdated { color: var(--amber, #f59e0b); font-size: 12px; font-weight: 500; }
 .playwright-component-ready { color: var(--green, #22c55e); font-size: 12px; }
 .playwright-component-progress {
   flex: 1 1 auto;
@@ -808,6 +826,7 @@ async function selectComputerBrowser(browser: string) {
 .search-component-card { align-items: flex-start; }
 .search-component-state { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .search-component-missing { color: var(--text-faint); font-size: 12px; }
+.search-component-outdated { color: var(--amber, #f59e0b); font-size: 12px; font-weight: 500; }
 .search-component-ready { color: var(--green, #22c55e); font-size: 12px; }
 .search-component-progress {
   flex: 1 1 auto;

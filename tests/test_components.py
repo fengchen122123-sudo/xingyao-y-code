@@ -787,3 +787,158 @@ def test_ensure_search_component_missing_raises(component_env, monkeypatch):
         components.ensure_search_component()
     assert excinfo.value.code == "search_component_missing"
     assert "网页搜索" in str(excinfo.value)
+
+
+# ---------------------------------------------------------------- ABI 兼容性检查
+
+
+def test_playwright_abi_mismatch_in_manifest_flags_outdated(component_env):
+    pw_dir = Path(components.PLAYWRIGHT_DIR)
+    _make_component_dir(pw_dir, version="1.62.0")
+    (pw_dir / "COMPONENT.json").write_text(
+        json.dumps({"playwright_version": "1.62.0", "abi": "cp399"}),
+        encoding="utf-8",
+    )
+
+    status = components.get_status()
+    assert set(status.keys()) == _FFMPEG_STATUS_KEYS
+    assert len(status) == 15
+    assert status["installed"] is True
+    assert status["version_compatible"] is False
+    assert status["outdated"] is True
+    assert "cp399" in status["version_warning"]
+    assert components.current_python_abi() in status["version_warning"]
+
+
+def test_abi_mismatch_detected_from_pyd_filename_without_manifest_abi(component_env):
+    pw_dir = Path(components.PLAYWRIGHT_DIR)
+    _make_component_dir(pw_dir, version="1.62.0")
+    (pw_dir / "greenlet" / "_greenlet.cp399-win_amd64.pyd").write_bytes(b"pyd")
+
+    pw_status = components.get_status()
+    assert pw_status["installed"] is True
+    assert pw_status["version_compatible"] is False
+    assert pw_status["outdated"] is True
+    assert "cp399" in pw_status["version_warning"]
+
+    search_dir = Path(components.component_dir("search"))
+    for package in ("ddgs", "primp", "lxml", "fake_useragent"):
+        (search_dir / package).mkdir(parents=True, exist_ok=True)
+        (search_dir / package / "__init__.py").write_text("", encoding="utf-8")
+    (search_dir / "lxml" / "etree.cp399-win_amd64.pyd").write_bytes(b"pyd")
+    (search_dir / "COMPONENT.json").write_text(
+        json.dumps({"search_version": "9.14.4"}), encoding="utf-8"
+    )
+
+    search_status = components.get_component_status("search")
+    assert search_status["installed"] is True
+    assert search_status["version_compatible"] is False
+    assert search_status["outdated"] is True
+    assert "cp399" in search_status["version_warning"]
+
+
+def test_ensure_playwright_and_search_raise_incompatible_without_polluting_sys_path(
+    component_env, monkeypatch
+):
+    pw_dir = Path(components.PLAYWRIGHT_DIR)
+    _make_component_dir(pw_dir, version="1.62.0")
+    (pw_dir / "COMPONENT.json").write_text(
+        json.dumps({"playwright_version": "1.62.0", "abi": "cp399"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(components, "_try_import_playwright", lambda: False)
+
+    with pytest.raises(components.ComponentError) as pw_exc:
+        components.ensure_playwright()
+    assert pw_exc.value.code == "playwright_component_incompatible"
+    assert "cp399" in str(pw_exc.value)
+    pw_norm = os.path.normcase(os.path.abspath(str(pw_dir)))
+    assert not [p for p in sys.path if os.path.normcase(os.path.abspath(p)) == pw_norm]
+
+    search_dir = Path(components.component_dir("search"))
+    for package in ("ddgs", "primp", "lxml", "fake_useragent"):
+        (search_dir / package).mkdir(parents=True, exist_ok=True)
+        (search_dir / package / "__init__.py").write_text("", encoding="utf-8")
+    (search_dir / "COMPONENT.json").write_text(
+        json.dumps({"search_version": "9.14.4", "abi": "cp399"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(components, "_try_import_ddgs", lambda: False)
+    monkeypatch.setattr(components, "_search_import_ready", False)
+
+    with pytest.raises(components.ComponentError) as search_exc:
+        components.ensure_search_component()
+    assert search_exc.value.code == "search_component_incompatible"
+    assert "cp399" in str(search_exc.value)
+    search_norm = os.path.normcase(os.path.abspath(str(search_dir)))
+    assert not [p for p in sys.path if os.path.normcase(os.path.abspath(p)) == search_norm]
+
+
+def test_download_rejects_incompatible_abi_and_resets_import_ready_on_success(
+    component_env, monkeypatch, tmp_path
+):
+    import hashlib
+
+    pw_dir = Path(components.PLAYWRIGHT_DIR)
+    _make_component_dir(pw_dir, version="1.62.0")
+
+    bad_zip = tmp_path / "bad_abi.zip"
+    with zipfile.ZipFile(bad_zip, "w") as archive:
+        archive.writestr(
+            "COMPONENT.json",
+            json.dumps({"playwright_version": "9.9.9", "abi": "cp399"}),
+        )
+        archive.writestr("playwright/__init__.py", "")
+        archive.writestr("playwright/driver/node.exe", b"node-driver")
+        archive.writestr("greenlet/__init__.py", "")
+        archive.writestr("pyee/__init__.py", "")
+    bad_payload = bad_zip.read_bytes()
+    _patch_urlopen(monkeypatch, bad_payload)
+
+    events: list[dict] = []
+    assert components.start_download(
+        on_event=events.append,
+        expected_sha256=hashlib.sha256(bad_payload).hexdigest(),
+        url="https://example.invalid/bad_abi.zip",
+    ) is True
+    thread = components._download_thread
+    thread.join(timeout=20)
+    assert not thread.is_alive()
+
+    status = components.get_status()
+    assert status["stage"] == "error"
+    assert "cp399" in status["error"]
+    assert "不兼容" in status["error"]
+    assert components.playwright_version() == "1.62.0"
+
+    good_zip = tmp_path / "good_abi.zip"
+    with zipfile.ZipFile(good_zip, "w") as archive:
+        archive.writestr(
+            "COMPONENT.json",
+            json.dumps(
+                {
+                    "playwright_version": "1.62.1",
+                    "abi": components.current_python_abi(),
+                }
+            ),
+        )
+        archive.writestr("playwright/__init__.py", "")
+        archive.writestr("playwright/driver/node.exe", b"node-driver")
+        archive.writestr("greenlet/__init__.py", "")
+        archive.writestr("pyee/__init__.py", "")
+    good_payload = good_zip.read_bytes()
+    _patch_urlopen(monkeypatch, good_payload)
+    monkeypatch.setattr(components, "_import_ready", True)
+
+    assert components.start_download(
+        on_event=events.append,
+        expected_sha256=hashlib.sha256(good_payload).hexdigest(),
+        url="https://example.invalid/good_abi.zip",
+    ) is True
+    thread = components._download_thread
+    thread.join(timeout=20)
+    assert not thread.is_alive()
+
+    assert components.get_status()["stage"] == "done"
+    assert components.playwright_version() == "1.62.1"
+    assert components._import_ready is False

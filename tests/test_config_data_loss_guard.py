@@ -153,4 +153,93 @@ def test_write_refused_when_providers_dropped_to_empty(tmp_path, monkeypatch):
     ) 
     assert [provider["id"] for provider in data.get("providers") or []] == ["p1", "p2"], ( 
         "写入被拒绝时应返回原配置，而不是被清空后的配置" 
-    ) 
+    )
+
+
+def test_save_config_value_preserves_unreadable_api_key_in_main_and_bak(tmp_path, monkeypatch):
+    unreadable = "dpapi:unreadable-from-other-version"
+    original = _two_providers_config()
+    original["providers"][0]["api_key"] = unreadable
+    cfg = _point_config(tmp_path, monkeypatch, json.dumps(original, ensure_ascii=False))
+
+    def _fail_unprotect(value):
+        if value == unreadable:
+            raise OSError("模拟跨版本/跨熵 DPAPI 解密失败")
+        return value
+
+    monkeypatch.setattr(config, "unprotect_secret", _fail_unprotect)
+
+    assert config.save_config_value("theme", "dark") is True
+
+    on_disk = json.loads(cfg.read_text(encoding="utf-8"))
+    bak_on_disk = json.loads((tmp_path / "config.json.bak").read_text(encoding="utf-8"))
+    assert on_disk["theme"] == "dark"
+    assert on_disk["providers"][0]["api_key"] == unreadable
+    assert bak_on_disk["providers"][0]["api_key"] == unreadable
+
+
+def test_unreadable_key_can_be_explicitly_replaced_while_readable_key_can_be_cleared(
+    tmp_path, monkeypatch
+):
+    unreadable = "dpapi:unreadable-from-other-version"
+    readable = "dpapi:readable-ciphertext"
+    original = _two_providers_config()
+    original["providers"][0]["api_key"] = unreadable
+    original["providers"][1]["api_key"] = readable
+    cfg = _point_config(tmp_path, monkeypatch, json.dumps(original, ensure_ascii=False))
+
+    def _fake_protect(value):
+        if not value or value.startswith("dpapi:"):
+            return value
+        return f"dpapi:enc:{value}"
+
+    def _fake_unprotect(value):
+        if value == unreadable:
+            raise OSError("模拟跨版本/跨熵 DPAPI 解密失败")
+        if value == readable:
+            return "sk-old-readable"
+        if isinstance(value, str) and value.startswith("dpapi:enc:"):
+            return value[len("dpapi:enc:"):]
+        return value
+
+    monkeypatch.setattr(config, "protect_secret", _fake_protect)
+    monkeypatch.setattr(config, "unprotect_secret", _fake_unprotect)
+
+    def _mutator(current):
+        current["providers"][0]["api_key"] = "sk-new-valid"
+        current["providers"][1]["api_key"] = ""
+
+    config.update_config(_mutator)
+
+    on_disk = json.loads(cfg.read_text(encoding="utf-8"))
+    assert _fake_unprotect(on_disk["providers"][0]["api_key"]) == "sk-new-valid"
+    assert on_disk["providers"][1]["api_key"] == ""
+
+
+def test_prune_history_backups_pins_key_bearing_snapshot(tmp_path, monkeypatch):
+    import os
+
+    cfg = _point_config(tmp_path, monkeypatch, json.dumps(_two_providers_config(), ensure_ascii=False))
+
+    base_with_keys = _two_providers_config()
+    base_with_keys["providers"][0]["api_key"] = "dpapi:k1"
+    base_with_keys["providers"][1]["api_key"] = "dpapi:k2"
+
+    base_empty = _two_providers_config()
+
+    created = []
+    for idx in range(12):
+        snap = tmp_path / f"config.json.bak.20261208-0000{idx:02d}"
+        payload = base_with_keys if idx < 2 else base_empty
+        snap.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        ts = 1700000000 + idx * 10
+        os.utime(snap, (ts, ts))
+        created.append(snap)
+
+    config._prune_history_backups(str(cfg), keep=10)
+
+    # 最旧的那份（idx=0）应被淘汰，次旧且带 key 的（idx=1）应被保活
+    assert not created[0].exists()
+    assert created[1].exists()
+    for snap in created[2:]:
+        assert snap.exists()

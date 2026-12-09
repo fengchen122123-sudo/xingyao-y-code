@@ -354,6 +354,10 @@ export interface PlaywrightComponentStatus {
   error: string;
   stage: string;
   dir: string;
+  required_version?: string;
+  version_compatible?: boolean | null;
+  outdated?: boolean;
+  version_warning?: string;
 }
 
 export interface FfmpegComponentStatus {
@@ -366,6 +370,10 @@ export interface FfmpegComponentStatus {
   error: string;
   stage: string;
   dir: string;
+  required_version?: string;
+  version_compatible?: boolean | null;
+  outdated?: boolean;
+  version_warning?: string;
 }
 
 export interface SearchComponentStatus {
@@ -378,6 +386,10 @@ export interface SearchComponentStatus {
   error: string;
   stage: string;
   dir: string;
+  required_version?: string;
+  version_compatible?: boolean | null;
+  outdated?: boolean;
+  version_warning?: string;
 }
 
 export interface EmbeddedBrowserRect {

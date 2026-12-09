@@ -650,3 +650,83 @@ describe('subagent switch', () => {
     expect(wrapper.get('[data-test="subagent-switch"]').attributes('aria-checked')).toBe('false');
   });
 });
+
+describe('component compatibility warnings', () => {
+  const compApi = {
+    download_playwright_component: vi.fn().mockResolvedValue({ ok: true }),
+    download_search_component: vi.fn().mockResolvedValue({ ok: true }),
+  };
+
+  function mountWithComponents() {
+    setActivePinia(createPinia());
+    const store = useAppStore();
+    store.systemSettings = {
+      command_shell: 'auto',
+      command_shell_available: true,
+      command_shell_error: '',
+      remote_token_ttl: 86400,
+      ...turnStepLimitFields,
+      ...contextWatermarkFields,
+      ...aiOutputDirFields,
+      ...computerSettings,
+    } as typeof store.systemSettings;
+    store.playwrightComponent = {
+      installed: true,
+      version: '1.62.0',
+      downloading: false,
+      percent: 0,
+      downloaded_bytes: 0,
+      total_bytes: 0,
+      error: '',
+      stage: '',
+      dir: '',
+      outdated: true,
+      version_compatible: false,
+      version_warning: '组件 Python ABI（cp312）与当前程序（cp314）不兼容，请在「设置 → 电脑操控」重新下载组件',
+    };
+    store.searchComponent = {
+      installed: true,
+      version: '9.14.4',
+      downloading: false,
+      percent: 0,
+      downloaded_bytes: 0,
+      total_bytes: 0,
+      error: '',
+      stage: '',
+      dir: '',
+      outdated: true,
+      version_compatible: false,
+      version_warning: '组件 Python ABI（cp312）与当前程序（cp314）不兼容，请在「设置 → 网页搜索」重新下载组件',
+    };
+    return { store, wrapper: mount(SystemSettings) };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (window as any).pywebview = { api: compApi };
+  });
+
+  afterEach(() => {
+    delete (window as any).pywebview;
+  });
+
+  it('shows outdated badge, warning text, and redownload button when incompatible', async () => {
+    const { wrapper } = mountWithComponents();
+
+    expect(wrapper.get('[data-test="playwright-component-outdated"]').text()).toContain('不兼容');
+    expect(wrapper.get('[data-test="playwright-component-warning"]').text()).toContain('cp312');
+    const pwBtn = wrapper.get('[data-test="playwright-component-download"]');
+    expect(pwBtn.text()).toContain('重新下载');
+    await pwBtn.trigger('click');
+    await flushPromises();
+    expect(compApi.download_playwright_component).toHaveBeenCalledTimes(1);
+
+    expect(wrapper.get('[data-test="search-component-outdated"]').text()).toContain('不兼容');
+    expect(wrapper.get('[data-test="search-component-warning"]').text()).toContain('cp312');
+    const searchBtn = wrapper.get('[data-test="search-component-download"]');
+    expect(searchBtn.text()).toContain('重新下载');
+    await searchBtn.trigger('click');
+    await flushPromises();
+    expect(compApi.download_search_component).toHaveBeenCalledTimes(1);
+  });
+});

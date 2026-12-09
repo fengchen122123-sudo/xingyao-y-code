@@ -438,7 +438,7 @@ def test_dispatch_completion_routes_unsupported_models(monkeypatch):
         nt, "native_completion", lambda **kw: (_ for _ in ()).throw(AssertionError("不应进 native"))
     )
 
-    for model in ("o1-preview", "openai/o3-mini", "azure/gpt-4o", "gemini/gemini-pro"):
+    for model in ("o1-preview", "openai/o3-mini", "azure/gpt-4o", "vertex/gemini-pro"):
         with pytest.raises(NativeLLMError, match="不在自研引擎支持范围"):
             llm_transport._dispatch_completion(model=model, messages=[])
 
@@ -451,6 +451,9 @@ def test_dispatch_completion_routes_unsupported_models(monkeypatch):
     ) == "NATIVE_RESULT"
     assert llm_transport._dispatch_completion(
         model="anthropic/step-3.7-flash", messages=[]
+    ) == "NATIVE_RESULT"
+    assert llm_transport._dispatch_completion(
+        model="gemini/gemini-4-neon", messages=[]
     ) == "NATIVE_RESULT"
 
 

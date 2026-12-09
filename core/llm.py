@@ -1446,7 +1446,15 @@ def _chat_with_model_generator(
 
     request_protocol = get_model_protocol(model_name, api_base)
     if request_protocol is None:
-        request_protocol = "anthropic" if str(model_name).startswith("anthropic/") else "openai"
+        lower_name = str(model_name or "").lower()
+        if lower_name.startswith("anthropic/"):
+            request_protocol = "anthropic"
+        elif lower_name.startswith("gemini/"):
+            request_protocol = "gemini"
+        elif lower_name.startswith("responses/"):
+            request_protocol = "responses"
+        else:
+            request_protocol = "openai"
     turn_snapshot = deepcopy(messages)
     # 电脑操控「用户已停止」抑制态与待投递通知（core/computer/stop_notice.py）：
     # 函数内导入而非模块顶层，让依赖方向保持单向（stop_notice 只用标准库，
@@ -1808,8 +1816,9 @@ def _chat_with_model_generator(
             "role": "assistant",
             "content": f"{public_content}\n\n[本轮流式中断]",
         }
-        if assembled.reasoning_content:
-            salvaged_message["reasoning_content"] = assembled.reasoning_content
+        salvaged_reasoning = assembler.raw_reasoning_content or assembled.reasoning_content
+        if salvaged_reasoning:
+            salvaged_message["reasoning_content"] = salvaged_reasoning
         salvaged_message.update(_model_display_snapshot())
         pending_persistence.append(("assistant", salvaged_message))
 
@@ -2946,7 +2955,11 @@ def _chat_with_model_generator(
             persisted_message = {
                 "role": "assistant",
                 "content": public_content or None,
-                "reasoning_content": replay_reasoning_content,
+                # 落库保留模型原生思考正文供前端/历史回放/message_final 展示；
+                # 当模型未输出思考时回退 replay_reasoning_content（保持 DeepSeek thinking 空串契约）。
+                # 跨轮从 DB 重建请求时 _strip_media_and_merge 会按 _supports_reasoning_fields 过滤，
+                # 不会向不支持该字段的 Provider 回放 reasoning_content。
+                "reasoning_content": reasoning_content or replay_reasoning_content,
             }
             if provider_thinking_blocks is not None:
                 persisted_message["thinking_blocks"] = provider_thinking_blocks

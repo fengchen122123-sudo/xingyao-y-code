@@ -102,12 +102,20 @@ def _responses_events_as_chat_chunks(events):
         "response.reasoning_summary_text.done",
         "response.reasoning_summary_part.added",
         "response.reasoning_summary_part.done",
+        "response.metadata",
+        "response.queued",
+        "response.reasoning_text.done",
+        "response.keepalive",
+        "keepalive",
     }
     for event in events:
         event_type = _normalize_responses_event_type(_obj_value(event, "type", ""))
         if event_type == "response.output_text.delta":
             yield _chat_chunk(content=str(_obj_value(event, "delta", "")))
-        elif event_type == "response.reasoning_summary_text.delta":
+        elif event_type in (
+            "response.reasoning_summary_text.delta",
+            "response.reasoning_text.delta",
+        ):
             yield _chat_chunk(reasoning=str(_obj_value(event, "delta", "")))
         elif event_type == "response.refusal.delta":
             yield _chat_chunk(content=str(_obj_value(event, "delta", "")))

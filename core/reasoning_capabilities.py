@@ -95,6 +95,34 @@ _register(
     ),
 )
 _register(
+    ("gpt-6.1-sol", "gpt-6.2-sol"),
+    ReasoningCapability(
+        "effort",
+        ("default", "low", "medium", "high", "xhigh", "max"),
+        "effort_switch",
+    ),
+)
+_register(
+    ("grok-4.6",),
+    ReasoningCapability(
+        "effort", ("default", "low", "medium", "high"), "effort_switch"
+    ),
+)
+_register(
+    ("claude-opus-5-5", "claude-sonnet-5-5"),
+    ReasoningCapability(
+        "effort",
+        ("default", "off", "low", "medium", "high", "xhigh", "max"),
+        "effort_switch",
+    ),
+)
+_register(
+    ("gemini-4-hydrogen", "gemini-4-neon"),
+    ReasoningCapability(
+        "effort", ("default", "off", "low", "medium", "high"), "effort_switch"
+    ),
+)
+_register(
     (
         "step-3.7-flash",
         "step-router-v1",
@@ -191,7 +219,7 @@ def normalize_reasoning_model_name(model_name: str) -> str:
     """移除传输协议前缀并折叠已确认的同模型别名。"""
     normalized = str(model_name or "").strip().lower()
     prefix, separator, suffix = normalized.partition("/")
-    if separator and prefix in {"openai", "anthropic", "responses"}:
+    if separator and prefix in {"openai", "anthropic", "responses", "gemini"}:
         normalized = suffix
     if normalized == "zai-org/glm-5.2":
         return "glm-5.2"

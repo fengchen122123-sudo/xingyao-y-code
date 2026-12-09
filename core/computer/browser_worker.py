@@ -41,7 +41,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--viewport-height", type=int, default=900)
     args = parser.parse_args(argv)
 
-    from core.computer.browser_backend import BrowserComputerBackend
+    from core.computer.browser_backend import (
+        BrowserComputerBackend,
+        _format_boot_error_message,
+    )
     from core.computer.browser_worker_protocol import (
         decode_request,
         encode_response,
@@ -67,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         return _boot_failed(error.code, error.message)
     except Exception as error:
         return _boot_failed(
-            "computer_backend_start_failed", f"浏览器 backend 启动失败：{type(error).__name__}"
+            "computer_backend_start_failed", _format_boot_error_message(error)
         )
     _emit(
         {

@@ -5,6 +5,7 @@ API_PROTOCOLS = (
     {"id": "anthropic", "label": "Anthropic Messages (/v1/messages)", "path": "/v1/messages"},
     {"id": "openai", "label": "Chat Completions (/chat/completions)", "path": "/chat/completions"},
     {"id": "responses", "label": "Responses (/responses)", "path": "/responses"},
+    {"id": "gemini", "label": "Gemini Native (/v1beta/models/...)", "path": "/v1beta/models/{model}:streamGenerateContent"},
 )
 
 
@@ -108,7 +109,7 @@ def validate_protocol(protocol: str) -> str:
 
 def provider_route_name(protocol: str, model_name: str) -> str:
     validate_protocol(protocol)
-    if model_name.startswith(("openai/", "anthropic/")):
+    if model_name.startswith(("openai/", "anthropic/", "gemini/")):
         return model_name
     prefix = "openai" if protocol == "responses" else protocol
     return f"{prefix}/{model_name}"

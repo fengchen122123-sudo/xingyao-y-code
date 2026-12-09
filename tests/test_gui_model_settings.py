@@ -57,7 +57,7 @@ def test_model_settings_snapshot_is_complete_without_secret(tmp_path, monkeypatc
     snapshot = _bare_bridge().get_model_settings()
 
     assert [item["id"] for item in snapshot["protocols"]] == [
-        "anthropic", "openai", "responses"
+        "anthropic", "openai", "responses", "gemini"
     ]
     assert any(item["id"] == "kimi-coding-openai" for item in snapshot["presets"])
     provider = snapshot["providers"][0]

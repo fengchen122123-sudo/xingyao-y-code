@@ -168,3 +168,62 @@ def test_inno_iss_and_chinese_isl_ready():
         "DeleteLegacyUninstallKeys",
     ):
         assert token in iss_text
+
+
+def test_component_zip_matches_abi_handles_all_cases(tmp_path):
+    import json
+    import zipfile
+
+    matched = tmp_path / "matched.zip"
+    with zipfile.ZipFile(matched, "w") as zf:
+        zf.writestr("COMPONENT.json", json.dumps({"abi": "cp314"}))
+    assert build_release._component_zip_matches_abi(str(matched), "cp314") is True
+    assert build_release._component_zip_matches_abi(str(matched), "cp312") is False
+
+    missing_abi = tmp_path / "missing_abi.zip"
+    with zipfile.ZipFile(missing_abi, "w") as zf:
+        zf.writestr("COMPONENT.json", json.dumps({"search_version": "9.14.4"}))
+    assert build_release._component_zip_matches_abi(str(missing_abi), "cp314") is False
+
+    corrupt = tmp_path / "corrupt.zip"
+    corrupt.write_bytes(b"not-a-zip")
+    assert build_release._component_zip_matches_abi(str(corrupt), "cp314") is False
+
+
+def test_component_build_repacks_when_existing_zip_has_wrong_abi(tmp_path):
+    import json
+    import sys
+    import zipfile
+
+    expected_abi = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    site_packages = tmp_path / "venv" / "Lib" / "site-packages"
+    for pkg in ("playwright", "greenlet", "pyee", "ddgs", "primp", "lxml", "fake_useragent"):
+        (site_packages / pkg).mkdir(parents=True, exist_ok=True)
+        (site_packages / pkg / "__init__.py").write_text("", encoding="utf-8")
+    (site_packages / "playwright" / "_repo_version.py").write_text(
+        'version = "1.62.0"\n', encoding="utf-8"
+    )
+    (site_packages / "ddgs" / "__init__.py").write_text(
+        '__version__ = "9.14.4"\n', encoding="utf-8"
+    )
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    old_pw_zip = dist_dir / "playwright-component-1.62.0.zip"
+    with zipfile.ZipFile(old_pw_zip, "w") as zf:
+        zf.writestr("COMPONENT.json", json.dumps({"playwright_version": "1.62.0", "abi": "cp399"}))
+    old_search_zip = dist_dir / "search-component-9.14.4.zip"
+    with zipfile.ZipFile(old_search_zip, "w") as zf:
+        zf.writestr("COMPONENT.json", json.dumps({"search_version": "9.14.4"}))
+
+    pw_out = build_release.step0b_build_playwright_component(str(tmp_path))
+    search_out = build_release.step0e_build_search_component(str(tmp_path))
+
+    with zipfile.ZipFile(pw_out, "r") as zf:
+        pw_manifest = json.loads(zf.read("COMPONENT.json").decode("utf-8"))
+    with zipfile.ZipFile(search_out, "r") as zf:
+        search_manifest = json.loads(zf.read("COMPONENT.json").decode("utf-8"))
+
+    assert pw_manifest["abi"] == expected_abi
+    assert search_manifest["abi"] == expected_abi
+    assert search_manifest["python_version"] == f"{sys.version_info.major}.{sys.version_info.minor}"

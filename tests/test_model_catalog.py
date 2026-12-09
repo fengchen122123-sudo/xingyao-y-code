@@ -7,7 +7,13 @@ def test_catalog_exposes_all_real_api_protocols():
         ("anthropic", "/v1/messages"),
         ("openai", "/chat/completions"),
         ("responses", "/responses"),
+        ("gemini", "/v1beta/models/{model}:streamGenerateContent"),
     ]
+
+
+def test_gemini_protocol_route_name():
+    assert provider_route_name("gemini", "gemini-4-neon") == "gemini/gemini-4-neon"
+    assert provider_route_name("gemini", "gemini/gemini-4-hydrogen") == "gemini/gemini-4-hydrogen"
 
 
 def test_catalog_preserves_cli_model_metadata():
