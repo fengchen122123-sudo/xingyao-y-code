@@ -132,7 +132,7 @@ def _decrypt_env_value(value):
     """mcp.json 的 env 值支持 credentials 模块的加密存储（dpapi:/keyring: 前缀），
     无前缀的旧配置按明文原样返回（向后兼容）。"""
     text = str(value or "")
-    if not text.startswith((credentials.DPAPI_PREFIX, credentials.KEYRING_PREFIX)):
+    if not text.startswith(credentials.PROTECTED_PREFIXES):
         return text
     try:
         return credentials.unprotect_secret(text)
@@ -429,9 +429,7 @@ class MCPManager:
                     return
                 plaintext = {
                     key: value for key, value in env.items()
-                    if not str(value).startswith(
-                        (credentials.DPAPI_PREFIX, credentials.KEYRING_PREFIX)
-                    )
+                    if not str(value).startswith(credentials.PROTECTED_PREFIXES)
                 }
                 if not plaintext:
                     return
@@ -695,7 +693,7 @@ class MCPManager:
                     plaintext_keys = [
                         key
                         for key, value in env.items()
-                        if not str(value or "").startswith(("dpapi:", "keyring:"))
+                        if not str(value or "").startswith(credentials.PROTECTED_PREFIXES)
                     ]
                     if plaintext_keys:
                         item["env_plaintext"] = plaintext_keys
