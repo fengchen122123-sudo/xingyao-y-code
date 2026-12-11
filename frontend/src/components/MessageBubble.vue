@@ -113,8 +113,8 @@
             v-for="(file, i) in msg.attachments"
             :key="file.path || `${file.name}-${i}`"
             class="user-file-card"
-            :class="{ clickable: !!(file.path || file.inline_content !== undefined) }"
-            :title="file.path ? `${file.path}（点击预览）` : (file.inline_content !== undefined ? `${file.name}（点击预览）` : file.name)"
+            :class="{ clickable: !!(file.path || file.inline_content !== undefined), truncated: !!file.truncated }"
+            :title="fileCardTitle(file)"
             data-test="user-file-card"
             @click="onUserFileClick(file)"
           >
@@ -132,6 +132,10 @@
                 <template v-if="formatFileSize(file.size)">
                   <span class="uf-dot" aria-hidden="true">·</span>
                   <span class="uf-size">{{ formatFileSize(file.size) }}</span>
+                </template>
+                <template v-if="file.truncated">
+                  <span class="uf-dot" aria-hidden="true">·</span>
+                  <span class="uf-trunc" data-test="user-file-truncated">仅预览前 200KB</span>
                 </template>
               </span>
             </span>
@@ -921,6 +925,14 @@ watch(
   { immediate: true },
 );
 
+function fileCardTitle(file: UserAttachment): string {
+  const base = file.path
+    ? `${file.path}（点击预览）`
+    : (file.inline_content !== undefined ? `${file.name}（点击预览）` : file.name);
+  if (!file.truncated) return base;
+  return `${base}（模型上下文仅含前 200KB）`;
+}
+
 function onUserFileClick(file: UserAttachment) {
   if (file.path) {
     if (canOpenInRightPanel(file.path) && !isMobile.value) {
@@ -1189,6 +1201,13 @@ function onEditKeydown(e: KeyboardEvent) {
   border: 1px solid var(--xy-border-strong, var(--border));
   box-shadow: var(--xy-shadow-sm, none);
   transition: border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+.user-file-card.truncated {
+  max-width: 340px;
+}
+.user-file-card.truncated .uf-meta {
+  flex-wrap: wrap;
+  white-space: normal;
 }
 .user-file-card.clickable {
   cursor: pointer;
