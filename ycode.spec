@@ -93,6 +93,22 @@ tiktoken_ext_datas, tiktoken_ext_binaries, tiktoken_ext_hiddenimports = collect_
 openpyxl_datas, openpyxl_binaries, openpyxl_hiddenimports = collect_all('openpyxl')
 pypdf_datas, pypdf_binaries, pypdf_hiddenimports = collect_all('pypdf')
 
+# Word COM 通道（plugins/office/word_com.py）：本机装了透明加密驱动，python 直读
+# .docx 拿到的是密文，只能交给白名单进程 Word（WINWORD.EXE）经 COM 读写，实现
+# 全在插件的 word_com.py 里用 pywin32 的 win32com / pythoncom 完成。同样因为
+# plugins/ 是以 datas 拷进安装包的，PyInstaller 不会分析这份 import，不显式
+# collect_all 就是打包版一调 Word 通道就 ModuleNotFoundError（而且 GUI 版无控制台，
+# 用户只看到文档读不出来，拿不到任何报错信息）。
+# 这里收的是 win32com 的纯 Python 子模块（client / gencache / dynamic 等）与随包
+# 数据；原生部分（pywin32_system32 目录下的 pythoncom3XX.dll、pywintypes3XX.dll，
+# 以及 win32/ 下的 win32api / win32con / win32process 扩展）由 modulegraph 收不到，
+# 另在下方 common_hiddenimports 里逐个点名（PyInstaller 会把 pywin32_system32 的
+# DLL 还原到 _MEIPASS/pywin32_system32，见 build_main 的 extra_libdirs 处理）。
+# 顺带把 'win32com' 纳入 build_release.verify_spec_collect_all_targets 的构建前
+# 环境硬校验：pywin32 在 requirements.txt 里用 sys_platform == "win32" 标记，构建机
+# 漏装时会在打包第一步直接失败，不会静默产出缺依赖的安装包。
+win32com_datas, win32com_binaries, win32com_hiddenimports = collect_all('win32com')
+
 # PDF 编辑后端（core/pdf_edit.py）：pypdf 改页树 + reportlab 生成批注 overlay。
 # core/pdf_edit.py 只使用 reportlab.pdfgen.canvas / pdfbase.pdfmetrics /
 # pdfbase.ttfonts.TTFont / lib.colors.HexColor，与系统 TrueType 字体（及内嵌
@@ -168,7 +184,7 @@ common_datas = [
     ('relay_server', 'relay_server'),
     ('requirements-relay.txt', '.'),
 ] + pyfiglet_datas + tiktoken_ext_datas + pywinpty_datas \
-  + openpyxl_datas + pypdf_datas + reportlab_datas
+  + openpyxl_datas + pypdf_datas + reportlab_datas + win32com_datas
 
 # 【ffmpeg 不再随安装包分发】历史上这里会把 vendor/ffmpeg/ffmpeg.exe 与
 # NOTICE.txt 追加进 common_datas（打进 _MEIPASS/vendor/ffmpeg）。96.4 MiB 的
@@ -186,12 +202,13 @@ common_datas = [
 common_binaries = (
     tiktoken_ext_binaries + pywinpty_binaries
     + openpyxl_binaries + pypdf_binaries + reportlab_binaries
+    + win32com_binaries
 )
 
 common_hiddenimports = (
     pyfiglet_hiddenimports + tiktoken_ext_hiddenimports
     + pywinpty_hiddenimports + openpyxl_hiddenimports + pypdf_hiddenimports
-    + reportlab_hiddenimports
+    + reportlab_hiddenimports + win32com_hiddenimports
 ) + [
     # core.hunyuan_image 只被内置插件 plugins/hunyuan_image 在运行时动态 import，
     # PyInstaller 静态分析不可达，必须显式声明，否则打包后插件调用直接
@@ -199,9 +216,23 @@ common_hiddenimports = (
     'core.hunyuan_image',
     # 同上：core.novel_service 只被内置插件 plugins/novel_workspace 动态 import。
     'core.novel_service',
-    # 内置插件 plugins/windows_tools 在 windows_notify 中惰性 import win32gui；
-    # plugins/ 以 datas 形式拷贝而不经过静态分析，且主程序无直接引用，必须显式收集。
+    # 内置插件里有两条 pywin32 依赖路径，插件以 datas 原样拷贝、PyInstaller 不做静态
+    # 分析，且主程序自己没有任何直接 import，因此必须显式声明：
+    #   ① plugins/windows_tools 的 windows_notify 惰性 `import win32gui`；
+    #   ② plugins/office/word_com.py 顶层 `import pythoncom, win32api,
+    #      win32com.client, win32con, win32process`（Word COM 通道）。
+    # ②里只有 win32com.* 这批纯 Python 子模块能被上面的 collect_all('win32com')
+    # 收齐；pythoncom / pywintypes 实为 site-packages/pywin32_system32 下的
+    # pythoncom3XX.dll / pywintypes3XX.dll，win32api / win32con / win32process 是
+    # win32/ 目录里的顶层扩展，collect_all 的包作用域覆盖不到，只能逐个点名。
+    # word_com.py 未使用 win32file / win32event / win32security，刻意不加，避免多收。
+    # psutil 已在 requirements 主依赖里、由 core 侧静态 import 收进来，不在此重复声明。
     'win32gui',
+    'pythoncom',
+    'pywintypes',
+    'win32api',
+    'win32con',
+    'win32process',
     # comtypes 在运行时从系统 UIAutomationCore.dll 生成 comtypes.gen.* 绑定，
     # PyInstaller 静态扫描不可达（仅 Windows 桌面语义定位路径使用）。
     'comtypes',

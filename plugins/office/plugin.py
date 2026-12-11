@@ -9,12 +9,25 @@ from pathlib import Path
 
 from core.tool_protocol import ToolResult, ToolSpec
 
-SUPPORTED_EXTS = (".xlsx", ".xlsm", ".docx", ".pptx", ".pdf")
+try:  # 优先用主程序的插件加载器（自带 sys.modules 缓存，避免同一插件出现两份模块实例）
+    from core.plugin_loader import import_sibling
+
+    word_com = import_sibling(__file__, "word_com")
+except Exception:  # pragma: no cover - 插件目录被单独拷贝时由 _word_com() 走同目录 importlib
+    word_com = None
+
+SUPPORTED_EXTS = (".xlsx", ".xlsm", ".docx", ".doc", ".pptx", ".pdf")
 LEGACY_HINT = {
-    ".doc": "老版 Word（.doc）是二进制格式，请另存为 .docx 后再读",
     ".xls": "老版 Excel（.xls）是二进制格式，请另存为 .xlsx 后再读",
     ".ppt": "老版 PowerPoint（.ppt）是二进制格式，请另存为 .pptx 后再读",
 }
+# .doc 已改由 Word COM 通道读取，只在 COM 不可用时作为提示文案
+DOC_LEGACY_HINT = "老版 Word（.doc）是二进制格式，请另存为 .docx 后再读"
+# 透明加密的表格/PPT 不能拿 Word 去开，只给可执行的替代建议
+ENCRYPTED_NON_WORD_HINT = (
+    "该文件被透明加密驱动保护，当前 COM 兜底只支持 Word 文档（.docx/.doc）。"
+    "请用 Excel/PowerPoint 打开后另存为可读副本，或告知星瑶扩展支持。"
+)
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -218,6 +231,108 @@ def _missing_dependency_hint(exc: BaseException) -> str:
     )
 
 
+class _DocumentMessageError(Exception):
+    """携带可直接展示文案的读取错误（Word COM 通道专用，文案已是中文）。"""
+
+
+def _word_com():
+    """取 Word COM 通道模块；首位加载失败时用同目录 importlib 兜底，全部失败抛 ImportError。"""
+    global word_com
+    if word_com is not None:
+        return word_com
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "word_com.py"
+    if not path.is_file():
+        raise ImportError("插件缺少 word_com.py：%s" % path)
+    spec = importlib.util.spec_from_file_location("_ycode_plugin_office_word_com", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("无法为 word_com.py 创建加载规格：%s" % path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    word_com = module
+    return word_com
+
+
+def _is_transparently_encrypted(resolved: Path) -> bool:
+    """文件是否被透明加密驱动接管；COM 通道不可用时按未加密处理（不掩盖原异常）。"""
+    try:
+        return bool(_word_com().is_transparently_encrypted(resolved))
+    except Exception:
+        return False
+
+
+def _word_unavailable_hint(wc, exc: BaseException) -> str:
+    """WordUnavailableError 的中文说明：缺 pywin32 给安装指引，其余原因原样说明。"""
+    if getattr(wc, "_COM_IMPORT_ERROR", ""):
+        return (
+            "缺少依赖 pywin32（Word COM 通道所需）。\n"
+            "  源码/开发环境：pip install pywin32\n"
+            "  安装包版本：请升级到内置该依赖的新版本"
+        )
+    return "本机未能启用 Word COM 通道：%s: %s" % (type(exc).__name__, exc)
+
+
+def _read_by_word(wc, resolved: Path) -> str:
+    """经 Word 白名单进程读正文；失败抛 _DocumentMessageError（文案为纯原因）。"""
+    try:
+        return wc.read_word(str(resolved))
+    except wc.WordUnavailableError as exc:
+        raise _DocumentMessageError(_word_unavailable_hint(wc, exc))
+    except Exception as exc:
+        raise _DocumentMessageError("%s: %s" % (type(exc).__name__, exc))
+
+
+def _read_docx_smart(resolved: Path) -> str:
+    """docx：明文走纯 Python 解析；透明加密直接走 Word；解析失败再用 Word 兜底。"""
+    try:
+        wc = _word_com()
+    except Exception as exc:
+        wc, com_error = None, "%s: %s" % (type(exc).__name__, exc)
+    else:
+        com_error = ""
+    if wc is not None and wc.is_transparently_encrypted(resolved):
+        try:
+            return _read_by_word(wc, resolved)
+        except _DocumentMessageError as exc:
+            raise _DocumentMessageError(
+                "解析 %s 失败（透明加密文档需经 Word 读取）：%s" % (resolved.name, exc)
+            )
+    try:
+        return _read_docx(str(resolved))
+    except (zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+        reason = "%s: %s" % (type(exc).__name__, exc)
+        if wc is None:
+            raise _DocumentMessageError(
+                "解析 %s 失败：%s（Word COM 通道也不可用：%s）" % (resolved.name, reason, com_error)
+            )
+        try:
+            return _read_by_word(wc, resolved)
+        except _DocumentMessageError as word_exc:
+            raise _DocumentMessageError(
+                "解析 %s 失败：%s\n兜底原因：Word COM 通道也失败——%s"
+                % (resolved.name, reason, word_exc)
+            )
+
+
+def _read_doc_legacy(resolved: Path) -> str:
+    """老版 .doc 是二进制格式，只能经 Word COM 读；COM 不可用时回落到另存为 .docx 的提示。"""
+    try:
+        wc = _word_com()
+    except Exception as exc:
+        raise _DocumentMessageError(
+            "%s\n本机未能启用 Word COM 通道：%s: %s" % (DOC_LEGACY_HINT, type(exc).__name__, exc)
+        )
+    try:
+        return wc.read_word(str(resolved))
+    except wc.WordUnavailableError as exc:
+        raise _DocumentMessageError("%s\n%s" % (DOC_LEGACY_HINT, _word_unavailable_hint(wc, exc)))
+    except Exception as exc:
+        raise _DocumentMessageError(
+            "解析 %s 失败（Word COM 通道）：%s: %s" % (resolved.name, type(exc).__name__, exc)
+        )
+
+
 def office_read(path, sheet="", max_rows=DEFAULT_MAX_ROWS, max_chars=DEFAULT_MAX_CHARS):
     """读取办公文档并转成结构化 Markdown。"""
     if not isinstance(path, str) or not path.strip():
@@ -249,14 +364,21 @@ def office_read(path, sheet="", max_rows=DEFAULT_MAX_ROWS, max_chars=DEFAULT_MAX
         if ext in (".xlsx", ".xlsm"):
             body = _read_xlsx(str(resolved), sheet=sheet, max_rows=max_rows)
         elif ext == ".docx":
-            body = _read_docx(str(resolved))
+            body = _read_docx_smart(resolved)
+        elif ext == ".doc":
+            body = _read_doc_legacy(resolved)
         elif ext == ".pptx":
             body = _read_pptx(str(resolved))
         else:
             body = _read_pdf(str(resolved))
+    except _DocumentMessageError as exc:
+        return ToolResult(content="读取失败：%s" % exc, is_error=True)
     except ImportError as exc:
         return ToolResult(content=_missing_dependency_hint(exc), is_error=True)
     except Exception as exc:
+        # 表格/PPT 被透明加密：不能拿 Word 去开，只给替代方案
+        if ext in (".xlsx", ".xlsm", ".pptx") and _is_transparently_encrypted(resolved):
+            return ToolResult(content=ENCRYPTED_NON_WORD_HINT, is_error=True)
         return ToolResult(
             content="解析 %s 失败：%s: %s" % (resolved.name, type(exc).__name__, exc),
             is_error=True,
@@ -473,6 +595,98 @@ def office_write(path, sheets=None, overwrite=False):
     )
 
 
+def _word_edit_summary(result: dict, *, verify: bool) -> str:
+    """拼 office_word_edit 的成功摘要（「密文被写成明文」的警告必须排最前）。"""
+    warnings = list(result.get("warnings") or [])
+    if result.get("encrypted_before") and not result.get("encrypted_after"):
+        for idx, text in enumerate(warnings):
+            if text.startswith("⚠ 原文为密文"):
+                warnings.insert(0, warnings.pop(idx))
+                break
+
+    lines = ["已通过 Word 修改：%s" % result.get("path", ""), "执行操作："]
+    lines.extend("- %s" % item for item in result.get("operations") or [])
+    lines.append(
+        "段落数：%s → %s" % (result.get("paragraphs_before", 0), result.get("paragraphs_after", 0))
+    )
+    lines.append(
+        "文件大小：%s → %s B" % (result.get("size_before", 0), result.get("size_after", 0))
+    )
+    lines.append(
+        "加密状态：保存前 %s / 保存后 %s"
+        % (
+            "密文" if result.get("encrypted_before") else "明文",
+            "密文" if result.get("encrypted_after") else "明文",
+        )
+    )
+    lines.append("备份：%s" % (result.get("backup_path") or "未备份"))
+    if verify:
+        lines.append(
+            "冷启动复核：段落数 %s（%s）"
+            % (
+                result.get("verify_paragraphs", 0),
+                "与保存前一致" if result.get("verified") else "不一致，见警告",
+            )
+        )
+    else:
+        lines.append("冷启动复核：未启用（verify=false）")
+    for text in warnings:
+        lines.append(text if text.startswith("⚠") else "⚠ %s" % text)
+    return "\n".join(lines)
+
+
+def office_word_edit(path, operations=None, backup=True, verify=True):
+    """通过 Word COM 修改已有 .docx/.doc（含透明加密文档）。"""
+    if not isinstance(path, str) or not path.strip():
+        return ToolResult(content="修改失败：path 不能为空", is_error=True)
+
+    try:
+        from core.tools import _resolve_workspace_path
+
+        resolved = _resolve_workspace_path(path)
+    except Exception as exc:
+        return ToolResult(content="修改失败：%s" % exc, is_error=True)
+
+    if resolved.suffix.lower() not in (".docx", ".doc"):
+        return ToolResult(
+            content="修改失败：office_word_edit 只支持 .docx/.doc，收到：%s"
+            % (resolved.suffix or "无扩展名"),
+            is_error=True,
+        )
+    if not resolved.exists():
+        return ToolResult(content="修改失败：文件不存在：%s" % resolved, is_error=True)
+    if not resolved.is_file():
+        return ToolResult(content="修改失败：这不是文件：%s" % resolved, is_error=True)
+    if not isinstance(operations, list) or not operations:
+        return ToolResult(content="修改失败：operations 必须是非空数组", is_error=True)
+    if len(operations) > 50:
+        return ToolResult(
+            content="修改失败：operations 最多 50 项，收到 %d 项" % len(operations),
+            is_error=True,
+        )
+
+    try:
+        wc = _word_com()
+    except Exception as exc:
+        return ToolResult(
+            content="修改失败：Word COM 通道不可用：%s: %s" % (type(exc).__name__, exc),
+            is_error=True,
+        )
+
+    try:
+        result = wc.edit_word(str(resolved), operations, backup=bool(backup), verify=bool(verify))
+    except wc.WordUnavailableError as exc:
+        return ToolResult(content="修改失败：%s" % _word_unavailable_hint(wc, exc), is_error=True)
+    except wc.WordComError as exc:
+        return ToolResult(content="修改失败：%s" % exc, is_error=True)
+    except Exception as exc:
+        return ToolResult(
+            content="修改失败：%s: %s" % (type(exc).__name__, exc), is_error=True
+        )
+
+    return ToolResult(content=_word_edit_summary(result, verify=bool(verify)))
+
+
 _PERMISSION_KWARGS = dict(
     read_only=True,
     mutates_files=False,
@@ -497,9 +711,11 @@ def register(registry):
         name="office_read",
         description=(
             "读取办公文档内容并转成结构化 Markdown。支持 xlsx / xlsm（每个工作表一个"
-            "Markdown 表格）、docx（标题层级 + 段落 + 表格）、pptx（每页文本）、"
-            "pdf（每页文本）。"
-            "【何时使用】用户提到 .xlsx/.docx/.pptx/.pdf 文件，或要求「整理这个表格」"
+            "Markdown 表格）、docx（标题层级 + 段落 + 表格）、doc（经 Word 读取）、"
+            "pptx（每页文本）、pdf（每页文本）。"
+            "【加密文档】被第三方透明加密驱动保护的 docx/doc 会自动经本机 Word 白名单"
+            "进程读取，无需额外参数；加密的 xlsx/pptx 暂不支持直读，会提示另存副本。"
+            "【何时使用】用户提到 .xlsx/.docx/.doc/.pptx/.pdf 文件，或要求「整理这个表格」"
             "「总结这份文档」「提取会议纪要」「看看这份报告」时，先用本工具读取内容，"
             "再进行后续处理——不要凭文件名猜内容。"
             "【读取前不必先用 read_file】二进制办公文档用 read_file 只会得到乱码。"
@@ -591,4 +807,123 @@ def register(registry):
         execute=office_write,
         activity_description="生成表格中",
         **_WRITE_KWARGS,
+    ))
+
+    registry.register(ToolSpec(
+        name="office_word_edit",
+        description=(
+            "修改已有 .docx/.doc（含透明加密文档，经 Word 白名单进程读写）。"
+            "【operations】支持 append_paragraph / insert_paragraph / set_paragraph / "
+            "delete_paragraph / replace_text / add_comment / append_table_row，按数组顺序执行。"
+            "【定位】段落 index 与 office_read 输出的 [pN] 一致（1-based，含空段）；"
+            "改文档前先用 office_read 读一遍拿段落序号，不要凭印象猜。"
+            "【安全网】backup 默认开启，在同目录生成同内容备份；verify 默认开启，"
+            "保存后另起只读会话复核段落数。"
+            "【不进撤销】修改不进按回合撤销（Word 重新加密后的字节无法预知），要回滚请用备份。"
+            "【不生成新文件】本工具只改已有 Word 文档，不新建 docx。"
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Word 文档路径（相对当前工作目录或绝对路径），必须是 .docx 或 .doc",
+                },
+                "operations": {
+                    "type": "array",
+                    "description": "按顺序执行的操作列表，最多 50 项",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "op": {
+                                "type": "string",
+                                "enum": [
+                                    "append_paragraph",
+                                    "insert_paragraph",
+                                    "set_paragraph",
+                                    "delete_paragraph",
+                                    "replace_text",
+                                    "add_comment",
+                                    "append_table_row",
+                                ],
+                                "description": "操作类型",
+                            },
+                            "text": {
+                                "type": "string",
+                                "description": "段落 / 批注文本（set/insert/append_paragraph、add_comment 用）",
+                            },
+                            "index": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "段落序号，1-based，与 office_read 的 [pN] 一致",
+                            },
+                            "style": {
+                                "type": "string",
+                                "description": "段落样式名（如「标题 1」），可选",
+                            },
+                            "find": {
+                                "type": "string",
+                                "description": "replace_text 的待替换文本",
+                            },
+                            "replace": {
+                                "type": "string",
+                                "description": "replace_text 的替换文本，可传空串表示删除",
+                            },
+                            "all": {
+                                "type": "boolean",
+                                "description": "replace_text 是否替换全部匹配，默认 true",
+                            },
+                            "match_case": {
+                                "type": "boolean",
+                                "description": "replace_text 是否区分大小写，默认 true",
+                            },
+                            "whole_word": {
+                                "type": "boolean",
+                                "description": "replace_text 是否整词匹配，默认 false",
+                            },
+                            "scope_paragraph": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "replace_text 只在指定段落内替换，不传则全文",
+                            },
+                            "author": {
+                                "type": "string",
+                                "description": "add_comment 的批注作者，默认「星瑶」",
+                            },
+                            "table": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "append_table_row 的表格序号（1-based），默认 1",
+                            },
+                            "cells": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "append_table_row 的一行单元格文本",
+                            },
+                        },
+                        "required": ["op"],
+                    },
+                },
+                "backup": {
+                    "type": "boolean",
+                    "description": "是否在同目录生成备份文件，默认 true",
+                },
+                "verify": {
+                    "type": "boolean",
+                    "description": "保存后是否重开文档复核段落数，默认 true",
+                },
+            },
+            "required": ["path", "operations"],
+        },
+        execute=office_word_edit,
+        activity_description="通过 Word 修改文档中",
+        # COM 改文件无法在写入前预知 Word 重新加密后的字节，故不接 core/turn_undo 的字节级
+        # 按回合撤销；mutates_files 置 False 以免触发 validate_recorder_coverage 的强制录制
+        # 契约（录制出来的密文快照回滚无效）。权限风险仍由 requires_permission=True 归为
+        # NORMAL_MUTATION，工具自带同目录备份作安全网。
+        read_only=False,
+        mutates_files=False,
+        requires_permission=True,
+        parallel_safe=False,
+        side_effect_scope="workspace",
     ))
