@@ -1,7 +1,7 @@
 ---
 name: baoyu-article-illustrator
-description: 分析文章结构，判定需要配图的位置，以 Type × Style × Palette 三维方式为文章生成插图。当用户提出“为文章配图”“给文章加图”“为文章生成图片”或“illustrate article”等需求时使用。
-triggers: 文章配图,插图,配图,公众号配图,文章插图
+description: Use when 用户要为已有文章或正文配插图、判断文中哪里需要配图，如「为文章配图」「给文章加图」「为文章生成图片」「公众号配图」「illustrate article」。只做封面时用 baoyu-cover-image。
+triggers: 文章配图,文章插图,正文配图,公众号配图,给文章加图
 version: 1.117.4
 metadata:
   openclaw:
@@ -22,6 +22,13 @@ metadata:
 
 下文出现的具体 `AskUserQuestion` 只是示例 —— 在其他运行时中请替换为本地等价工具。
 
+> **星瑶适配**
+>
+> - 在星瑶里用 `ask_user` 替代 `AskUserQuestion`。
+> - `ask_user` 一次只问 1 个问题，原文“一次问 N 个问题”的地方（如第 3 步“一次 AskUserQuestion，最多 4 个问题”）改为按顺序逐个问：先问必填项，已选预设或配置文件已给出答案的项跳过。
+> - 每个问题 options 最多 3 个：候选超过 3 个时，把最常用的 2~3 个放进 options，完整候选列表写在 question 文字里，用户可直接文字回复其他项；或先问类别再问具体项。
+> - 不要因为拆成逐个提问就省略原文要求确认的内容。
+
 ## 图像生成工具
 
 当本技能需要渲染图片时，按以下顺序解析后端：
@@ -29,24 +36,22 @@ metadata:
 1. **当前请求覆盖** —— 若用户在当前消息中点名了特定后端，则使用它。
 2. **已保存的偏好** —— 若 `EXTEND.md` 把 `preferred_image_backend` 设为一个当前可用的后端，则使用它。
 3. **自动选择**（当偏好为 `auto`、未设置，或所固定的后端不可用时）：
-   - **星瑶（`hunyuan_generate_image` / `tokenrhythm_generate_image`）** —— 若你的工具清单中暴露了 `hunyuan_generate_image` 或 `tokenrhythm_generate_image`，说明你正运行在 星瑶 运行时中，必须使用其中之一作为位图后端；它优先于任何非原生技能，且此处有意未安装 `baoyu-image-gen`。默认使用 `hunyuan_generate_image`；当用户在当前请求中点名 `tokenrhythm_generate_image`、需要更接近 3:4 的竖版尺寸，或希望一次调用得到 2-4 个候选图时，改用 `tokenrhythm_generate_image`。把已保存的 prompt 文件内容作为 `prompt` 传入，把技能预期的输出目录作为 `save_dir` 传入。参数映射、尺寸映射、锚点图链路（通过 `image` 引用参数）以及批量规则见 [references/ycode-imagegen.md](references/ycode-imagegen.md) —— 首次渲染之前请先加载该文件。
-   - **Codex（`imagegen`）** —— 首先检查你的可用技能 / 工具清单。若其中列有名为 `imagegen` 的技能，说明你正运行在 Codex 中，必须使用它：通过 `Skill` 工具以 `skill: "imagegen"` 调用，并传入已保存的 prompt 文件内容（以及输出路径和宽高比，遵循 Codex `imagegen` 自身的参数）。Codex `imagegen` 是该运行时的官方位图后端，优先于任何非原生技能（例如 `baoyu-image-gen`），除非用户明确固定了另一个 `preferred_image_backend`。
-   - **通过 `codex exec` 使用 Codex（`codex-imagegen`）** —— 若当前运行时没有原生 `imagegen` 技能，但 `codex` CLI 已在 `PATH` 上且 `codex login` 处于有效状态，则经由 `baoyu-image-gen --provider codex-cli` 路由（首选），或者——若 baoyu-image-gen 不可用——直接调用内置 wrapper。细节、参数与运行时发现流程见 [references/codex-imagegen.md](references/codex-imagegen.md) —— 仅当选中该分支时才加载该文件。
-   - **Cursor（`GenerateImage`）** —— 若运行时暴露了原生 `GenerateImage` 工具，说明你正运行在 Cursor 中，它与 Codex `imagegen` 一样优先于任何非原生技能。有两个硬性注意点：(a) 它没有宽高比参数 —— 需在作为 `description` 传入的 prompt 文本中明确写出目标宽高比 / 尺寸；(b) 它不接受输出目录 —— 会保存到工具管理的位置，因此生成后要把文件复制/移动到技能预期的输出路径（例如 `outputs/.../NN-xxx.png`）。参考图放在 `reference_image_paths`。
-   - **其他运行时原生工具** —— 若运行时暴露了不同的原生图像工具（例如 Hermes `image_generate`），按同样方式使用。
-   - 否则，若恰好只安装了一个非原生后端（例如 `baoyu-image-gen`），则使用它。
-   - 否则（存在多个非原生后端且没有运行时原生工具），向用户询问一次 —— 与其他初始问题一并批量提问。
+   - **星瑶后端** —— 工具清单暴露 `hunyuan_generate_image` 或 `tokenrhythm_generate_image` 时，必须使用星瑶原生位图后端，优先于非原生技能。默认用 `hunyuan_generate_image`；用户点名基元、需要更接近 3:4 的竖版尺寸或一次要 2-4 个候选时，改用 `tokenrhythm_generate_image`。生成时传入已保存的完整 `prompt` 和预期 `save_dir`。
+     - **直接改图**：工具清单暴露 `tokenrhythm_edit_image`，且用户要求修改已生成图片、只改局部／背景／文字风格时，优先垫图改图，不重新生成整套。`image` 只传 1 张本地 jpg/jpeg/png，大小 ≤10MB；`prompt` 写明确的改图指令。成功后用 `![](本地图片路径)` 展示本地图片。
+     - **参考图 ≠ 直接改图**：参考图用于引导新图的风格、配色、构图或主体，允许重新构图；直接改图以传入图片为底图，尽量保留未要求修改的内容。只改一张时，不重新生成其他已成功图片。
+     - 参数、尺寸、锚点图链路与批量规则见 [references/ycode-imagegen.md](references/ycode-imagegen.md)，首次渲染前必须加载。
+   - **其他运行时原生工具** —— 若暴露了其他原生图像工具，按其参数约定使用，优先级高于非原生技能。
+   - 若只有一个可用的非原生后端（例如 `baoyu-image-gen`），则使用它；若有多个且无原生工具，向用户询问一次，可与其他初始问题合并。
+   - Codex、Codex CLI、Cursor、Hermes 等运行时详见 [references/other-image-backends.md](references/other-image-backends.md)，仅选中相应分支时加载。
 4. **若都不可用**，告知用户并询问如何继续。
 
-**⛔ 绝不可用 SVG、HTML、canvas 或其他基于代码的渲染来替代位图图像生成。** Codex `imagegen` 自身的描述指出，应在“输出应当是位图素材而非仓库原生代码或矢量图”时使用它。若你无法通过步骤 3 解析出位图后端，请进入步骤 4 并向用户询问 —— **不要**默默输出 SVG、写入内联 `<svg>` 标记，或用 HTML/CSS 画图作为替代。即便某篇文章/章节看上去“像示意图”也一样：调用本规则的消费方技能已经确定它需要的就是位图。
+**⛔ 绝不可用 SVG、HTML、canvas 或其他基于代码的渲染来替代位图图像生成。** 若无法通过步骤 3 解析出位图后端，请进入步骤 4 并向用户询问 —— **不要**默默输出 SVG、写入内联 `<svg>` 标记，或用 HTML/CSS 画图作为替代。即便某篇文章/章节看上去“像示意图”也一样：调用本规则的消费方技能已经确定它需要的就是位图。
 
 **⛔ 绝不可通过在已生成的位图上涂抹来修复渲染出的文字。** 不要使用 ImageMagick、Pillow、Canvas、SVG、HTML/CSS、OCR 脚本或任何其他程序化叠加手段，去覆盖、改写、擦除、描边或替换已生成插图内部的标签、说明文字或任何其他文字。若文字有误或不清晰，请用修正后的 prompt 重新生成、改用更少或完全不在图上放文字的绘制方式，或询问用户保留哪张不完美的候选图。
 
 设置 `preferred_image_backend: ask` 会在每次运行时强制执行步骤 3 的询问，无论有哪些可用后端。用户可通过下方 `## Changing Preferences` 小节更改所固定的后端。
 
 **Prompt 文件要求（硬性）**：在调用任何后端之前，把每张图的完整最终 prompt 写入 `prompts/` 下的独立文件（命名：`NN-{type}-[slug].md`）。后端接收的是该 prompt 文件（或其内容）；该文件是可复现记录，也让你在切换后端时无需重新生成 prompt。
-
-上文的具体工具名（`imagegen`、`GenerateImage`、`image_generate`、`baoyu-image-gen`）只是示例 —— 请在同一规则下替换为本地等价工具。
 
 ## 批量生成策略
 
@@ -61,7 +66,8 @@ metadata:
 规则：
 
 - 在该批次的所有 prompt 文件都已落盘之前，绝不开始第一批。
-- 失败项重试一次，且不重新生成已成功的项。
+- 保留所有已成功文件；仅重试失败项，最多重试 1 次，不重新生成已成功项。
+- 再次失败时列出失败编号与缺失文件；下次续跑只补齐缺失文件，已成功项不得重新生成。
 - 不要仅仅为了并行渲染图片而使用子代理。子代理只用于独立的 prompt 迭代或创意探索。
 
 ## 确认策略
@@ -189,11 +195,10 @@ metadata:
 4. LABELS **必须**包含文章特有的数据：真实数字、术语、指标、引文
 5. 未先保存 prompt 文件时，**不要**把临时内联 prompt 直接传给 `--prompt`
 6. 通过文首的 `## Image Generation Tools` 规则选择后端：有什么就用什么；若有多个，向用户询问一次。每次会话在任何生成之前执行一次。
-   - **`codex-imagegen` 调用**：当规则解析为 `codex-imagegen` 时，参见 [references/codex-imagegen.md](references/codex-imagegen.md) 了解调用契约（首选的 `baoyu-image-gen --provider codex-cli` 路径、运行时 wrapper 发现、参数说明、stdout schema、批量语义）。
 7. **执行策略**：按 `## Batch Generation Policy` 分批生成：优先后端原生批量，其次运行时并行工具调用，仅在都不可用时才串行。默认批量大小为 4，除非 EXTEND.md 或当前请求另行指定。
 8. 按每个 prompt 的 frontmatter 处理参考图（`direct`/`style`/`palette`）
 9. 若 EXTEND.md 启用了水印，则应用水印
-10. 基于已保存的 prompt 文件生成；失败时重试一次
+10. 基于已保存的 prompt 文件生成；按 `## 批量生成策略` 处理失败重试与续跑
 
 完整流程：[references/workflow.md](references/workflow.md#step-5-generate-images)
 
@@ -236,7 +241,7 @@ Images: X/N generated
 
 | 操作 | 步骤 |
 |--------|-------|
-| 编辑 | 更新 prompt → 重新生成 → 更新引用 |
+| 编辑 | 先更新 prompt；局部／背景／文字风格修改在星瑶优先用 `tokenrhythm_edit_image` 垫图改图，整体重绘才重新生成 → 更新引用 |
 | 新增 | 确定位置 → 编写 Prompt → 生成 → 更新 outline → 插入 |
 | 删除 | 删除文件 → 移除引用 → 更新 outline |
 
@@ -255,6 +260,7 @@ Images: X/N generated
 | [references/styles.md](references/styles.md) | 风格库 + 配色库 |
 | [references/style-presets.md](references/style-presets.md) | 预设快捷方式（type + style + palette） |
 | [references/prompt-construction.md](references/prompt-construction.md) | Prompt 模板 |
+| [references/other-image-backends.md](references/other-image-backends.md) | Codex、Codex CLI、Cursor、Hermes 等其他运行时后端 |
 | [references/config/first-time-setup.md](references/config/first-time-setup.md) | 首次设置 |
 
 ## 更改偏好设置

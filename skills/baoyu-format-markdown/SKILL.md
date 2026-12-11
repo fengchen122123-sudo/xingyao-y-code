@@ -1,7 +1,7 @@
 ---
 name: baoyu-format-markdown
-description: baoyu-format-markdown 技能：将纯文本或 markdown 文件排版为带 frontmatter、标题、摘要、小标题、加粗、列表和代码块的结构化文档。当用户要求「整理文章」「美化文章」「添加排版」或改进文章版式时使用。输出到 {filename}-formatted.md。
-triggers: 整理文章,排版,markdown 格式化,草稿整理,文章结构
+description: Use when 用户要把纯文本或 markdown 草稿整理成结构化 markdown 文档，如「整理文章」「美化文章」「添加排版」「markdown 格式化」「草稿整理」。目标是公众号 HTML 时用 gzh-design。
+triggers: 整理文章,美化文章,markdown 排版,markdown 格式化,草稿整理,文章结构
 version: 1.57.0
 metadata:
   openclaw:
@@ -27,6 +27,13 @@ metadata:
 3. **批量提问**：如果该工具支持一次调用提出多个问题，则把所有适用的问题合并到一次调用中；如果只支持单问题，则按优先级顺序逐个提问。
 
 下文出现的具体 `AskUserQuestion` 仅为示例 —— 在其他运行时中请替换为本地等价工具。
+
+> **星瑶适配**
+>
+> - 在星瑶里用 `ask_user` 替代 `AskUserQuestion`。
+> - `ask_user` 一次只问 1 个问题，原文“一次问 N 个问题”的地方改为按顺序逐个问：先问必填项，已选预设或配置文件已给出答案的项跳过。
+> - 每个问题 options 最多 3 个：候选超过 3 个时，把最常用的 2~3 个放进 options，完整候选列表写在 question 文字里，用户可直接文字回复其他项；或先问类别再问具体项。
+> - 不要因为拆成逐个提问就省略原文要求确认的内容。
 
 ## 脚本目录
 
@@ -310,7 +317,17 @@ ${BUN_X} {baseDir}/scripts/main.ts article.md --no-spacing
 3. 将 ASCII 引号替换为全角引号（默认：禁用）
 4. 格式化 frontmatter YAML（始终启用）
 
-### 步骤 7：完成报告
+### 步骤 7：交付前内容保护自检
+
+将本 SKILL.md 所在目录解析为 `<SKILL_ROOT>` 的绝对路径，然后对原文件与最终排版文件运行：
+
+```bash
+python "<SKILL_ROOT>/scripts/check_content.py" <原文件> <排版文件>
+```
+
+退出码为 0 才能交付；退出码 1 表示原文字未按顺序完整保留，退出码 2 表示输入为空、文件缺失或解码错误等输入问题，失败时均不得交付。该检查只比对 NFKC 规范化后的字母、数字及 CJK 等文字字符序列，不判断语义改写；检查通过后仍必须进行人工语义复核。
+
+### 步骤 8：完成报告
 
 显示一份总结所有已做修改的报告：
 

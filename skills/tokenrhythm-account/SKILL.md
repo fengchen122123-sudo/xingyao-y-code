@@ -1,6 +1,7 @@
 ---
 name: tokenrhythm-account
 description: Use when 用户要求查询或管理基元律动（TokenRhythm）账号数据——余额、钱包流水、Token 用量、调用日志、对话记录、API Key、个人信息、邀请奖励、模型与文档——或要求登录 tokenrhythm.studio 控制台（官网为 tokenrhythm.cn）执行操作时
+triggers: 基元律动账号,TokenRhythm 账号,TokenRhythm 余额,Token 用量,钱包流水,tokenrhythm.studio
 ---
 
 # 基元律动（TokenRhythm）账号操作
@@ -123,7 +124,15 @@ Remove-TrSession -Session $s
 | 导出调用日志 | `POST /api/call-logs/export` → 轮询 `/api/export-tasks/page` 到 `done` → `GET /api/export-tasks/{id}/download-ticket` 取下载地址 |
 | 我的登录 / 操作记录 | `GET /api/audit-logs`（**返回数组，不分页**） |
 
-完整接口清单见 [reference.md](reference.md)。
+完整接口清单是本机可选参考 `reference.md`（默认不随内置技能公开分发）。文件不存在时，以本节列出的接口为准；不要凭记忆补全未验证的接口。
+
+## 账号数据导出为 Excel
+
+- 先通过上述既有接口取数，再用 `office_write` 生成 `.xlsx`。
+- 金额字符串先转数值，转换保持原始精度，并在表格备注中说明原始金额为字符串及转换口径。
+- UTC 时间统一转换为北京时间（UTC+8）。
+- 敏感 Key、密码、cookie 不得写入表格。
+- 导出调用日志仍优先使用站内异步导出，不要改用 Excel 重新拼装。
 
 ## 单位与坑
 

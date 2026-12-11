@@ -1,7 +1,7 @@
 ---
 name: tokenrhythm-image-api
-description: Use when 用户要求生成图片、画图、海报、封面、配图，或要求修改/编辑已有图片（垫图改图），且需要直连 TokenRhythm（基元律动）HTTP API 完成——不依赖任何插件、平台内置工具或 MCP，也不需要装 Python：Windows 用自带 PowerShell、其他平台用系统 curl 即可
-triggers: 生图,画图,海报,封面,配图,改图,垫图
+description: Use when 用户要用 TokenRhythm（基元律动）生成或修改图片，但仅当插件/内置工具不可用或用户明确要求直连 HTTP API 时；Windows 用 PowerShell、其他平台用 curl，无需 Python。常规生图走 tokenrhythm-image。
+triggers: TokenRhythm API,直连生图,curl 生图,不用插件生图,tr_image
 ---
 
 # TokenRhythm（基元律动）生图 · 纯 API 版
@@ -11,7 +11,7 @@ triggers: 生图,画图,海报,封面,配图,改图,垫图
 
 **分享方式**：把整个 `tokenrhythm-image-api` 目录发给对方，放进其 skills 目录即可
 （星瑶/Claude Code 为 `~/.ycode/skills/` 或 `~/.claude/skills/`；跨运行时通用位置是 `~/.agents/skills/`）。
-目录内不含任何凭据，Key 由使用者自己填。
+目录内不含任何凭据，Key 通过环境变量或命令行临时传入。
 
 ### 选哪个脚本
 
@@ -23,20 +23,13 @@ triggers: 生图,画图,海报,封面,配图,改图,垫图
 
 两个脚本参数含义一致、行为一致、错误码一致，可互换。
 
-## 一、配置（使用者只改这一处）
+## 一、配置（推荐环境变量或命令行）
 
 Key 获取：登录 tokenrhythm.studio → API Keys → 新建 → 复制完整 Key（只显示一次）。
 
-- Python 版：打开 `scripts/tr_image.py`，填顶部
-  ```python
-  API_KEY = ""          # ← 填这里，形如 sk_tr_xxxxxxxx
-  ```
-- PowerShell 版：打开 `scripts/tr_image.ps1`，填中部
-  ```powershell
-  $ConfiguredApiKey = ''
-  ```
+推荐使用环境变量 `TOKENRHYTHM_API_KEY`，或在命令行临时传入（`--api-key` / `-ApiKey`），优先级高于文件内配置。**Agent 不得读取、复述或保存真实 Key。**
 
-也可以不改文件，用环境变量 `TOKENRHYTHM_API_KEY`，或命令行传（`--api-key` / `-ApiKey`）——优先级高于文件内配置。
+脚本中的 `API_KEY = ""` 与 `$ConfiguredApiKey = ''` 必须保持为空。用户若坚持手工填写，须自行操作，Agent 不代写。
 
 ## 二、调用
 
@@ -88,7 +81,7 @@ Windows 上 Python 用 `python`（macOS/Linux 通常 `python3`）。
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| 退出码 2，提示未配置 Key | 三处都没提供 Key | 按提示填 `API_KEY` 或设环境变量 |
+| 退出码 2，提示未配置 Key | 未提供 Key | 设置 `TOKENRHYTHM_API_KEY` 环境变量，或在命令行临时传入 |
 | HTTP 401 | Key 无效 / 已删除 / 复制不全 | 重新到站点建一个 Key |
 | HTTP 429 | 触发限流 | 稍等再试，不要连续重试 |
 | `BAILIAN_IMAGE_ERROR ... Failed to download image` | 垫图体积过大（实测 1.4MB 失败、小图通过） | 压缩原图后重试，别反复调参数 |

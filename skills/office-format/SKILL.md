@@ -1,6 +1,6 @@
 ---
 name: office-format
-description: 办公文档处理规范：读 xlsx/docx/pptx/pdf 一律用 office_read，生成 Excel 一律用 office_write 并自动套用统一样式；报告与纪要先以 Markdown 交付。当用户提到 Excel 表格、Word 文档、PPT、PDF，或要求整理表格、生成报表、撰写周报纪要时使用。
+description: Use when 用户要读取或生成 Excel、Word、PPT、PDF 等办公文档，或要求整理表格、生成报表、撰写周报或会议纪要。
 triggers: Excel,表格,报表,周报,会议纪要,Word,PPT,PDF,办公文档,office,整理表格
 version: 1.0.0
 ---
@@ -11,7 +11,7 @@ version: 1.0.0
 
 ## 一、先读再写
 
-涉及已有文件的办公任务，第一步都是 `office_read`：
+涉及已有文件的办公任务，第一步都是 `office_read`。它可读取 xlsx / docx / doc / pptx / pdf：
 
 | 用户说 | 先做什么 |
 |---|---|
@@ -26,7 +26,7 @@ version: 1.0.0
 
 ## 二、写入走 office_write
 
-生成 Excel 时一律用 `office_write`，不要自己拼 openpyxl 脚本——工具里已经内置了验证过的样式规范：
+生成 Excel 时一律用 `office_write`，不要自己拼 openpyxl 脚本——工具里已经内置了验证过的样式规范。它只生成 xlsx / xlsm，不生成 Word 或 PPT：
 
 - 表头：蓝底（#2563EB）白字、加粗、居中、自动换行
 - 正文：微软雅黑 10.5、细边框、偶数行浅灰斑马纹
@@ -48,10 +48,13 @@ version: 1.0.0
 
 **覆盖保护**：目标文件已存在时默认拒绝写入。要改旧表，正确流程是 `office_read` 读出 → 在内存里改 → `overwrite=true` 整体重写。直接覆盖前必须先告诉用户会丢内容。
 
-## 三、Word / PPT 暂不直出
+## 三、Word 修改与 PPT 暂不直出
 
-- **报告、纪要、方案**：先用 Markdown 交付。结构清晰、随时能改、能直接进公众号或文档库
-- **用户明确要 Word 文件**：说明这是当前能力边界，让用户决定用 Markdown 还是手工转
+- **新报告、纪要、方案**：先用 Markdown 交付。结构清晰、随时能改、能直接进公众号或文档库；新建 docx 仍不直出
+- **修改已有 Word**：用户明确要求时用 `office_word_edit`，可修改 docx / doc（含透明加密文档），不能新建 docx
+- **先定位再改**：操作前用 `office_read` 读取内容并拿段落序号，不要凭空猜段落
+- **支持操作**：`append` / `insert` / `set` / `delete_paragraph`、`replace_text`、`add_comment`、`append_table_row`
+- **备份与复核**：`backup` 和 `verify` 默认开启。备份在原文件同目录；保存后用 `office_read` 复核，需要回滚时使用备份
 - **PPT**：只给大纲 + 每页要点 + 讲稿，不生成 .pptx。版式设计是审美活，生成的模板通常还不如用户自己套
 
 ## 四、常见错误
@@ -62,6 +65,9 @@ version: 1.0.0
 | 自己写 openpyxl 脚本拼样式 | 用 `office_write`，样式已内置 |
 | 大表一次全读进上下文 | `sheet` 指定工作表、`max_rows` 限制行数 |
 | 直接覆盖已有文件 | 先读出内容再重写，或明确告知用户会覆盖 |
+| 凭空猜 Word 段落序号 | 先 `office_read` 拿段落序号，再用 `office_word_edit` |
+| 用 `office_word_edit` 新建 Word | 它只能修改已有 docx / doc；新报告先交 Markdown |
+| 修改 Word 后不复核 | 保持 `backup` / `verify` 开启，保存后复核，同目录备份用于回滚 |
 | 把 CSV 当 Excel 交付 | CSV 没有样式、没有多工作表，用户要的是 .xlsx |
 
 ## 五、交付前自检
@@ -70,3 +76,4 @@ version: 1.0.0
 2. 表头和数据对得上吗（列数一致、没有错位）
 3. 数字是数字还是文本（文本会左对齐且影响后续计算）
 4. 要不要再 `office_read` 读一遍确认
+5. 修改 Word 时，段落序号是否来自 `office_read`，保存后是否复核，同目录备份是否保留以便回滚

@@ -1,7 +1,7 @@
 ---
 name: baoyu-xhs-images
-description: 生成小红书风格的信息图图片卡片系列：内置 12 种视觉风格、8 种布局、3 套配色，把内容拆成 1-10 张卡通风格图片卡片，为社媒传播互动优化。当用户提到「小红书图片」「小红书种草」「小绿书」「微信图文」「微信贴图」「image cards」「图片卡片」或想要社媒信息图系列时使用。技能名：baoyu-xhs-images。
-triggers: 小红书图片,小红书配图,图片卡片,小绿书,微信图文,图片系列
+description: Use when 用户要把内容做成小红书风格的图片卡片系列或社媒信息图，如「小红书图片」「小红书种草」「小绿书」「image cards」「图片卡片」。发布公众号贴图/图文用 baoyu-post-to-wechat。
+triggers: 小红书图片,小红书配图,图片卡片,小绿书,图片系列
 version: 2.0.1
 metadata:
   openclaw:
@@ -22,6 +22,13 @@ metadata:
 
 下文出现的具体 `AskUserQuestion` 均是示例 —— 在其他运行时中请替换为本地等价工具。
 
+> **星瑶适配**
+>
+> - 在星瑶里用 `ask_user` 替代 `AskUserQuestion`。
+> - `ask_user` 一次只问 1 个问题，原文“一次问 N 个问题”的地方改为按顺序逐个问：先问必填项，已选预设或配置文件已给出答案的项跳过。
+> - 每个问题 options 最多 3 个：候选超过 3 个时，把最常用的 2~3 个放进 options，完整候选列表写在 question 文字里，用户可直接文字回复其他项；或先问类别再问具体项。
+> - 不要因为拆成逐个提问就省略原文要求确认的内容。
+
 ## 图片生成工具
 
 当本技能需要渲染图片时，按以下顺序确定后端：
@@ -29,24 +36,22 @@ metadata:
 1. **当前请求覆盖** —— 若用户在当前消息中指定了某个后端，就用它。
 2. **已保存的偏好** —— 若 `EXTEND.md` 把 `preferred_image_backend` 设为此刻可用的某个后端，就用它。
 3. **自动选择**（当偏好为 `auto`、未设置，或固定的后端不可用时）：
-   - **星瑶（`hunyuan_generate_image` / `tokenrhythm_generate_image`）** —— 如果你的工具清单里暴露了 `hunyuan_generate_image` 或 `tokenrhythm_generate_image`，说明你正运行在 星瑶 运行时内，必须用其中之一作为位图后端；它优先于任何非原生技能，并且此处有意**不**安装 `baoyu-image-gen`。默认使用 `hunyuan_generate_image`；当用户在当前请求中点名它、当需要更接近 3:4 的竖版尺寸、或当希望一次调用产出 2-4 个候选时，改用 `tokenrhythm_generate_image`。把已保存的 prompt 文件内容作为 `prompt` 传入，把本技能期望的输出目录作为 `save_dir` 传入。参数映射、尺寸映射、锚点图链路（通过 `image` 引用参数）与批处理规则见 [references/ycode-imagegen.md](references/ycode-imagegen.md) —— 首次渲染前请先加载该文件。
-   - **Codex（`imagegen`）** —— 先检查你可用的技能／工具清单。如果清单中列出了名为 `imagegen` 的技能，说明你正运行在 Codex 内，必须使用它：通过 `Skill` 工具以 `skill: "imagegen"` 调用，并传入已保存的 prompt 文件内容（外加输出路径与宽高比，具体参数以 Codex `imagegen` 自身的定义为准）。Codex `imagegen` 是那个运行时的官方位图后端，优先于任何非原生技能（例如 `baoyu-image-gen`），除非用户已明确固定了另一个 `preferred_image_backend`。
-   - **通过 `codex exec` 使用 Codex（`codex-imagegen`）** —— 若当前运行时未暴露原生 `imagegen` 技能，但 `codex` CLI 已在 `PATH` 上且已执行有效的 `codex login`，则经由 `baoyu-image-gen --provider codex-cli` 路由（首选），或者 —— 若 baoyu-image-gen 不可用 —— 直接调用随附的包装脚本。详情、参数与运行时探测流程见 [references/codex-imagegen.md](references/codex-imagegen.md) —— 仅当选中该分支时才加载该文件。
-   - **Cursor（`GenerateImage`）** —— 若运行时暴露了原生 `GenerateImage` 工具，说明你正运行在 Cursor 内，它和 Codex `imagegen` 一样优先于任何非原生技能。有两个硬性注意点：(a) 它没有宽高比参数 —— 必须在作为 `description` 传入的 prompt 文本中明确写出目标宽高比／尺寸；(b) 它不接受输出目录 —— 它会保存到工具自管的位置，因此生成后要把文件复制／移动到本技能期望的输出路径（例如 `outputs/.../NN-xxx.png`）。参考图放在 `reference_image_paths` 中。
-   - **其他运行时原生工具** —— 若运行时暴露了别的原生图片工具（例如 Hermes `image_generate`），同样按上述方式使用它。
-   - 否则，若恰好只安装了一个非原生后端（例如 `baoyu-image-gen`），就用它。
-   - 否则（存在多个非原生后端且没有运行时原生工具），向用户询问一次 —— 可与其他初始问题合并。
+   - **星瑶后端** —— 工具清单暴露 `hunyuan_generate_image` 或 `tokenrhythm_generate_image` 时，必须使用星瑶原生位图后端，优先于非原生技能。默认用 `hunyuan_generate_image`；用户点名基元、需要更接近 3:4 的竖版尺寸或一次要 2-4 个候选时，改用 `tokenrhythm_generate_image`。生成时传入已保存的完整 `prompt` 和预期 `save_dir`。
+     - **直接改图**：工具清单暴露 `tokenrhythm_edit_image`，且用户要求修改已生成图片、只改局部／背景／文字风格时，优先垫图改图，不重新生成整套。`image` 只传 1 张本地 jpg/jpeg/png，大小 ≤10MB；`prompt` 写明确的改图指令。成功后用 `![](本地图片路径)` 展示本地图片。
+     - **参考图 ≠ 直接改图**：参考图用于引导新图的风格、配色、构图或主体，允许重新构图；直接改图以传入图片为底图，尽量保留未要求修改的内容。只改一张时，不重新生成其他已成功图片。
+     - 参数、尺寸、锚点图链路与批处理规则见 [references/ycode-imagegen.md](references/ycode-imagegen.md)，首次渲染前必须加载。
+   - **其他运行时原生工具** —— 若暴露了其他原生图像工具，按其参数约定使用，优先级高于非原生技能。
+   - 若只有一个可用的非原生后端（例如 `baoyu-image-gen`），则使用它；若有多个且无原生工具，向用户询问一次，可与其他初始问题合并。
+   - Codex、Codex CLI、Cursor、Hermes 等运行时详见 [references/other-image-backends.md](references/other-image-backends.md)，仅选中相应分支时加载。
 4. **若一个都不可用**，告知用户并询问如何继续。
 
-**⛔ 绝不允许用 SVG、HTML、canvas 或其他基于代码的渲染方式替代位图图片生成。** Codex `imagegen` 自身的描述就写着：它应当用于 "when the output should be a bitmap asset rather than repo-native code or vector."。若你无法通过第 3 步确定位图后端，就落到第 4 步并询问用户 —— **不要**悄悄输出 SVG、写内联 `<svg>` 标记，或用 HTML/CSS 作图来替代。即使文章／章节看起来「像图表」也同样适用：调用此规则的消费方技能已经决定它要的是位图图片。
+**⛔ 绝不允许用 SVG、HTML、canvas 或其他基于代码的渲染方式替代位图图片生成。** 若无法通过第 3 步确定位图后端，就落到第 4 步并询问用户 —— **不要**悄悄输出 SVG、写内联 `<svg>` 标记，或用 HTML/CSS 作图来替代。即使文章／章节看起来「像图表」也同样适用：调用此规则的消费方技能已经决定它要的是位图图片。
 
 **⛔ 绝不允许通过在已生成的位图上覆盖绘制来修补渲染出的文字。** 不要使用 ImageMagick、Pillow、Canvas、SVG、HTML/CSS、OCR 脚本或任何其他程序化叠加手段，去覆盖、改写、擦除、描边或替换已经生成好的图片卡片中的标题、正文、标签或任何其他文字。若文字有误或不清晰，请用修正后的 prompt 重新生成、换成卡片文字更少的布局，或询问用户想保留哪个不完美的候选版本。
 
 把 `preferred_image_backend` 设为 `ask` 会强制每次运行都弹出第 3 步的询问，无论可用后端情况如何。用户可通过下文的 `## 更改偏好` 小节更改所固定的后端。
 
 **Prompt 文件要求（硬性）**：在调用任何后端**之前**，先把每张图的完整、最终 prompt 写入 `prompts/` 下的独立文件（命名：`NN-{type}-[slug].md`）。该文件是可复现性记录，也让你无需重新生成 prompt 即可切换后端。
-
-上文出现的具体工具名（`imagegen`、`GenerateImage`、`image_generate`、`baoyu-image-gen`）均为示例 —— 请按同一规则替换为本地等价物。
 
 ## 批量生成策略
 
@@ -62,7 +67,9 @@ metadata:
 
 - 遵守 image-1 锚点链路：先生成第 1 张图，再以第 1 张图作为参考批量生成第 2 张及之后的图。
 - 在该批次所选的全部 prompt 文件都存在于磁盘之前，绝不启动该批次。
-- 失败项重试一次，不重新生成已成功的项。
+- 保留所有已成功文件；仅重试失败项，最多重试 1 次，不重新生成已成功项。
+- 再次失败时列出失败编号与缺失文件；下次续跑只补齐缺失文件，已成功项不得重新生成。
+- 单卡文字过多时，优先删减文案或拆成多张卡片，并同步更新 outline 与 prompt；不得靠缩小字号硬塞。
 - 不要仅仅为了并行渲染图片而使用子代理。子代理只用于彼此独立的 prompt 迭代或创意探索。
 
 ## 确认策略
@@ -378,7 +385,7 @@ image-cards/{topic-slug}/
 2. 先生成**第 1 张图**且不带 `--ref`；PNG 文件适用备份规则。这一步确立了锚点。
 3. 为**第 2 张及之后的图**建立任务列表，使用第 1 张图作为 `--ref <path-to-image-01.png>`。
 4. 按 `## 批量生成策略` 分批派发第 2 张及之后的图：优先用后端原生批量，其次用运行时并行工具调用，仅在兜底时才串行。
-5. 每张图完成后报告进度。失败时，仅用同一份已保存的 prompt 文件重试该失败项一次。
+5. 每张图完成后报告进度。按 `## 批量生成策略` 仅重试失败项一次，并保留已成功文件。
 
 **水印**（若在 EXTEND.md 中启用）：追加到生成 prompt：
 
@@ -390,8 +397,6 @@ The watermark should be legible but not distracting.
 见 `references/config/watermark-guide.md`。
 
 **后端选择**：按文首的图片生成工具规则 —— 用任何可用的后端；若有多个，则在任何生成之前先问一次。在 `--yes` 下，使用 EXTEND.md 的偏好，并回退到第一个可用后端。在调用任何后端之前，prompt 文件必须已存在。
-
-**`codex-imagegen` 调用**：当规则判定为 `codex-imagegen` 时，见 [references/codex-imagegen.md](references/codex-imagegen.md) 了解调用契约（首选的 `baoyu-image-gen --provider codex-cli` 路径、运行时包装脚本探测、参数说明、stdout schema、批处理语义 —— 每次调用 n=1，因此卡片批次必须每张卡片派发一次包装脚本调用；包装脚本不接受 `--sessionId`，所以链路一致性必须来自上文第 3 步的 `--ref`）。
 
 **会话 ID**（若后端支持 `--sessionId`）：每张图都用 `cards-{topic-slug}-{timestamp}`；与 ref 链路结合可获得最大一致性。
 
@@ -433,7 +438,7 @@ Images: N total
 
 | 动作 | 做法 |
 |--------|-----|
-| 编辑 | **先**更新 `prompts/NN-{type}-{slug}.md`，然后用同一会话 ID 重新生成 |
+| 编辑 | **先**更新 `prompts/NN-{type}-{slug}.md`；局部／背景／文字风格修改在星瑶优先用 `tokenrhythm_edit_image` 垫图改图，整体重绘才用同一会话 ID 重新生成 |
 | 新增 | 指定位置、创建 prompt、生成，并把后续文件重编号为 `NN+1`、更新 outline |
 | 删除 | 删除文件，把后续文件重编号为 `NN-1`、更新 outline |
 
@@ -450,6 +455,7 @@ Images: N total
 | 文件 | 内容 |
 |------|---------|
 | `references/confirmation.md` | 每条确认路径的逐字 AskUserQuestion 文案 |
+| `references/other-image-backends.md` | Codex、Codex CLI、Cursor、Hermes 等其他运行时后端 |
 | `references/style-presets.md` | 完整的预设快捷定义 |
 | `references/presets/<style>.md` | 各风格的元素定义 |
 | `references/palettes/<name>.md` | 各配色的颜色定义 |
@@ -466,7 +472,8 @@ Images: N total
 
 ## 注意事项
 
-- 生成失败时先自动重试一次，再报告错误。
+- 生成失败时保留已成功文件，仅自动重试失败项一次；再次失败列出编号，下次从缺失文件续跑。
+- 单卡文字过多时减字或拆卡，不靠缩小字号硬塞。
 - 对敏感的公众人物，使用风格化的卡通替代形象。
 - 第 2 步的智能确认是必需的；详细模式会再加一次确认（2a + 2c）。
 

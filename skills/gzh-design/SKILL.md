@@ -1,6 +1,6 @@
 ---
 name: gzh-design
-description: 微信公众号文章排版引擎，将 Markdown 转换为可直接粘贴到公众号编辑器的 HTML。主题风格从 references/theme-index.md 注册的自定义主题库中选取，自动章节编号、关键词下划线标记、引言卡片、目录导航、代码块、图片/GIF、作者签名。支持 Markdown / Word(.docx) / PDF / 纯文本输入（非 Markdown 先自动归一化），也支持"一键自动排版"（自动推断结构+选主题），还支持根据用户描述/参考图生成自定义主题组件库并保存本地复用。触发场景：(1) 用户提到"公众号排版""公众号文章""微信排版""gzh"，(2) 用户想把文章（md/docx/pdf/纯文本）转成公众号 HTML，(3) 用户说"自动排版""一键排版"公众号内容，(4) 用户想为公众号排版"生成新主题/自定义风格/按这张图做一套组件库"。不用于生成普通网页/落地页/PPT（用前端或 PPT 类 skill）。
+description: Use when 用户要把文章（md/docx/pdf/纯文本）排版成可粘贴到微信公众号编辑器的 HTML，或提到「公众号排版」「微信排版」「gzh」「一键排版」「文章转公众号」，或要为公众号排版生成自定义主题组件库。不用于普通网页、落地页、PPT。
 triggers: 公众号排版,公众号文章,微信排版,gzh,一键排版,文章转公众号,排版
 ---
 
@@ -10,13 +10,20 @@ triggers: 公众号排版,公众号文章,微信排版,gzh,一键排版,文章�
 
 > **路径与环境（星瑶）**：下文 `<SKILL_ROOT>` 一律指本 SKILL.md 所在目录（即本技能目录），脚本一律用它拼接绝对路径调用；脚本只依赖 Python 标准库，Windows 上没有 `python3` 命令时改用 `python` 或当前环境的解释器。Windows 控制台若因 emoji 输出报 `UnicodeEncodeError: 'gbk' codec`，先设 `PYTHONUTF8=1`（或 `PYTHONIOENCODING=utf-8`）再跑脚本。
 
+> **星瑶适配**
+>
+> - 在星瑶里用 `ask_user` 替代 `AskUserQuestion`。
+> - `ask_user` 一次只问 1 个问题，原文“一次问 N 个问题”的地方改为按顺序逐个问：先问必填项，已选预设或配置文件已给出答案的项跳过。
+> - 每个问题 options 最多 3 个：候选超过 3 个时，把最常用的 2~3 个放进 options，完整候选列表写在 question 文字里，用户可直接文字回复其他项；或先问类别再问具体项。下文“主题多于 4 套时先按气质分组问”在星瑶里按多于 3 套处理。
+> - 不要因为拆成逐个提问就省略原文要求确认的内容。
+
 核心资产是 `references/` 下的**主题组件库**（每套一个主题：设计变量 + 各组件完整 HTML + 模板骨架 + 映射规则）外加 1 套**通用增量库**（代码块 / 图片·GIF / 小标签标题，所有主题共用）。主题清单以 `references/theme-index.md` 为单一来源。本 SKILL.md 只负责流程与决策，**具体 HTML 代码一律从组件库取，不要凭记忆手写**。
 
 ## 工作流
 
 ### 0. 输入与格式归一化
 
-用户可能给：Markdown 文本或 `.md` 路径（直接进第 1 步）、`.docx`、`.pdf`、`.txt`/无标记纯文本、网页富文本。**非 Markdown 输入必须先读 [references/format-normalize.md](references/format-normalize.md) 按其规则转成 Markdown 草稿并做结构确认**（docx 用 `scripts/extract_docx.py`，PDF 用 Read 分页读取+清噪，纯文本按标题启发式推断结构）。什么都没给时，向用户索要。
+用户可能给：Markdown 文本或 `.md` 路径（直接进第 1 步）、`.docx`、`.pdf`、`.txt`/无标记纯文本、网页富文本。**非 Markdown 输入必须先读 [references/format-normalize.md](references/format-normalize.md) 按其规则转成 Markdown 草稿并做结构确认**（docx/doc 与 PDF 优先使用 `office_read` 读取，大文档用 `max_chars` 控制返回长度，PDF 按页文本读取并清噪；`scripts/extract_docx.py` 仅作 `office_read` 不可用时的兜底；不要用 `read_file` 读取二进制文档，纯文本按标题启发式推断结构）。什么都没给时，向用户索要。
 
 用户说「直接排 / 自动排 / 一键 / 不用问」时进**全自动模式**：跳过结构确认与选主题提问，自动推断结构、按题材自选主题、排版校验，交付时附决策说明（章节结构、自拟标题、选题理由）。
 
