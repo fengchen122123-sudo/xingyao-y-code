@@ -110,6 +110,7 @@ const dotSize = ref(BASE_DOT_SIZE);
 const slotHeight = ref(BASE_SLOT);
 
 function refresh() {
+  const prevCount = msgCount.value;
   if (hasNavIndex.value) {
     msgCount.value = props.navItems!.length;
     msgTexts.value = props.navItems!.map(it => it.preview);
@@ -122,32 +123,56 @@ function refresh() {
   if (!scrollEl || !msgCount.value) {
     dotSize.value = BASE_DOT_SIZE;
     slotHeight.value = BASE_SLOT;
-    return;
-  }
-  const avail = scrollEl.clientHeight - RAIL_VIEWPORT_MARGIN - RAIL_VERTICAL_PADDING;
-  const n = msgCount.value;
-
-  if (n * BASE_SLOT <= avail) {
-    dotSize.value = BASE_DOT_SIZE;
-    slotHeight.value = BASE_SLOT;
-  } else if (n * MID_SLOT <= avail) {
-    dotSize.value = BASE_DOT_SIZE;
-    slotHeight.value = MID_SLOT;
-  } else if (n * COMPACT_SLOT <= avail) {
-    dotSize.value = BASE_DOT_SIZE;
-    slotHeight.value = COMPACT_SLOT;
-  } else if (n * MIN_SLOT <= avail) {
-    dotSize.value = BASE_DOT_SIZE;
-    slotHeight.value = MIN_SLOT;
   } else {
-    const fit = Math.floor(avail / n);
-    dotSize.value = Math.max(MIN_DOT_SIZE, Math.min(BASE_DOT_SIZE, fit - 1));
-    slotHeight.value = Math.max(MIN_DOT_SIZE + 1, fit);
+    const avail = scrollEl.clientHeight - RAIL_VIEWPORT_MARGIN - RAIL_VERTICAL_PADDING;
+    const n = msgCount.value;
+
+    if (n * BASE_SLOT <= avail) {
+      dotSize.value = BASE_DOT_SIZE;
+      slotHeight.value = BASE_SLOT;
+    } else if (n * MID_SLOT <= avail) {
+      dotSize.value = BASE_DOT_SIZE;
+      slotHeight.value = MID_SLOT;
+    } else if (n * COMPACT_SLOT <= avail) {
+      dotSize.value = BASE_DOT_SIZE;
+      slotHeight.value = COMPACT_SLOT;
+    } else if (n * MIN_SLOT <= avail) {
+      dotSize.value = BASE_DOT_SIZE;
+      slotHeight.value = MIN_SLOT;
+    } else {
+      const fit = Math.floor(avail / n);
+      dotSize.value = Math.max(MIN_DOT_SIZE, Math.min(BASE_DOT_SIZE, fit - 1));
+      slotHeight.value = Math.max(MIN_DOT_SIZE + 1, fit);
+    }
   }
+  syncActiveAfterRefresh(prevCount, scrollEl);
 }
 
 const activeIndex = ref(-1);
 let pinnedIndex = -1;
+let lastDomCount = -1;
+
+function clampNavIndex(index: number): number {
+  if (msgCount.value <= 0) return -1;
+  if (index < 0) return 0;
+  if (index >= msgCount.value) return msgCount.value - 1;
+  return index;
+}
+
+// 气泡在导航里的下标以 data-msg-id 为准。已加载分界 + DOM 序号会在「前面有气泡
+// 没画出来 / 分界和气泡切片对不齐」时整体偏一位，贴在最后一轮上却亮倒数第二颗。
+function navIndexForDom(el: HTMLElement, domIndex: number): number {
+  if (!hasNavIndex.value) return domIndex;
+  const raw = el?.dataset?.msgId;
+  if (raw != null && raw !== '') {
+    const id = Number(raw);
+    if (Number.isFinite(id)) {
+      const idx = props.navItems!.findIndex(it => it.id === id);
+      if (idx >= 0) return idx;
+    }
+  }
+  return loadedFirstIndex.value + domIndex;
+}
 
 function updateActive() {
   const scrollEl = props.getScrollEl();
@@ -157,12 +182,14 @@ function updateActive() {
     return;
   }
   if (pinnedIndex >= 0) {
-    activeIndex.value = Math.min(pinnedIndex, msgCount.value - 1);
+    activeIndex.value = clampNavIndex(pinnedIndex);
     return;
   }
   const distToBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+  // 视口贴在对话底部时，当前条就是最新一条。分页只裁头部，滚动条底部一定是
+  // 最后一条用户消息；不能用「分界 + 气泡数 - 1」，气泡少计一条就会停在倒数第二颗。
   if (distToBottom < 80) {
-    activeIndex.value = (hasNavIndex.value ? loadedFirstIndex.value : 0) + els.length - 1;
+    activeIndex.value = clampNavIndex(msgCount.value - 1);
     return;
   }
   const rect = scrollEl.getBoundingClientRect();
@@ -172,7 +199,25 @@ function updateActive() {
     if (els[i].getBoundingClientRect().top <= mid) active = i;
     else break;
   }
-  activeIndex.value = (hasNavIndex.value ? loadedFirstIndex.value : 0) + active;
+  activeIndex.value = clampNavIndex(navIndexForDom(els[active], active));
+}
+
+// 气泡是突变观察器补进来的，不一定伴随 scroll。条数变了、或已经贴底但高亮
+// 还停在旧下标时，按当前滚动位置重算。跳转钉住期间不因「贴底」把高亮拽走。
+function syncActiveAfterRefresh(prevCount: number, scrollEl: HTMLElement | null) {
+  const domCount = props.getUserMsgElements().length;
+  const dist = scrollEl
+    ? scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight
+    : Number.POSITIVE_INFINITY;
+  const nearBottom = dist < 80;
+  const countChanged = prevCount !== msgCount.value || domCount !== lastDomCount;
+  const highlightStale = msgCount.value > 0 && (
+    activeIndex.value < 0
+    || activeIndex.value >= msgCount.value
+    || (nearBottom && pinnedIndex < 0 && activeIndex.value !== msgCount.value - 1)
+  );
+  lastDomCount = domCount;
+  if (countChanged || highlightStale) updateActive();
 }
 
 function jumpTo(i: number) {
