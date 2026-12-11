@@ -10316,13 +10316,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             ).start()
 
         self._clear_session_last_error(session_name)
-        file_attachments = self._build_attachment_metas(attachments)
         has_explicit_attachments = bool(attachments)
         turn_start_data: Dict[str, Any] = {"user_text": user_text, "session_name": session_name}
         if has_explicit_attachments:
             turn_start_data["display_text"] = display_text
-            if file_attachments:
-                turn_start_data["attachments"] = file_attachments
         elif display_text and display_text != user_text:
             turn_start_data["display_text"] = display_text
         if internal_kind:
@@ -10351,7 +10348,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     else (display_text or user_text)
                 ),
                 "has_explicit_attachments": has_explicit_attachments,
-                "attachments": file_attachments,
+                "attachments": [],
                 "started_at_ms": int(time.time() * 1000),
                 "thinking_text": "",
                 "streaming_text": "",
@@ -10462,6 +10459,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             )
             _automation_scope.__enter__()
 
+            persistent_attachment_paths: List[str] = []
+            explicit_file_metadata: Dict[str, Tuple[Optional[int], bool]] = {}
             try:
                 from core.input_parser import parse_user_input, extract_session_refs
                 if internal_kind:
@@ -10473,7 +10472,9 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     else:
                         session_refs = []
                     parsed_content, attached_msgs = parse_user_input(
-                        user_text, explicit_paths=attachments, session_id=session_name
+                        user_text, explicit_paths=attachments, session_id=session_name,
+                        persistent_attachment_paths=persistent_attachment_paths if turn_source == "local" else None,
+                        explicit_file_metadata=explicit_file_metadata,
                     )
                     if session_refs:
                         attached_msgs = list(attached_msgs) + [
@@ -10489,7 +10490,16 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             except Exception:
                 logger.debug("解析用户输入失败，退回纯文本", exc_info=True)
                 parsed_content, attached_msgs = user_text, []
+                persistent_attachment_paths.clear()
+                explicit_file_metadata.clear()
                 session_refs = []
+            file_attachments = self._build_attachment_metas(attachments, explicit_file_metadata)
+            if file_attachments:
+                turn_start_data["attachments"] = file_attachments
+                with self._active_turn_lock:
+                    snapshot = self._active_turn_snapshots.get(session_name)
+                    if snapshot is not None:
+                        snapshot["attachments"] = file_attachments
             turn_id = uuid.uuid4().hex
             self._active_turn_ids[session_name] = turn_id
             with self._turn_owner_lock:
@@ -10522,6 +10532,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 session_name, "user", parsed_content,
                 turn_checkpoint_id=_tu_checkpoint.checkpoint_id,
                 turn_position_kind="user",
+                attachment_paths=persistent_attachment_paths,
             )
             turn_start_data["turn_id"] = turn_id
             turn_start_data["session_id"] = _tu_checkpoint.session_id
@@ -13849,18 +13860,33 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         return f"{stem}{ext or fallback_ext}"
 
     @staticmethod
-    def _build_attachment_metas(paths: Optional[List[str]]) -> List[Dict[str, Any]]:
+    def _build_attachment_metas(
+        paths: Optional[List[str]], explicit_file_metadata: Optional[Dict[str, Tuple[Optional[int], bool]]] = None,
+    ) -> List[Dict[str, Any]]:
         """把本回合的非图片附件路径转为前端已发送气泡渲染所需元数据。"""
         if not paths:
             return []
-        from core.input_parser import _is_image_file
+        from core.input_parser import _is_image_file, is_truncated_text_attachment
 
         metas: List[Dict[str, Any]] = []
         seen: set[str] = set()
         for raw_p in paths:
             p = str(raw_p or "").strip()
-            if not p or _is_image_file(p):
+            if not p:
                 continue
+            selected_key = os.path.normcase(os.path.abspath(p))
+            if explicit_file_metadata is not None:
+                if selected_key not in explicit_file_metadata:
+                    continue
+                size, truncated = explicit_file_metadata[selected_key]
+            elif _is_image_file(p):
+                continue
+            else:
+                try:
+                    size = os.path.getsize(p) if os.path.isfile(p) else None
+                except OSError:
+                    size = None
+                truncated = is_truncated_text_attachment(p)
             try:
                 norm_key = os.path.normcase(os.path.realpath(p))
             except Exception:
@@ -13870,19 +13896,16 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             seen.add(norm_key)
             name = os.path.basename(p) or p
             ext = os.path.splitext(name)[1].lstrip(".").lower()
-            size = None
-            try:
-                if os.path.isfile(p):
-                    size = os.path.getsize(p)
-            except OSError:
-                size = None
-            metas.append({
+            item = {
                 "path": p,
                 "name": name,
                 "ext": ext,
                 "size": size,
                 "kind": "file",
-            })
+            }
+            if truncated:
+                item["truncated"] = True
+            metas.append(item)
         return metas
 
     @staticmethod

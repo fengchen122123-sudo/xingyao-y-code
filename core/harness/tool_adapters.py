@@ -256,7 +256,9 @@ def classify_path_access(
         try:
             from core.tools import is_trusted_paste_path, is_session_user_attached_path
 
-            if is_trusted_paste_path(str(path_value)) or is_session_user_attached_path(str(path_value)):
+            if is_trusted_paste_path(str(path_value)) or is_session_user_attached_path(
+                str(path_value), include_persisted=function_name == "read_file",
+            ):
                 return "trusted_read"
         except Exception:
             pass
@@ -368,7 +370,9 @@ def _sandbox_outside_guard(
         try:
             from core.tools import is_trusted_paste_path, is_session_user_attached_path
 
-            if is_trusted_paste_path(str(path_value)) or is_session_user_attached_path(str(path_value)):
+            if is_trusted_paste_path(str(path_value)) or is_session_user_attached_path(
+                str(path_value), include_persisted=function_name == "read_file",
+            ):
                 return sandbox_bypass(), None
         except Exception:
             pass

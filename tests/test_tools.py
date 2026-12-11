@@ -2059,6 +2059,18 @@ def test_read_file_truncates_and_pages_long_files(tmp_path, monkeypatch):
     assert "已显示" not in tail
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
+@pytest.mark.parametrize("rows", [2, 24000])
+def test_read_file_pages_unicode_bom_files(tmp_path, monkeypatch, encoding, rows):
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / "export.sql"
+    target.write_bytes(("SELECT '表';\r\n" * rows + "SELECT '末行';\r\n").encode(encoding))
+
+    assert read_file("export.sql", offset=rows, limit=1, with_line_numbers=True) == (
+        f"{rows + 1}: SELECT '末行';"
+    )
+
+
 def test_run_subagent_rejects_invalid_timeout_before_claiming_plan_item(monkeypatch):
     import core.tools as tools_module
     from core.plan import PlanManager

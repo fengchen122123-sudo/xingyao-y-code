@@ -104,7 +104,9 @@ def gui_path_access_allowed(
         _LOGGER.warning("AI 生成内容目录校验不可用，继续按工作区规则处理", exc_info=True)
     try:
         from core.tools import is_trusted_paste_path, is_session_user_attached_path
-        if is_trusted_paste_path(real_path) or is_session_user_attached_path(real_path, session_id):
+        if is_trusted_paste_path(real_path) or is_session_user_attached_path(
+            real_path, session_id, include_persisted=action != "edit",
+        ):
             return True, ""
     except Exception:
         # 导入失败不能静默跳过：受信粘贴/附件不放行会被误报"不在工作区内"，

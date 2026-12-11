@@ -6221,6 +6221,7 @@ def _background_worker():
             task_model_id = active_info.get("id")
 
             from core.input_parser import parse_user_input, extract_session_refs
+            persistent_attachment_paths = []
             if is_skill_call:
                 session_refs = []
                 parts = user_input.split(maxsplit=1)
@@ -6249,13 +6250,17 @@ def _background_worker():
                 try:
                     explicit_paths = task_data.get("explicit_paths") or None
                     _, session_refs = extract_session_refs(user_input)
-                    parsed_content, attached_msgs = parse_user_input(user_input, explicit_paths=explicit_paths)
+                    parsed_content, attached_msgs = parse_user_input(
+                        user_input, explicit_paths=explicit_paths, session_id=task_session,
+                        persistent_attachment_paths=persistent_attachment_paths,
+                    )
                 except Exception:
                     logging.getLogger("py.warnings").exception(
                         "解析用户输入失败，退回纯文本"
                     )
                     session_refs = []
                     parsed_content, attached_msgs = user_input, []
+                    persistent_attachment_paths.clear()
                 for msg in attached_msgs:
                     schedule_ui(lambda message=_esc(msg): _print_ui_html(
                         f"    <style fg='{_get_theme(current_theme)['ok']}'>{message}</style>"
@@ -6291,6 +6296,7 @@ def _background_worker():
                     task_session, "user", parsed_content,
                     turn_checkpoint_id=_tu_checkpoint.checkpoint_id,
                     turn_position_kind="user",
+                    attachment_paths=persistent_attachment_paths,
                 )
             except Exception:
                 from core.turn_undo import service as _tu_service_inner

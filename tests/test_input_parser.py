@@ -274,6 +274,51 @@ def test_text_file_over_size_limit_is_truncated(tmp_path, monkeypatch):
     assert content.count("a") < MAX_TEXT_BYTES + 100
 
 
+def test_oversized_text_attachment_exposes_path_outside_excerpt(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "scripts.sql"
+    path.write_bytes(b"a" * (MAX_TEXT_BYTES + 4096))
+
+    content, msgs = parse_user_input("统计一下 @scripts.sql")
+
+    assert isinstance(content, str)
+    fence_at = content.index("```\n")
+    preamble, body = content[:fence_at], content[fence_at:]
+    abs_path = os.path.abspath(path)
+    assert f"路径: {abs_path}" in preamble
+    assert f"大小: {path.stat().st_size} 字节" in preamble
+    assert "上下文仅含前 200KB 摘录" in preamble
+    assert "不是全文" in preamble
+    assert "read_file" in preamble
+    assert "以下内容来自用户提供的附件" in preamble
+    assert "路径:" not in body
+    assert "已截断" in body
+    assert body.count("a") <= MAX_TEXT_BYTES
+    assert any("仅含前 200KB" in m for m in msgs)
+
+
+def test_truncated_utf16_surrogate_keeps_the_text_excerpt(tmp_path):
+    path = tmp_path / "export.sql"
+    path.write_bytes(b"\xff\xfe" + b"a\0" * (MAX_TEXT_BYTES // 2 - 2) + "😀尾部".encode("utf-16-le"))
+
+    content, _ = parse_user_input("Inspect", explicit_paths=[str(path)])
+
+    assert "[附带上下文: export.sql]" in content
+    assert "上下文仅含前 200KB 摘录" in content
+
+
+def test_small_text_attachment_stays_inline_without_excerpt_notice(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "note.txt").write_text("hello", encoding="utf-8")
+
+    content, msgs = parse_user_input("@note.txt")
+
+    assert "hello" in content
+    assert "路径:" not in content
+    assert "摘录" not in content
+    assert any("已附加代码/文本" in m and "200KB" not in m for m in msgs)
+
+
 def test_truncated_utf8_multibyte_not_misjudged_as_binary(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     # 让 raw[:MAX_TEXT_BYTES] 的最后一个字节恰为 emoji 的首字节 0xF0，

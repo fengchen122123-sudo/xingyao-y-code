@@ -553,6 +553,17 @@ class MemoryManager:
                     CREATE INDEX IF NOT EXISTS idx_messages_session
                     ON messages(session_id)
                 ''')
+                cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS message_attachment_paths (
+                        message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                        path TEXT NOT NULL,
+                        PRIMARY KEY (message_id, path)
+                    )
+                ''')
+                cursor.execute('''
+                    CREATE INDEX IF NOT EXISTS idx_message_attachment_paths_path
+                    ON message_attachment_paths(path)
+                ''')
                 # 存量库首次补 search_text 列：用每条会话最早的一条 user 消息
                 # 回填，这样升级后立刻就能按完整首条消息检索，不用等新对话。
                 # 逐条走 Python 而不是纯 SQL：检索文本必须与写入口径一致地
@@ -2070,13 +2081,14 @@ class MemoryManager:
                     pass
 
     def add_message(self, session_name, role, content, *,
-                    turn_checkpoint_id=None, turn_position_kind=None):
+                    turn_checkpoint_id=None, turn_position_kind=None, attachment_paths=()):
         """记笔记技能：把聊天内容存进数据库；关联参数透传 add_messages。"""
         position_kinds = (turn_position_kind,) if turn_position_kind else None
         self.add_messages(
             session_name, [(role, content)],
             turn_checkpoint_id=turn_checkpoint_id,
             turn_position_kinds=position_kinds,
+            _attachment_paths=attachment_paths if role == "user" else (),
         )
         if str(role) == "user":
             try:
@@ -2252,7 +2264,7 @@ class MemoryManager:
             )
         return tuple(message_ids)
     def add_messages(self, session_name, messages, *, turn_checkpoint_id=None,
-                     turn_position_kinds=None):
+                     turn_position_kinds=None, _attachment_paths=()):
         serialized, has_new_media = self._serialize_message_batch(messages)
         if not serialized:
             return
@@ -2293,6 +2305,11 @@ class MemoryManager:
                         raise RuntimeError(f"会话档案创建失败: {session_name!r}")
                     session_id = row[0]
                 message_ids = self._insert_message_batch_locked(cursor, session_name, serialized)
+                if _attachment_paths:
+                    cursor.executemany(
+                        "INSERT OR IGNORE INTO message_attachment_paths (message_id, path) VALUES (?, ?)",
+                        ((message_ids[0], os.path.normcase(path)) for path in _attachment_paths),
+                    )
                 if turn_checkpoint_id is not None:
                     from core.turn_undo.storage import insert_message_turn_links_locked
 
@@ -3012,6 +3029,19 @@ class MemoryManager:
             }
             for message_id, checkpoint_id, position_kind, turn_id in rows
         }
+
+    def has_message_attachment_path(self, session_name, path):
+        """只查询随用户消息写入的显式挂载记录。"""
+        with self._lock:
+            return self.conn.execute(
+                """
+                SELECT 1 FROM sessions AS s
+                JOIN messages AS m ON m.session_id = s.id
+                JOIN message_attachment_paths AS a ON a.message_id = m.id
+                WHERE s.session_name = ? AND m.role = 'user' AND a.path = ? LIMIT 1
+                """,
+                (session_name, path),
+            ).fetchone() is not None
 
     def get_history(self, session_name):
         """翻旧账技能：根据会话名字，把历史记录全拿出来"""
@@ -3988,6 +4018,8 @@ class MemoryManager:
 
     def prune_history_files(self, session_name, max_turns=16, retain_recent=4):
         """物理级折叠历史挂载的大文件，以节省 token。"""
+        from core.input_parser import fold_text_attachments
+
         with self._lock:
             cursor = self.conn.cursor()
             cursor.execute('SELECT id FROM sessions WHERE session_name = ?', (session_name,))
@@ -4013,26 +4045,16 @@ class MemoryManager:
                         content_obj = raw_content
                     modified = False
 
-                    def prune_text(text):
-                        if "[附带上下文:" in text:
-                            return re.sub(
-                                r"(\[附带上下文: .*?\])(?:\n[^\n`]{1,80})?\n```.*?\n```\n?", 
-                                r"\1 (⚠️ 内容已折叠以节省 Token。若需再次查看请使用 read_file 工具)\n\n", 
-                                text, 
-                                flags=re.DOTALL
-                            )
-                        return text
-
                     if isinstance(content_obj, list):
                         for block in content_obj:
                             if block.get("type") == "text":
                                 old_text = block.get("text", "")
-                                new_text = prune_text(old_text)
+                                new_text = fold_text_attachments(old_text)
                                 if new_text != old_text:
                                     block["text"] = new_text
                                     modified = True
                     elif isinstance(content_obj, str):
-                        new_text = prune_text(content_obj)
+                        new_text = fold_text_attachments(content_obj)
                         if new_text != content_obj:
                             content_obj = new_text
                             modified = True
