@@ -120,6 +120,63 @@ def test_parse_user_input_explicit_attachments_bypass_sandbox(tmp_path, monkeypa
         assert is_session_user_attached_path(str(outside_txt), session_id) is True
 
 
+def test_oversized_attachment_remains_readable_from_reopened_history(tmp_path, monkeypatch):
+    from core import app_context
+    from core.input_parser import MAX_TEXT_BYTES, extract_user_message_display
+    from core.memory import MemoryManager
+    from core.tools import _clear_sandbox_state_for_tests, read_file
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    attachment = tmp_path / "large_attachment.sql"
+    attachment.write_text("x" * MAX_TEXT_BYTES + "\nSELECT 'tail';", encoding="utf-8")
+    db_path = str(tmp_path / "review.sqlite")
+    session = "large-file-restart"
+    captured_paths = []
+    manager = MemoryManager(db_path)
+    with workspace_scope(str(workspace)), app_context.permission_mode_scope("confirm"):
+        content, _ = parse_user_input(
+            "Read the attachment",
+            explicit_paths=[str(attachment)],
+            session_id=session,
+            persistent_attachment_paths=captured_paths,
+        )
+        manager.add_message(session, "user", content, attachment_paths=captured_paths)
+        manager.add_message("other", "user", content)
+        assert not is_session_user_attached_path(str(attachment), session, include_persisted=False)
+        manager.prune_history_files(session, max_turns=0, retain_recent=0)
+        manager.rename_session(session, "renamed")
+        manager.conn.close()
+        _clear_sandbox_state_for_tests()
+
+        reopened = MemoryManager(db_path)
+        monkeypatch.setattr(app_context, "get_manager", lambda: reopened)
+        monkeypatch.chdir(tmp_path)
+        try:
+            _, entries = extract_user_message_display(reopened.get_history("renamed")[0]["content"])
+            with app_context.thread_session_scope("renamed"):
+                assert read_file(entries[0]["path"], offset=1, limit=1) == "SELECT 'tail';"
+                referenced, _ = parse_user_input("Read @large_attachment.sql")
+                assert "上下文仅含前 200KB 摘录" in referenced
+                assert not is_session_user_attached_path(str(attachment), include_persisted=False)
+                with pytest.raises(ValueError, match="路径越界"):
+                    _resolve_workspace_path(str(attachment), allow_trusted_read=False)
+            with app_context.thread_session_scope("other"):
+                with pytest.raises(ValueError, match="路径越界"):
+                    read_file(str(attachment), offset=1, limit=1)
+            with app_context.thread_session_scope("renamed"):
+                attachment.unlink()
+                attachment.mkdir()
+                assert not is_session_user_attached_path(str(attachment))
+                attachment.rmdir()
+                attachment.write_text("restored", encoding="utf-8")
+                reopened.clear_session_messages("renamed")
+                with pytest.raises(ValueError, match="路径越界"):
+                    read_file(str(attachment), offset=1, limit=1)
+        finally:
+            reopened.conn.close()
+
+
 def test_sandbox_outside_guard_bypass_trusted_read(tmp_path, monkeypatch):
     monkeypatch.setattr("core.model_manager.load_config", lambda: {"allow_outside_workspace": False})
 

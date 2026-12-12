@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>视频介绍 — 星瑶Code</title>
+<meta name="description" content="星瑶Code 5 分钟全景讲解视频：双形态交互、常驻统一网关、A2A 跨机协同、可控 Harness 内核、/undo 原子回滚与多子代理。">
+<meta name="theme-color" content="#faf5f1">
+<link rel="icon" type="image/png" href="/assets/xingyao-mark.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --paper: #faf5f1;
+  --sheet: #f3ece4;
+  --ink: #1c2a3a;
+  --ink-soft: #3d5166;
+  --blue: #1f6494;
+  --blue-deep: #184f76;
+  --scarf: #c41620;
+  --scarf-deep: #a5121a;
+  --line: rgba(28, 42, 58, 0.14);
+  --serif: "Noto Serif SC", "Songti SC", "Source Han Serif SC", serif;
+  --sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+* { box-sizing: border-box; }
+html { color-scheme: light; scrollbar-color: var(--ink) var(--paper); }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 17px;
+  line-height: 1.75;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+img { display: block; max-width: 100%; height: auto; }
+a { color: var(--blue); text-underline-offset: 0.22em; }
+button { font: inherit; }
+::selection { background: var(--scarf); color: var(--paper); }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.skip {
+  position: absolute; left: 16px; top: -48px; z-index: 20;
+  padding: 8px 14px; background: var(--ink); color: var(--paper);
+  border-radius: 8px; text-decoration: none;
+}
+.skip:focus { top: 12px; }
+
+.nav {
+  position: sticky; top: 0; z-index: 10;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.nav-inner {
+  width: min(1240px, calc(100% - 40px));
+  margin: 0 auto;
+  min-height: 76px;
+  display: flex;
+  align-items: center;
+  gap: 28px;
+}
+.brand {
+  display: flex; align-items: flex-end; gap: 10px;
+  color: var(--blue); text-decoration: none;
+}
+.brand img { height: 54px; width: auto; }
+.brand-code {
+  font-weight: 500; font-size: 15px;
+  letter-spacing: 0.08em; padding-bottom: 11px;
+}
+.nav-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.nav-link {
+  color: var(--ink-soft);
+  text-decoration: none;
+  font-size: 14.5px;
+  font-weight: 500;
+  padding: 6px 4px;
+  transition: color 180ms var(--ease);
+}
+.nav-link:hover { color: var(--blue); }
+.nav-link[aria-current="page"] {
+  color: var(--blue);
+  font-weight: 600;
+}
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px; padding: 0 18px;
+  border: 0; border-radius: 10px;
+  background: transparent; color: var(--ink);
+  font-weight: 600; font-size: 14.5px;
+  text-decoration: none; cursor: pointer;
+  transition: background-color 180ms var(--ease), transform 180ms var(--ease), color 180ms var(--ease), border-color 180ms var(--ease);
+}
+.btn:hover { transform: translateY(-1px); }
+.btn:active { transform: translateY(1px) scale(0.98); }
+.btn-line {
+  background: var(--paper); color: var(--blue);
+  border: 1px solid var(--blue);
+}
+.btn-line:hover { background: #e7f1f8; color: var(--blue-deep); border-color: var(--blue-deep); }
+.btn-scarf { background: var(--scarf); color: var(--paper); }
+.btn-scarf:hover { background: var(--scarf-deep); color: var(--paper); }
+.nav .btn { min-height: 40px; padding: 0 16px; }
+
+.wrap {
+  width: min(1120px, calc(100% - 48px));
+  margin: 0 auto;
+}
+.main {
+  padding: 40px 0 88px;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(196, 22, 32, 0.08);
+  border: 1px solid rgba(196, 22, 32, 0.24);
+  color: var(--scarf);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--scarf);
+}
+.hero-title {
+  margin: 16px 0 0;
+  font-family: var(--serif);
+  font-size: clamp(2rem, 3.8vw, 3.1rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+.hero-sub {
+  margin: 12px 0 0;
+  max-width: 46em;
+  color: var(--ink-soft);
+  font-size: 16.5px;
+}
+
+.player-card {
+  margin-top: 28px;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 16px;
+  box-shadow: 0 18px 42px rgba(28, 42, 58, 0.09);
+}
+.player-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--ink);
+  border: 1px solid var(--line);
+}
+.player-frame video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  background: #141e29;
+}
+.play-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  border: 0;
+  background: rgba(28, 42, 58, 0.34);
+  color: var(--paper);
+  cursor: pointer;
+  transition: background-color 180ms var(--ease);
+}
+.play-overlay:hover {
+  background: rgba(28, 42, 58, 0.48);
+}
+.play-overlay[hidden] {
+  display: none;
+}
+.play-circle {
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  background: var(--scarf);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 14px 32px rgba(196, 22, 32, 0.42);
+  transition: transform 180ms var(--ease), background-color 180ms var(--ease);
+}
+.play-overlay:hover .play-circle {
+  transform: scale(1.06);
+  background: var(--scarf-deep);
+}
+.play-label {
+  background: rgba(28, 42, 58, 0.88);
+  color: var(--paper);
+  padding: 6px 16px;
+  border-radius: 999px;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  padding: 14px 4px 2px;
+}
+.toolbar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.toolbar-label {
+  font-size: 13.5px;
+  color: var(--ink-soft);
+  margin-right: 4px;
+}
+.speed-btn {
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease);
+}
+.speed-btn:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+.speed-btn.is-active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+.toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.meta-pill {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  background: var(--sheet);
+  padding: 6px 12px;
+  border-radius: 8px;
+}
+
+.chapters-head {
+  margin-top: 44px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.chapters-head h2 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 1.55rem;
+  font-weight: 700;
+}
+.chapters-hint {
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+.chapters-grid {
+  margin-top: 18px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.chapter-btn {
+  text-align: left;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 15px 17px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 160ms var(--ease), transform 160ms var(--ease), box-shadow 160ms var(--ease), background-color 160ms var(--ease);
+}
+.chapter-btn:hover {
+  border-color: var(--blue);
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(28, 42, 58, 0.07);
+}
+.chapter-btn.is-active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+.chapter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chapter-time {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--scarf);
+  background: rgba(196, 22, 32, 0.08);
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.chapter-btn.is-active .chapter-time {
+  background: var(--scarf);
+  color: #fff;
+}
+.chapter-tag {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+.chapter-btn.is-active .chapter-tag {
+  color: #cbd5e1;
+}
+.chapter-title {
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.footer {
+  padding: 36px 0 32px;
+  border-top: 1px solid var(--line);
+}
+.footer-row {
+  width: min(1120px, calc(100% - 48px));
+  margin: 0 auto;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 28px;
+}
+.footer-brand {
+  display: flex; align-items: flex-end; gap: 8px;
+  color: var(--ink); text-decoration: none; font-weight: 600;
+}
+.footer-brand img { height: 42px; width: auto; }
+.footer-brand span { font-weight: 500; font-size: 14px; letter-spacing: 0.12em; color: var(--blue); padding-bottom: 8px; }
+.legal {
+  width: min(1120px, calc(100% - 48px));
+  margin: 22px auto 0;
+  color: var(--ink-soft); font-size: 13px; line-height: 1.8;
+}
+.legal a { color: var(--ink-soft); }
+.legal a:hover { color: var(--blue); }
+.disclaimer { margin-top: 8px; }
+.beian-icon { display: inline-block; width: 14px; height: 14px; vertical-align: -2px; margin-right: 4px; }
+
+@media (max-width: 960px) {
+  .chapters-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .wrap { width: min(1120px, calc(100% - 32px)); }
+  .brand img { height: 44px; }
+  .brand-code { padding-bottom: 8px; }
+  .nav-actions { gap: 10px; }
+  .main { padding: 26px 0 64px; }
+  .player-card { padding: 10px; border-radius: 16px; }
+  .chapters-grid { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn, .chapter-btn, .play-circle, .play-overlay { transition: none; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#player">跳到视频播放器</a>
+
+<nav class="nav" aria-label="主导航">
+  <div class="nav-inner">
+    <a class="brand" href="/" aria-label="星瑶Code 首页">
+      <img src="/assets/xingyao-lockup.webp" width="400" height="164" alt="星瑶">
+      <span class="brand-code">Code</span>
+    </a>
+    <div class="nav-actions">
+      <a class="nav-link" href="/xy/video" aria-current="page">视频介绍</a>
+      <a class="nav-link" href="/">回到首页</a>
+      <a class="btn btn-line" href="/tokens.html">Token 领取公告</a>
+    </div>
+  </div>
+</nav>
+
+<main class="main" id="player">
+  <div class="wrap">
+    <span class="badge"><span class="badge-dot" aria-hidden="true"></span>浦客松 2026 · AGENT 赛道 · 5 分钟全景讲解</span>
+    <h1 class="hero-title">星瑶Code 产品演示与核心架构讲解</h1>
+    <p class="hero-sub">从桌面 GUI 与 CLI 终端同源联动，到前后端分离常驻网关、A2A 一个 Agent 控制多台电脑、固定 Harness 状态机与 <code>/undo</code> 原子回滚——点击画面即可播放，也可以直接跳转到对应章节。</p>
+
+    <section class="player-card" aria-label="星瑶Code 讲解视频播放器">
+      <div class="player-frame">
+        <video
+          id="demo-video"
+          controls
+          playsinline
+          preload="metadata"
+          poster="/xy/video/poster.png"
+        >
+          <source src="/xy/video/xingyao-code-explainer.mp4" type="video/mp4">
+          你的浏览器暂不支持 HTML5 视频播放，请点击下方下载链接观看 MP4 文件。
+        </video>
+        <button type="button" class="play-overlay" id="play-overlay" aria-label="播放讲解视频">
+          <span class="play-circle" aria-hidden="true">
+            <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+          </span>
+          <span class="play-label">点击播放讲解视频 (05:14 · 1080p)</span>
+        </button>
+      </div>
+
+      <div class="toolbar">
+        <div class="toolbar-left" role="group" aria-label="倍速播放">
+          <span class="toolbar-label">播放倍速</span>
+          <button type="button" class="speed-btn is-active" data-rate="1">1.0×</button>
+          <button type="button" class="speed-btn" data-rate="1.25">1.25×</button>
+          <button type="button" class="speed-btn" data-rate="1.5">1.5×</button>
+        </div>
+        <div class="toolbar-right">
+          <span class="meta-pill">1920×1080 · 30fps · H.264</span>
+          <a class="btn btn-scarf" href="/xy/video/xingyao-code-explainer.mp4" download="xingyao-code-explainer.mp4">下载 1080p MP4</a>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="chapters-heading">
+      <div class="chapters-head">
+        <h2 id="chapters-heading">章节速览</h2>
+        <span class="chapters-hint">点击任意章节卡片，视频将自动跳转并播放该片段</span>
+      </div>
+      <div class="chapters-grid" id="chapters-grid"></div>
+    </section>
+  </div>
+</main>
+
+<footer class="footer">
+  <div class="footer-row">
+    <a class="footer-brand" href="/" aria-label="星瑶Code 首页">
+      <img src="/assets/xingyao-lockup.png" width="400" height="164" alt="星瑶">
+      <span>Code</span>
+    </a>
+    <a href="/">回到首页</a>
+  </div>
+  <div class="legal">
+    <div>© 2026 星瑶Code · 让代码，回应你的想象。</div>
+    <div>
+      <a href="https://beian.mps.gov.cn/#/query/webSearch?code=11011402057329" target="_blank" rel="noreferrer"><img class="beian-icon" src="/assets/beian_gongan.png" alt="">京公网安备11011402057329号</a>
+      <span aria-hidden="true"> · </span>
+      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">京ICP备2026063481号-1</a>
+    </div>
+    <div class="disclaimer">本站所有内容均由用户与网络公开信息聚合，仅供技术交流学习</div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var CHAPTERS = [
+    { time: 0, label: "00:00", tag: "00 · 品牌开篇", title: "星瑶Code：让代码回应你的想象" },
+    { time: 22.5, label: "00:22", tag: "01 · 工程实力", title: "29.3万+代码行 · 94+工具 · 423测试" },
+    { time: 46.77, label: "00:46", tag: "02 · 双形态实操", title: "GUI 桌面与 CLI 终端同源联动" },
+    { time: 73.23, label: "01:13", tag: "03 · 统一网关", title: "前后端分离 · 断线回放不丢帧" },
+    { time: 99.53, label: "01:39", tag: "04 · 跨端操控", title: "手机扫码远程 + 飞书长连接审批" },
+    { time: 126.27, label: "02:06", tag: "05 · 多机协同", title: "A2A 跨机协作 · 一个 Agent 控制多台电脑" },
+    { time: 151.23, label: "02:31", tag: "06 · 可控内核", title: "固定 Harness 状态机 · 崩溃安全" },
+    { time: 178.6, label: "02:58", tag: "07 · 原子回滚", title: "按回合快照 · /undo 一键安全撤销" },
+    { time: 205.6, label: "03:25", tag: "08 · 低成本缓存", title: "自研原生传输 · 四级水位治理" },
+    { time: 235.77, label: "03:55", tag: "09 · 多子代理", title: "6 类子代理按依赖图 DAG 并发交付" },
+    { time: 262.93, label: "04:22", tag: "10 · 安全与生态", title: "5 档权限 · 桌宠星瑶 · 全能本地生态" },
+    { time: 291.17, label: "04:51", tag: "11 · 总结与开源", title: "网站、GitHub / Gitee 与安装包获取" }
+  ];
+
+  var video = document.getElementById("demo-video");
+  var overlay = document.getElementById("play-overlay");
+  var grid = document.getElementById("chapters-grid");
+  var speedButtons = document.querySelectorAll(".speed-btn");
+
+  function syncOverlay() {
+    overlay.hidden = !video.paused && !video.ended;
+  }
+
+  overlay.addEventListener("click", function () {
+    var p = video.play();
+    if (p && typeof p.catch === "function") p.catch(function () {});
+  });
+  video.addEventListener("play", syncOverlay);
+  video.addEventListener("pause", syncOverlay);
+  video.addEventListener("ended", function () {
+    overlay.hidden = false;
+  });
+
+  speedButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var rate = parseFloat(btn.getAttribute("data-rate") || "1");
+      video.playbackRate = rate;
+      speedButtons.forEach(function (b) {
+        b.classList.toggle("is-active", b === btn);
+      });
+    });
+  });
+
+  var cards = CHAPTERS.map(function (ch) {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chapter-btn";
+
+    var top = document.createElement("div");
+    top.className = "chapter-top";
+
+    var tm = document.createElement("span");
+    tm.className = "chapter-time";
+    tm.textContent = ch.label;
+
+    var tg = document.createElement("span");
+    tg.className = "chapter-tag";
+    tg.textContent = ch.tag;
+
+    top.appendChild(tm);
+    top.appendChild(tg);
+
+    var tt = document.createElement("div");
+    tt.className = "chapter-title";
+    tt.textContent = ch.title;
+
+    btn.appendChild(top);
+    btn.appendChild(tt);
+
+    btn.addEventListener("click", function () {
+      video.currentTime = ch.time;
+      var p = video.play();
+      if (p && typeof p.catch === "function") p.catch(function () {});
+    });
+
+    grid.appendChild(btn);
+    return { ch: ch, btn: btn };
+  });
+
+  function updateActiveChapter() {
+    var t = video.currentTime || 0;
+    var activeIdx = 0;
+    for (var i = 0; i < cards.length; i++) {
+      if (t >= cards[i].ch.time - 0.15) activeIdx = i;
+    }
+    for (var j = 0; j < cards.length; j++) {
+      cards[j].btn.classList.toggle("is-active", j === activeIdx);
+    }
+  }
+
+  video.addEventListener("timeupdate", updateActiveChapter);
+  video.addEventListener("seeked", updateActiveChapter);
+  updateActiveChapter();
+})();
+</script>
+</body>
+</html>

@@ -12,7 +12,7 @@ import type {
 } from '../themes/types';
 
 export type PermissionMode = 'confirm' | 'accept_edits' | 'auto_decision' | 'plan' | 'full';
-export type ReasoningChoice = 'default' | 'off' | 'on' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type ReasoningChoice = 'default' | 'off' | 'on' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type ComputerProtocolChoice = '' | 'none' | 'generic' | 'native_openai';
 
 export interface ReasoningOption {
@@ -81,6 +81,7 @@ export interface PresetProviderInfo {
 }
 
 export interface ModelSettingsSnapshot {
+  model_defaults?: Record<string, { context_window: number; supports_vision: boolean }>;
   protocols: ApiProtocolInfo[];
   presets: PresetProviderInfo[];
   providers: ProviderInfo[];

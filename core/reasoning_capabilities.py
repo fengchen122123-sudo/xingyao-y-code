@@ -119,6 +119,28 @@ _register(
 _register(
     ("gemini-4-hydrogen", "gemini-4-neon"),
     ReasoningCapability(
+        "effort", ("default", "low", "medium", "high", "xhigh"), "effort_switch"
+    ),
+)
+_register(
+    ("gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.1-pro",
+     "gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools", "gemini-2.5-pro"),
+    ReasoningCapability("effort", ("default", "low", "medium", "high"), "effort_switch"),
+)
+_register(
+    ("gemini-3-pro-preview",),
+    ReasoningCapability("effort", ("default", "low", "high"), "effort_switch"),
+)
+_register(
+    ("gemini-3-flash", "gemini-3-flash-preview", "gemini-3.1-flash-lite",
+     "gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite", "gemini-3.6-flash"),
+    ReasoningCapability(
+        "effort", ("default", "minimal", "low", "medium", "high"), "effort_switch"
+    ),
+)
+_register(
+    ("gemini-2.5-flash", "gemini-2.5-flash-lite"),
+    ReasoningCapability(
         "effort", ("default", "off", "low", "medium", "high"), "effort_switch"
     ),
 )
@@ -219,7 +241,7 @@ def normalize_reasoning_model_name(model_name: str) -> str:
     """移除传输协议前缀并折叠已确认的同模型别名。"""
     normalized = str(model_name or "").strip().lower()
     prefix, separator, suffix = normalized.partition("/")
-    if separator and prefix in {"openai", "anthropic", "responses", "gemini"}:
+    if separator and prefix in {"openai", "anthropic", "responses", "gemini", "mmsp"}:
         normalized = suffix
     if normalized == "zai-org/glm-5.2":
         return "glm-5.2"
@@ -270,6 +292,7 @@ _REASONING_LEVEL_LABELS = {
     "off": "关闭",
     "on": "开启",
     "none": "关闭",
+    "minimal": "极低",
     "low": "低",
     "medium": "中",
     "high": "高",

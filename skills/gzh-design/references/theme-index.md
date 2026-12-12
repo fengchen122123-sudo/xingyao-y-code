@@ -14,11 +14,17 @@
 | 留白禅意风 | `#4A5D52` 墨绿 | 禅意冥想、极简生活、深度随笔、艺术留白（呼吸感最强） | `references/theme-zen-whitespace.md` | `border-bottom:1.5px solid #B5C8BC;font-weight:500;` |
 | 摸鱼票据风 | `#059669` emerald | 测评、工具对比、创意评测（票据/门票视觉隐喻，星级评分+编号+硬阴影卡片） | `references/theme-moyu-ticket.md` | `border-bottom:2px solid #A7F3D0;font-weight:600;` |
 | 橄榄手记 | `#1e1f23` 墨黑（配橙 `#ed7b2f`） | 内刊手记、深度评测、案例复盘、系统性说明文档（编辑部内刊质感，分节形式多样，信息密度偏高） | `references/theme-olive-journal.md` | `border-bottom:2px solid #ed7b2f;font-weight:600;` |
+| 暖橙科技 | `#fc5d1e` 亮橙（配暖米底 `#f7f4f0`、近黑 `#292929`） | 工具测评、活动攻略、系统说明、案例复盘（暖米底 + 亮橙点睛，AutoClaw 官网同款配色） | `references/theme-warm-orange.md` | `border-bottom:2px solid #fc5d1e;font-weight:600;color:#292929;` |
+| 亲和 | `#6B5B95` 黛紫 | 教程、职场、面向新手的解释性长文（胶囊标题+圆角 20+灰底圆角引用，气质最软） | `references/theme-qinhe.md` | `border-bottom:2px solid #D9D4E3;font-weight:600;` |
+| 资讯 | `#1F6F5F` 墨绿 | 快讯、评测、行业观察（17px 大字+松字距+整句彩色粗体，媒体号语法） | `references/theme-zixun.md` | `border-bottom:2px solid #C5DAD5;font-weight:600;` |
+| 书卷 | `#9E3D30` 朱砂 | 人文、读书、历史、深度长文（Georgia 衬线+居中标题+罗马数字，纸书感） | `references/theme-shujuan.md` | `border-bottom:2px solid #E6CDC9;font-weight:600;` |
+| 杂志 | `#4A5D6E` 石青 | 品牌故事、人物访谈、生活方式（窄栏+大号章节数字+Didot 小字，配图多时最出彩） | `references/theme-zazhi.md` | `border-bottom:2px solid #D0D5D9;font-weight:600;` |
 
 ## 选择建议
 
 - **用户选择制**：用户没指定主题时，把本表全部主题列给用户选（中文名 + 适用场景），不替用户定；最贴合题材的主题可标"（推荐）"放第一位。
 - 全自动模式（用户明说"直接排"）才自动选：默认第一行主题，题材明显契合其它主题时选契合项并在交付时说明理由。
+- **题材映射（快速对照）**：教培类（教程、职场、新手向解释）→ 亲和；快讯资讯（快讯、评测、行业观察）→ 资讯；人文深度（读书、历史、深度长文）→ 书卷；品牌人物（品牌故事、人物访谈、生活方式）→ 杂志。其余题材按上表"适用场景"列就近匹配。
 - 同一篇文章只用一套主题，不混搭。
 
 ## 下划线色值的权威性

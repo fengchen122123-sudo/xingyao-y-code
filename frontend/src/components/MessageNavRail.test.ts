@@ -165,6 +165,89 @@ describe('MessageNavRail', () => {
     expect(dots[1].classes()).not.toContain('active');
   });
 
+  // 导航有 3 条、气泡只数到 2 条时，旧算法用「分界 + 气泡数 - 1」会亮在第 2 颗。
+  // 人已经停在对话底部（最后一轮），高亮必须是最后一颗。
+  it('贴底且 DOM 气泡少于导航条数时，高亮最后一颗而不是倒数第二颗', async () => {
+    const els = [makeEl(100, 40), makeEl(400, 40)];
+    const scrollEl = makeScrollEl();
+    const wrapper = mount(MessageNavRail, {
+      props: {
+        getScrollEl: () => scrollEl,
+        getUserMsgElements: () => els,
+        navItems: [
+          { id: 10, preview: '第一条' },
+          { id: 20, preview: '第二条' },
+          { id: 30, preview: '第三条' },
+        ],
+        loadedFirstId: 10,
+      },
+    });
+    await nextTick();
+    await nextTick();
+
+    const dots = wrapper.findAll('[data-test="rail-dot"]');
+    expect(dots).toHaveLength(3);
+    expect(dots[2].classes()).toContain('active');
+    expect(dots[1].classes()).not.toContain('active');
+    wrapper.unmount();
+  });
+
+  it('中线落在后面的气泡上时按 data-msg-id 对齐，不因前面缺气泡错位', async () => {
+    const scrollEl = makeScrollEl({ scrollHeight: 2000, clientHeight: 600, scrollTop: 500 });
+    const second = makeEl(100, 40);
+    const third = makeEl(200, 40);
+    (second as HTMLElement & { dataset: { msgId: string } }).dataset = { msgId: '20' };
+    (third as HTMLElement & { dataset: { msgId: string } }).dataset = { msgId: '30' };
+    const wrapper = mount(MessageNavRail, {
+      props: {
+        getScrollEl: () => scrollEl,
+        getUserMsgElements: () => [second, third],
+        navItems: [
+          { id: 10, preview: '第一条' },
+          { id: 20, preview: '第二条' },
+          { id: 30, preview: '第三条' },
+        ],
+        loadedFirstId: 10,
+      },
+    });
+    await nextTick();
+    await nextTick();
+
+    const dots = wrapper.findAll('[data-test="rail-dot"]');
+    expect(dots[2].classes()).toContain('active');
+    expect(dots[1].classes()).not.toContain('active');
+    wrapper.unmount();
+  });
+
+  it('贴底时点前面的红点，随后的 refresh 不会把高亮拽回最后一条', async () => {
+    const els = [makeEl(100, 40), makeEl(220, 40), makeEl(400, 40)];
+    const scrollEl = makeScrollEl();
+    const wrapper = mount(MessageNavRail, {
+      props: {
+        getScrollEl: () => scrollEl,
+        getUserMsgElements: () => els,
+        navItems: [
+          { id: 10, preview: '第一条' },
+          { id: 20, preview: '第二条' },
+          { id: 30, preview: '第三条' },
+        ],
+        loadedFirstId: 10,
+      },
+    });
+    await nextTick();
+    await nextTick();
+
+    const dots = wrapper.findAll('[data-test="rail-dot"]');
+    await dots[0].trigger('click');
+    expect(dots[0].classes()).toContain('active');
+    (wrapper.vm as unknown as { refresh: () => void }).refresh();
+    await nextTick();
+    const after = wrapper.findAll('[data-test="rail-dot"]');
+    expect(after[0].classes()).toContain('active');
+    expect(after[2].classes()).not.toContain('active');
+    wrapper.unmount();
+  });
+
   it('浏览历史中按视口中线高亮当前消息', async () => {
     const els = [makeEl(100, 40), makeEl(200, 40), makeEl(400, 40)];
     const scrollEl = makeScrollEl({ scrollHeight: 2000, clientHeight: 600, scrollTop: 500 });

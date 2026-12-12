@@ -11,10 +11,10 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-Skill-blue)](https://claude.ai/code)
 [![Themes](https://img.shields.io/badge/themes-6%20+%20generator-059669)](references/theme-index.md)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)
 [![Agents](https://img.shields.io/badge/Claude%20Code%20·%20Codex%20·%20Cursor-supported-8b5cf6.svg)](#-快速开始)
 
-[English](README.en.md) ｜ 中文
+English ｜ 中文（完整文档见[上游项目](https://github.com/isjiamu/gzh-design-skill)）
 
 </div>
 
@@ -54,7 +54,7 @@
 </tr>
 </table>
 
-> 📚 **6 套完整长图 → [docs/all-themes.md](docs/all-themes.md)**　｜　克隆后浏览器打开 `docs/gallery/index.html` 可看可交互的完整 HTML。
+> 📚 **6 套完整长图与交互式 HTML 画廊**：完整文档见[上游项目](https://github.com/isjiamu/gzh-design-skill)。
 
 ## ✅ 适合 / ❌ 不适合
 
@@ -240,7 +240,7 @@ gzh-design/
 A：不会。所有样式内联、文字 `<span leaf="">` 包裹，这正是校验脚本强制的重点。
 
 **Q：能自己加主题吗？**
-A：两种方式。① **让 AI 生成**：说「按这个风格 / 这张图生成一套公众号主题」，它会走 `references/theme-generator.md` 的流程生成组件库、登记并复用。② **手写贡献**：照 `CONTRIBUTING.md` 的「新增一套主题风格」，跑通可验证循环即可提 PR。
+A：两种方式。① **让 AI 生成**：说「按这个风格 / 这张图生成一套公众号主题」，它会走 `references/theme-generator.md` 的流程生成组件库、登记并复用。② **手写贡献**：完整文档见[上游项目](https://github.com/isjiamu/gzh-design-skill)，按其中的「新增一套主题风格」说明跑通可验证循环即可提 PR。
 
 **Q：只能在 Claude Code 用吗？**
 A：不限。任何能读取 Skill 目录的 Agent（Codex / Cursor 等）都能用，工作流在 `SKILL.md`。
@@ -285,7 +285,7 @@ A：跑 `scripts/validate_gzh_html.py`，报 ERROR 就回到装配步骤修；�
 
 ## 🤝 贡献
 
-欢迎新主题、修复与文档改进，请先读 [CONTRIBUTING.md](CONTRIBUTING.md)。
+欢迎新主题、修复与文档改进，完整文档见[上游项目](https://github.com/isjiamu/gzh-design-skill)。
 
 ## 📄 License
 

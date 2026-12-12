@@ -669,6 +669,7 @@ describe('MessageBubble 导出目录入口', () => {
     expect(card.get('.uf-dot').text()).toBe('·');
     expect(card.get('.uf-size').text()).toBe('2.67 KB');
     expect(card.classes()).toContain('clickable');
+    expect(card.find('[data-test="user-file-truncated"]').exists()).toBe(false);
 
     await card.trigger('click');
     expect(previewSpy).toHaveBeenCalledWith('E:/fch/Y-code_tui/verify_ycode.bat');
@@ -691,6 +692,32 @@ describe('MessageBubble 导出目录入口', () => {
     expect(wrapper.find('[data-test="user-files"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="user-file-card"] .uf-name').text()).toBe('verify_ycode.bat');
     expect(wrapper.get('.user-bubble .user-text').text()).toBe('帮我看一下这个脚本');
+    wrapper.unmount();
+  });
+
+  it('超限文本附件卡片标出仅预览前 200KB，并仍显示完整体积', () => {
+    const wrapper = mount(MessageBubble, {
+      props: {
+        msg: {
+          role: 'user',
+          content: '统计一下',
+          attachments: [
+            {
+              path: 'E:/data/scripts.sql',
+              name: 'scripts.sql',
+              ext: 'sql',
+              size: 3932160,
+              truncated: true,
+            },
+          ],
+        },
+      },
+    });
+
+    const card = wrapper.get('[data-test="user-file-card"]');
+    expect(card.get('.uf-size').text()).toBe('3.75 MB');
+    expect(card.get('[data-test="user-file-truncated"]').text()).toBe('仅预览前 200KB');
+    expect(card.attributes('title')).toContain('模型上下文仅含前 200KB');
     wrapper.unmount();
   });
 });

@@ -29,6 +29,10 @@ pytest-mock>=3.0.0
 openpyxl>=3.1
 pypdf>=4.0
 
+# Word COM 通道（plugins/office/word_com.py）：透明加密环境下的 docx/doc 读写。
+# 仅 Windows 需要；非 Windows 不装也不影响 office_read 的其它格式。
+pywin32>=306; sys_platform == "win32"
+
 # PDF 编辑（core/pdf_edit.py）：用 reportlab 画批注/白块/文本框的 overlay 层，
 # 再由 pypdf 合并进原页面。BSD 许可，可随包分发。
 reportlab>=4.0

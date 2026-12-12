@@ -26,6 +26,15 @@ describe('ReasoningSelector', () => {
     expect(button.attributes('title')).toBe('该模型始终开启思考');
   });
 
+  it('显示 Gemini Flash 的极低思考档位', () => {
+    const store = useAppStore();
+    store.reasoning = {
+      kind: 'effort', visible: true, disabled: false, disabled_reason: '', choice: 'minimal',
+      options: [{ value: 'minimal', label: '极低' }, { value: 'low', label: '低' }],
+    };
+    expect(mount(ReasoningSelector).get('[data-test="reasoning-button"]').text()).toContain('极低');
+  });
+
   it('compact 变体显示脑子图标和文字标签', () => {
     const store = useAppStore();
     store.reasoning = {

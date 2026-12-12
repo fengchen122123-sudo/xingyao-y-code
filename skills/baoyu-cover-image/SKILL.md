@@ -1,7 +1,7 @@
 ---
 name: baoyu-cover-image
-description: 生成文章封面图（技能名 baoyu-cover-image），支持 5 个维度（类型、配色、渲染、文字、氛围）的自定义，组合 11 种配色与 7 种渲染风格，支持电影宽幅 (2.35:1)、宽屏 (16:9) 与方形 (1:1) 比例。当用户请求「生成封面图」「制作文章封面」或「做封面」时使用。
-triggers: 封面图,文章封面,公众号封面,小红书封面,生成封面
+description: Use when 用户要为文章、公众号或小红书生成封面图，如「生成封面图」「制作文章封面」「做封面」「公众号封面」。正文插图用 baoyu-article-illustrator。
+triggers: 封面图,文章封面,公众号封面,小红书封面,生成封面,做封面
 version: 1.117.5
 metadata:
   openclaw:
@@ -22,6 +22,13 @@ metadata:
 
 下方具体引用的 `AskUserQuestion` 仅为示例 —— 在其他运行时中请替换为本地等价工具。
 
+> **星瑶适配**
+>
+> - 在星瑶里用 `ask_user` 替代 `AskUserQuestion`。
+> - `ask_user` 一次只问 1 个问题，原文“一次问 N 个问题”的地方（如“单次 `AskUserQuestion` 调用中最多呈现 4 个问题”）改为按顺序逐个问：先问必填项，已选预设或配置文件已给出答案的项跳过。
+> - 每个问题 options 最多 3 个：候选超过 3 个时，把最常用的 2~3 个放进 options，完整候选列表写在 question 文字里，用户可直接文字回复其他项；或先问类别再问具体项。
+> - 不要因为拆成逐个提问就省略原文要求确认的内容。
+
 ## 图像生成工具
 
 当本技能需要渲染图像时，按以下顺序解析后端：
@@ -29,16 +36,16 @@ metadata:
 1. **当前请求覆盖** —— 如果用户在当前消息中点名了特定后端，则使用它。
 2. **已保存的偏好** —— 如果 `EXTEND.md` 将 `preferred_image_backend` 设为当前可用的某个后端，则使用它。
 3. **自动选择**（当偏好为 `auto`、未设置，或所指定的后端当前不可用时）：
-   - **星瑶（`hunyuan_generate_image` / `tokenrhythm_generate_image`）** —— 如果你的工具清单中暴露了 `hunyuan_generate_image` 或 `tokenrhythm_generate_image`，说明你正运行在 星瑶 运行时内，必须使用其中之一作为栅格图后端；它的优先级高于任何非原生技能，并且此处有意**不**安装 `baoyu-image-gen`。默认使用 `hunyuan_generate_image`；当用户在当前请求中点名它、需要更接近 3:4 的竖版尺寸，或希望一次调用得到 2-4 个候选图时，切换到 `tokenrhythm_generate_image`。将已保存的 prompt 文件内容作为 `prompt` 传入，并将本技能预期的输出目录作为 `save_dir` 传入。参数映射、尺寸映射、锚定图链（通过 `image` 参考参数）以及批量规则见 [references/ycode-imagegen.md](references/ycode-imagegen.md) —— 首次渲染前请先加载该文件。
-   - **Codex（`imagegen`）** —— 首先检查你可用的技能 / 工具清单。如果列出了名为 `imagegen` 的技能，说明你正运行在 Codex 内，必须使用它：通过 `Skill` 工具以 `skill: "imagegen"` 调用，传入已保存的 prompt 文件内容（外加输出路径与宽高比，遵循 Codex `imagegen` 自身的参数）。在该运行时中，Codex `imagegen` 是官方栅格图后端，其优先级高于任何非原生技能（例如 `baoyu-image-gen`），除非用户已显式指定了不同的 `preferred_image_backend`。
-   - **经由 `codex exec` 的 Codex（`codex-imagegen`）** —— 如果当前运行时没有暴露原生 `imagegen` 技能，但 `PATH` 上存在 `codex` CLI 且已有激活的 `codex login`，则经由 `baoyu-image-gen --provider codex-cli` 路由（首选）；或者 —— 如果 baoyu-image-gen 不可用 —— 直接调用捆绑的 wrapper。细节、参数与运行时探测流程见 [references/codex-imagegen.md](references/codex-imagegen.md) —— 仅当选中此分支时才加载该文件。
-   - **Cursor（`GenerateImage`）** —— 如果运行时暴露了原生 `GenerateImage` 工具，说明你正运行在 Cursor 内，它与 Codex `imagegen` 一样优先于任何非原生技能。两个硬性注意事项：(a) 它没有宽高比参数 —— 需在作为 `description` 传入的 prompt 文本中明确写出目标宽高比 / 尺寸；(b) 它不接受输出目录 —— 它会保存到由工具管理的位置，因此生成后需把文件复制/移动到本技能预期的输出路径（例如 `outputs/.../NN-xxx.png`）。参考图放在 `reference_image_paths` 中。
-   - **其他运行时原生工具** —— 如果运行时暴露了其他原生图像工具（例如 Hermes `image_generate`），以同样方式使用它。
-   - 否则，如果恰好安装了唯一一个非原生后端（例如 `baoyu-image-gen`），则使用它。
-   - 否则（存在多个非原生后端且没有运行时原生工具），询问用户一次 —— 与其他初始问题合并批量提问。
+   - **星瑶后端** —— 工具清单暴露 `hunyuan_generate_image` 或 `tokenrhythm_generate_image` 时，必须使用星瑶原生栅格图后端，优先于非原生技能。默认用 `hunyuan_generate_image`；用户点名基元、需要更接近 3:4 的竖版尺寸或一次要 2-4 个候选时，改用 `tokenrhythm_generate_image`。生成时传入已保存的完整 `prompt` 和预期 `save_dir`。
+     - **直接改图**：工具清单暴露 `tokenrhythm_edit_image`，且用户要求修改已生成图片、只改局部／背景／文字风格时，优先垫图改图，不重新生成整套。`image` 只传 1 张本地 jpg/jpeg/png，大小 ≤10MB；`prompt` 写明确的改图指令。成功后用 `![](本地图片路径)` 展示本地图片。
+     - **参考图 ≠ 直接改图**：参考图用于引导新图的风格、配色、构图或主体，允许重新构图；直接改图以传入图片为底图，尽量保留未要求修改的内容。只改一张时，不重新生成其他已成功图片。
+     - 参数、尺寸、锚定图链与批量规则见 [references/ycode-imagegen.md](references/ycode-imagegen.md)，首次渲染前必须加载。
+   - **其他运行时原生工具** —— 若暴露了其他原生图像工具，按其参数约定使用，优先级高于非原生技能。
+   - 若只有一个可用的非原生后端（例如 `baoyu-image-gen`），则使用它；若有多个且无原生工具，向用户询问一次，可与其他初始问题合并。
+   - Codex、Codex CLI、Cursor、Hermes 等运行时详见 [references/other-image-backends.md](references/other-image-backends.md)，仅选中相应分支时加载。
 4. **如果都不可用**，告知用户并询问如何继续。
 
-**⛔ 绝不要用 SVG、HTML、canvas 或其他基于代码的渲染来替代栅格图生成。** Codex `imagegen` 自身的描述称，应在「输出应为位图资产而非仓库原生代码或矢量图」时使用它。如果你无法通过第 3 步解析出栅格图后端，请落到第 4 步并询问用户 —— **不要**默默产出 SVG、写入内联 `<svg>` 标记，或用 HTML/CSS 画作作为替代。即便文章/小节看起来「像图表」，此规则同样适用：调用本规则的消费方技能已经确定它需要的就是栅格图。
+**⛔ 绝不要用 SVG、HTML、canvas 或其他基于代码的渲染来替代栅格图生成。** 如果无法通过第 3 步解析出栅格图后端，请落到第 4 步并询问用户 —— **不要**默默产出 SVG、写入内联 `<svg>` 标记，或用 HTML/CSS 画作作为替代。即便文章/小节看起来「像图表」，此规则同样适用：调用本规则的消费方技能已经确定它需要的就是栅格图。
 
 **⛔ 绝不要通过覆盖绘制来修复已渲染的文本。** 不要使用 ImageMagick、Pillow、Canvas、SVG、HTML/CSS、OCR 脚本或任何其他程序化叠加手段，去覆盖、改写、擦除、描边或替换已生成封面图内的标题/副标题文本。如果文本有误或不清，请用修正后的 prompt 重新生成、切换到文字更少或无标题的变体，或询问用户保留哪一个不完美的候选图。
 
@@ -46,7 +53,10 @@ metadata:
 
 **Prompt 文件要求（硬性）**：在调用任何后端之前，必须先把每张图完整、最终的 prompt 写入 `prompts/` 下的独立文件（命名：`NN-{type}-[slug].md`）。后端接收的是该 prompt 文件（或其内容）；该文件是复现记录，让你无需重新生成 prompt 即可切换后端。
 
-上文中出现的具体工具名（`imagegen`、`GenerateImage`、`image_generate`、`baoyu-image-gen`）仅为示例 —— 请在相同规则下替换为本地等价物。
+## 失败重试与续跑
+
+- 保留所有已成功文件；仅重试失败项，最多重试 1 次，不重新生成已成功项。
+- 再次失败时列出失败编号与缺失文件；下次续跑只补齐缺失文件，已成功项不得重新生成。
 
 ## 确认策略
 
@@ -73,6 +83,15 @@ metadata:
 | `--no-title` | `--text none` 的别名 |
 | `--quick` | 跳过确认，使用自动选择 |
 | `--ref <files...>` | 用于风格/构图参考的参考图 |
+
+## 尺寸选择
+
+| 用途 | 构图比例 | 工具尺寸与要求 |
+|------|----------|----------------|
+| 公众号头条封面 | 2.35:1 | 按 2.35:1 构图；工具无该尺寸时先用 `1280x720`，并在 prompt 中要求主体居中、预留上下裁切安全区 |
+| 宽屏 | 16:9 | `1280x720` |
+| 方形 | 1:1 | `1024x1024` |
+| 小红书竖版 | 竖版 | 优先 `720x1280`，或工具支持的 3:4 近似尺寸；不得虚构精确 3:4 参数 |
 
 ## 五个维度
 
@@ -219,9 +238,7 @@ Analyze + Save Refs → [Output Dir] → [Confirm: 6 Dimensions] → Prompt → 
    - `direct` 用法 → 通过 `--ref` 传入（使用支持 ref 的后端）
    - `style`/`palette` → 提取特征，追加到 prompt
 5. **生成**：以 prompt 文件、输出路径、宽高比调用所选后端。
-   - **`codex-imagegen`**：调用契约见 [references/codex-imagegen.md](references/codex-imagegen.md)（首选的 `baoyu-image-gen --provider codex-cli` 路径、运行时 wrapper 探测、参数说明、stdout schema、批量语义）。
-   - **Codex `imagegen`（原生）** 或其他运行时原生工具 / `baoyu-image-gen` 技能：遵循上方 `## 图像生成工具` 规则。
-6. 失败时：自动重试一次
+6. 按 `## 失败重试与续跑` 处理失败项，保留所有已成功文件
 
 ### 第 5 步：完成报告
 
@@ -246,6 +263,7 @@ Files:
 
 | 操作 | 步骤 |
 |--------|-------|
+| **局部改图** | 备份 → 先更新 prompt；星瑶优先用 `tokenrhythm_edit_image` 修改局部／背景／文字风格，不重新生成其他候选 |
 | **重新生成** | 备份 → 先更新 prompt 文件 → 重新生成 |
 | **更改维度** | 备份 → 确认新值 → 更新 prompt → 重新生成 |
 
@@ -285,5 +303,6 @@ EXTEND.md 位于**第 0 步**中指出的路径。有三种修改方式：
 **样式预设**：[references/style-presets.md](references/style-presets.md)
 **兼容性**：[references/compatibility.md](references/compatibility.md)
 **视觉元素**：[references/visual-elements.md](references/visual-elements.md)
+**其他后端**：[references/other-image-backends.md](references/other-image-backends.md)
 **工作流**：[confirm-options.md](references/workflow/confirm-options.md) | [prompt-template.md](references/workflow/prompt-template.md) | [reference-images.md](references/workflow/reference-images.md)
 **配置**：[preferences-schema.md](references/config/preferences-schema.md) | [first-time-setup.md](references/config/first-time-setup.md) | [watermark-guide.md](references/config/watermark-guide.md)

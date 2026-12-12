@@ -391,7 +391,7 @@ def register_session_user_attached_paths(paths, session_id: str | None = None) -
         if not p:
             continue
         try:
-            resolved.add(os.path.realpath(os.path.expanduser(str(p))))
+            resolved.add(os.path.normcase(os.path.realpath(os.path.expanduser(str(p)))))
         except Exception:
             pass
     if not resolved:
@@ -401,7 +401,7 @@ def register_session_user_attached_paths(paths, session_id: str | None = None) -
         bucket.update(resolved)
 
 
-def is_session_user_attached_path(path, session_id: str | None = None) -> bool:
+def is_session_user_attached_path(path, session_id: str | None = None, *, include_persisted=True) -> bool:
     """判断给定路径是否已由用户显式作为附件挂载。
 
     仅匹配当前会话（显式传入 session_id 或线程绑定的会话）的登记，
@@ -411,13 +411,20 @@ def is_session_user_attached_path(path, session_id: str | None = None) -> bool:
     if not path:
         return False
     try:
-        target = os.path.realpath(os.path.expanduser(str(path)))
+        target = os.path.normcase(os.path.realpath(os.path.expanduser(str(path))))
     except Exception:
         return False
     sid = str(session_id or "").strip() or _sandbox_session_id()
     with _session_user_attached_paths_lock:
         bucket = _session_user_attached_paths_by_session.get(sid)
-        return bool(bucket and target in bucket)
+        if bucket and target in bucket:
+            return True
+    if not include_persisted:
+        return False
+    from core.app_context import get_manager
+
+    lookup = getattr(get_manager(), "has_message_attachment_path", None)
+    return bool(lookup and lookup(sid, target) and os.path.isfile(target))
 
 
 def _clear_sandbox_state_for_tests() -> None:
@@ -446,7 +453,7 @@ def _outside_workspace_allowed():
         return False
 
 
-def _resolve_workspace_path(file_path, *, allow_trusted_read=False):
+def _resolve_workspace_path(file_path, *, allow_trusted_read=False, include_persisted_attachments=True):
     candidate = _resolve_against_workdir(file_path)
     if _outside_workspace_allowed():
         return candidate
@@ -471,7 +478,9 @@ def _resolve_workspace_path(file_path, *, allow_trusted_read=False):
         except Exception:
             pass
         try:
-            if is_trusted_paste_path(candidate) or is_session_user_attached_path(candidate):
+            if is_trusted_paste_path(candidate) or is_session_user_attached_path(
+                candidate, include_persisted=include_persisted_attachments,
+            ):
                 return candidate
         except Exception:
             pass
@@ -543,10 +552,15 @@ def read_file(file_path, offset=0, limit=None, compress=False, with_line_numbers
     # 读已删除/无权限文件不应抛出异常栈
     try:
         file_size = resolved.stat().st_size
+        wide_encoding = None
         if file_size > 0:
             with open(resolved, "rb") as _probe_f:
                 _sample = _probe_f.read(min(file_size, 8192))
-            if b"\x00" in _sample and not _sample.startswith((b"\xff\xfe", b"\xfe\xff")):
+            if _sample.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+                wide_encoding = "utf-32"
+            elif _sample.startswith((b"\xff\xfe", b"\xfe\xff")):
+                wide_encoding = "utf-16"
+            elif b"\x00" in _sample:
                 return (
                     f"🚨 检测到二进制文件（{file_path}，大小 {file_size} 字节），"
                     "read_file 仅支持文本文件。"
@@ -558,17 +572,20 @@ def read_file(file_path, offset=0, limit=None, compress=False, with_line_numbers
         else:
             max_lines = READ_FILE_MAX_LINES if limit is None else max(1, min(int(limit), READ_FILE_MAX_LINES))
 
-        # 大文件使用流式读取 + 快速行数统计，避免全量载入内存
-        if file_size > READ_FILE_LARGE_BYTES:
+        start = max(0, int(offset or 0))
+        if wide_encoding:
+            # 多字节 BOM 文本按解码后的换行计数，一趟流式扫描只保留当前页。
+            selected = []
+            total = 0
+            stop = start + max_lines
+            with open(resolved, "r", encoding=wide_encoding, errors="replace") as stream:
+                for total, line in enumerate(stream, 1):
+                    if start < total <= stop:
+                        selected.append(line)
+        elif file_size > READ_FILE_LARGE_BYTES:
+            # 大文件使用流式读取 + 快速行数统计，避免全量载入内存。
             total = _count_lines_fast(resolved)
-            start = max(0, int(offset or 0))
-            if total == 0:
-                return ""
-            if start >= total:
-                return f"⚠️ 文件共 {total} 行，offset={start} 已超出范围。"
-            selected = _read_lines_streaming(resolved, start, max_lines)
-            result = "".join(selected)
-            end = start + len(selected)
+            selected = _read_lines_streaming(resolved, start, max_lines) if start < total else []
         else:
             # 非 UTF-8 文件回退 GBK 读取（与原行为一致）
             try:
@@ -579,14 +596,13 @@ def read_file(file_path, offset=0, limit=None, compress=False, with_line_numbers
                     lines = f.read().splitlines(keepends=True)
 
             total = len(lines)
-            start = max(0, int(offset or 0))
-            if total == 0:
-                return ""
-            if start >= total:
-                return f"⚠️ 文件共 {total} 行，offset={start} 已超出范围。"
             selected = lines[start:start + max_lines]
-            result = "".join(selected)
-            end = start + len(selected)
+        if total == 0:
+            return ""
+        if start >= total:
+            return f"⚠️ 文件共 {total} 行，offset={start} 已超出范围。"
+        result = "".join(selected)
+        end = start + len(selected)
     except FileNotFoundError:
         return f"🚨 读取文件失败：文件不存在或已被删除：{file_path}"
     except PermissionError:

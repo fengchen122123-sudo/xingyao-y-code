@@ -588,7 +588,12 @@ def _request_stream(prepared_or_protocol, kwargs=None, *, timeout=None, cancel_e
     holder = _register_inflight_stream(cancel_event)
     try:
         if prepared.protocol != "responses":
-            stream = completion(**prepared.kwargs)
+            if prepared.protocol == "mmsp":
+                from core.llm_mmsp import open_mmsp_stream
+
+                stream = open_mmsp_stream(**prepared.kwargs)
+            else:
+                stream = completion(**prepared.kwargs)
             if holder is not None:
                 holder.attach(stream)
             return stream, holder
@@ -1451,6 +1456,8 @@ def _chat_with_model_generator(
             request_protocol = "anthropic"
         elif lower_name.startswith("gemini/"):
             request_protocol = "gemini"
+        elif lower_name.startswith("mmsp/"):
+            request_protocol = "mmsp"
         elif lower_name.startswith("responses/"):
             request_protocol = "responses"
         else:
@@ -2483,7 +2490,9 @@ def _chat_with_model_generator(
                     # 重试无意义，只会反复空烧额度、拖长用户等待；命中即直接抛出，
                     # 走既有失败收尾（与五次重试耗尽后的路径一致）。分类失败保守回退
                     # 既有重试行为，不改变瞬时错误（429 等）的退避口径。
-                    if _is_deterministic_api_failure(api_err):
+                    if _is_deterministic_api_failure(api_err) or (
+                        request_protocol == "mmsp" and getattr(api_err, "status_code", None) == 400
+                    ):
                         # 多 Key 粘性故障转移：Key 类失败（额度/鉴权/权限）静默切换
                         # 到下一个未试过的 Key 重发——不发任何 UI 事件，仅 logger
                         # 留痕（绝不打印 Key 明文）；其余确定性失败维持 fail-fast；
@@ -2539,6 +2548,8 @@ def _chat_with_model_generator(
             # 流式阶段「零产出 + 连接被对端回收」允许换连接重发一次：此时
             # 用户还没看到任何内容，重发与首次请求字节完全等价；一旦已产出
             # 可见内容，重发会造成重复，必须放弃并把异常交回上层兜底。
+            from core.llm_native_transport import GeminiLongStream
+
             stream_reconnect_used = False
             while True:
                 stream_assembler = StreamAssembler(
@@ -2554,19 +2565,42 @@ def _chat_with_model_generator(
                 )
                 first_token_time = None
                 try:
-                    for chunk in _stream_chunks_with_idle_notice(
-                        response_stream, event_callback, raise_if_cancelled,
-                        inflight_holder=inflight_holder, cancel_event=cancel_event,
-                    ):
+                    long_stream = isinstance(response_stream, GeminiLongStream)
+                    while True:
+                        step_stream = response_stream.iter_hop() if long_stream else response_stream
+                        for chunk in _stream_chunks_with_idle_notice(
+                            step_stream, event_callback, raise_if_cancelled,
+                            inflight_holder=inflight_holder, cancel_event=cancel_event,
+                        ):
+                            raise_if_cancelled()
+                            if chunk is None:
+                                yield ""
+                                continue
+                            if first_token_time is None:
+                                first_token_time = time.monotonic()
+                            update = stream_assembler.consume(chunk)
+                            if update.public_text:
+                                yield update.public_text
+                        if not long_stream or not response_stream.hops.token:
+                            break
                         raise_if_cancelled()
-                        if chunk is None:
-                            yield ""
-                            continue
-                        if first_token_time is None:
-                            first_token_time = time.monotonic()
-                        update = stream_assembler.consume(chunk)
-                        if update.public_text:
-                            yield update.public_text
+                        # 续传是新的请求，保留同一组装器，完成前不提交半段回复或工具。
+                        stream_reconnect_used = True
+                        if current_step is not None:
+                            current_step.mark_assistant_ready()
+                            current_step.complete()
+                            current_step = harness_runtime.begin_step()
+                            hop_request = PreparedStreamRequest(prepared_request.protocol, {
+                                **prepared_request.kwargs, "continuationToken": response_stream.hops.token,
+                            })
+                            current_step.capture_request(RequestEnvelope.capture(
+                                hop_request, cache_scope=cache_scope, request_reason="gemini_continuation",
+                                attempt=1, deepseek_generation_id=None, deepseek_message_count=None,
+                            ))
+                            current_step.mark_streaming()
+                        inflight_holder = _register_inflight_stream(cancel_event)
+                        if inflight_holder is not None:
+                            inflight_holder.attach(response_stream)
                     break
                 except Exception as stream_err:
                     if (
@@ -2963,6 +2997,9 @@ def _chat_with_model_generator(
             }
             if provider_thinking_blocks is not None:
                 persisted_message["thinking_blocks"] = provider_thinking_blocks
+            if request_protocol == "mmsp":
+                message_to_append["_mmsp"] = response_stream.replay
+                persisted_message["_mmsp"] = response_stream.replay
             if tool_calls_list:
                 # 设计 22.3/22.4（Task 16 隐私审计）：computer 工具调用的输入
                 # 正文绝不落库——持久化副本换脱敏投影；Provider 请求侧的

@@ -117,7 +117,9 @@ const GATE_LOG_DEDUP_MS = 800;
 let win = null;
 let tray = null;
 let gateReady = false;
-let settings = { alwaysOnTop: true, clickThrough: false, quiet: false, animate: true };
+// tray 默认关：桌宠常驻托盘会在任务栏留一个点，属于用户不想被占的位置。
+// 右键菜单「更多设置 → 任务栏托盘图标」可随时打开，托盘菜单里的每一项右键菜单都有。
+let settings = { alwaysOnTop: true, clickThrough: false, quiet: false, animate: true, tray: false };
 
 // 尺寸锁（关键）：150% DPI 的 Windows 上，把「读回的当前尺寸」再喂给 setBounds / setPosition，
 // 每移一次窗口宽度就 +1px（实测 200 次 → +200px）。移窗时尺寸一律用这个常量显式传完整矩形，
@@ -346,7 +348,15 @@ function makeTrayIcon() {
   return nativeImage.createFromBuffer(buf, { width: S, height: S });
 }
 
+function destroyTray() {
+  if (!tray) return;
+  try { tray.destroy(); } catch { /* 系统已回收托盘时 destroy 会抛，忽略 */ }
+  tray = null;
+}
+
 function createTray() {
+  // 默认不建托盘：桌宠窗口本身就是入口，右键菜单覆盖了托盘菜单的全部功能项。
+  if (!settings.tray || tray) return;
   const icon = platform.trayIconPath() || makeTrayIcon();
   tray = new Tray(icon);
   const menu = Menu.buildFromTemplate([
@@ -462,7 +472,11 @@ function showPetContextMenu(x, y) {
     },
     { type: "separator" },
     { label: "睡觉 / 唤醒", click: () => win.webContents.send("pet:sleep") },
-    { label: "隐藏 / 显示", click: () => (win.isVisible() ? win.hide() : win.show()) },
+    {
+      // 没有托盘图标时，隐藏后只能从星瑶设置页重新唤出，菜单里直接写明。
+      label: settings.tray ? "隐藏 / 显示" : "隐藏（无托盘，从星瑶设置页唤出）",
+      click: () => (win.isVisible() ? win.hide() : win.show())
+    },
     { type: "separator" },
     {
       label: "尺寸",
@@ -516,6 +530,24 @@ function showPetContextMenu(x, y) {
             win.webContents.send("animate-changed", item.checked);
             saveState({ settings });
           }
+        },
+        {
+          // 托盘默认不占位；需要从任务栏图标唤出宠物时才打开。
+          label: "任务栏托盘图标",
+          type: "checkbox",
+          checked: !!settings.tray,
+          click: (item) => {
+            settings.tray = item.checked;
+            if (item.checked) createTray();
+            else destroyTray();
+            saveState({ settings });
+          }
+        },
+        {
+          label: "开机自启",
+          type: "checkbox",
+          checked: platform.getLoginItem(),
+          click: (item) => platform.setLoginItem(item.checked)
         }
       ]
     },
@@ -676,7 +708,7 @@ if (!gotLock) {
     registerIpc();
     createWindow();
     setupStdinBridge();
-    createTray();
+    if (settings.tray) createTray();
     if (process.env.PET_SELFTEST === "1") setTimeout(runMoveSelfTest, 300);
   });
 

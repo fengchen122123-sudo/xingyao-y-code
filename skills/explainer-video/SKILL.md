@@ -1,6 +1,6 @@
 ---
 name: explainer-video
-description: 把文章、文档或一段素材做成带旁白与字幕的讲解视频（竖屏/横屏 mp4）。当用户要求"做成讲解视频""文章转视频""给这段内容配音出片""做一分钟短视频""把这篇长文压成视频"时使用。不依赖任何生成式视频模型。
+description: Use when 用户要把文章、文档或素材做成带旁白与字幕的讲解视频（竖屏/横屏 mp4），如「做成讲解视频」「文章转视频」「给这段内容配音出片」「做一分钟短视频」「把这篇长文压成视频」。
 triggers: 讲解视频,做视频,文章转视频,配音视频,竖屏视频,生成视频,视频制作,一分钟视频,短视频,出片
 ---
 
@@ -15,6 +15,50 @@ triggers: 讲解视频,做视频,文章转视频,配音视频,竖屏视频,生�
 用：把长文压成 1~5 分钟讲解片、给内容加旁白与字幕、需要批量且可复现地出片、内容以概念/步骤/对比为主。
 
 不用：需要真实拍摄、真人出镜、复杂三维动画 —— 那要接生成式视频模型（本技能给不了）。只要静态图就直接生图。
+
+## 前置预检（开工前必做）
+
+在**实际执行流水线的当前会话**中完成以下检查。全部通过后才能进入五步流水线；任一项失败都先停在预检阶段，不要以“后面再补”为由继续备料、配音、渲染或合成。
+
+### 1. 检查 ffmpeg / ffprobe
+
+```powershell
+Get-Command ffmpeg, ffprobe -ErrorAction SilentlyContinue
+ffmpeg -version
+ffprobe -version
+```
+
+`Get-Command` 必须分别能找到 `ffmpeg` 和 `ffprobe`，版本命令也必须能正常执行。排查示例：若本机当前会话的 PATH 未找到 ffmpeg，`Get-Command ffmpeg` 会无输出；这只是本机当次环境的状态，不能推广成所有用户都缺少 ffmpeg。
+
+**缺少 ffmpeg 或 ffprobe 时，立即停止配音、渲染以及后续合成/验收**，把下面三个选择交给用户：
+
+1. 用户提供 ffmpeg / ffprobe 可执行文件所在目录，或两者的完整路径；
+2. 用户自行安装，并把两者加入**当前会话 PATH**，然后重新运行预检；
+3. 改用其他视频方案。
+
+不要擅自安装全局依赖，不要修改系统 PATH。也不要谎称脚本支持 `--ffmpeg-path` / `--ffprobe-path` 等自定义参数：除非阅读代码确认，否则不能作此承诺。若脚本不支持自定义路径，必须先让 ffmpeg / ffprobe 在当前会话 PATH 中可用，**或**在用户指定完整路径后先调整脚本的可执行文件调用方式；完成配置或修改并重新预检通过后，才能进入流水线。
+
+### 2. 检查 Python 解释器与依赖
+
+先找解释器，再用后续流水线实际要用的那个解释器检查导入（不用 `python` 时，把第二条命令换成实际解释器，不要检查一个、运行另一个）：
+
+```powershell
+Get-Command python, py -ErrorAction SilentlyContinue
+python -c "import sys; print(sys.executable); import edge_tts, PIL, numpy; print('edge-tts / pillow / numpy: OK')"
+```
+
+解释器不可用，或 `edge_tts`（edge-tts）、`PIL`（pillow）、`numpy` 任一导入失败，都不得进入五步流水线。先把依赖安装到用户确认的解释器环境，再重新预检；不要擅自安装全局依赖。
+
+### 3. 检查 Windows 字体文件
+
+```powershell
+'msyhbd.ttc', 'msyh.ttc', 'consola.ttf' | ForEach-Object {
+  $path = Join-Path $env:WINDIR "Fonts\$_"
+  [pscustomobject]@{ Path = $path; Exists = (Test-Path -LiteralPath $path) }
+}
+```
+
+三个默认字体文件都应存在。缺失时先让用户确认替代字体，并调整渲染器顶部的 `FBD` / `FRG` / `FMO`，重新预检后再开工。
 
 ## 五步流水线
 
@@ -77,6 +121,7 @@ ffmpeg -y -hide_banner -i <DIR>/video_silent.mp4 -i <DIR>/voice_full.wav \
 5. **验收要真的跑命令**：音量检测用 `ffmpeg -af volumedetect -f null NUL`。分镜起点 `max_volume > -60 dB` 说明有语音，段间停顿点 `< -60 dB` 说明真的静音。只"看文件存在"不算验证。
 6. **子代理跑不了命令就别派**：只读类型的子代理没有 shell，会把验证项空转成"已完成"。验证类任务派给有执行权限的角色，或主 Agent 自己跑。
 7. **抓公众号**：`mp.weixin.qq.com` 在开代理（Clash fake-ip）的机器上会被 SSRF 防护拦，需把主机名加进 `~/.ycode/config.json` 的 `fetch_url_allow_hosts`。
+8. **依赖检查失败不开工**：任一前置依赖检查失败都不进入五步流水线；尤其缺 ffmpeg / ffprobe 时不得继续配音或渲染。检查命令、用户可选处理分支与自定义路径限制见「前置预检（开工前必做）」。
 
 ## 验收清单
 

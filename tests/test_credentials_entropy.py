@@ -111,6 +111,7 @@ class TestShortCircuitBehaviour:
     def test_protect_keeps_existing_prefixes(self):
         assert protect_secret("dpapi:abc") == "dpapi:abc"
         assert protect_secret("keyring:abc") == "keyring:abc"
+        assert protect_secret("local:abc") == "local:abc"
 
     def test_unprotect_empty_returns_empty(self):
         assert unprotect_secret("") == ""
@@ -161,3 +162,39 @@ class TestLegacyCiphertextCompatibility:
             credentials._unprotect_dpapi(encrypted, _LEGACY_ENTROPY)
         # 但走 unprotect_secret 仍能解出
         assert unprotect_secret(token) == "sk-new-123"
+
+
+class TestHeadlessLocalFallback:
+
+    def test_falls_back_to_local_fernet_when_keyring_missing(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(credentials.sys, "platform", "linux")
+        monkeypatch.setenv("YCODE_DATA_DIR", str(tmp_path))
+        monkeypatch.setitem(sys.modules, "keyring", None)
+
+        protected = protect_secret("sk-headless-123")
+
+        assert protected.startswith(credentials.LOCAL_PREFIX)
+        assert "sk-headless-123" not in protected
+        key_file = tmp_path / "secrets" / ".master.key"
+        assert key_file.is_file()
+        assert unprotect_secret(protected) == "sk-headless-123"
+
+    def test_falls_back_to_local_fernet_when_keyring_raises(self, tmp_path, monkeypatch):
+        class BrokenKeyring:
+            @staticmethod
+            def set_password(*_args, **_kwargs):
+                raise RuntimeError("no backend")
+
+        monkeypatch.setattr(credentials.sys, "platform", "linux")
+        monkeypatch.setenv("YCODE_DATA_DIR", str(tmp_path))
+        monkeypatch.setitem(sys.modules, "keyring", BrokenKeyring)
+
+        protected = protect_secret("sk-headless-456")
+
+        assert protected.startswith(credentials.LOCAL_PREFIX)
+        assert unprotect_secret(protected) == "sk-headless-456"
+
+    def test_config_recognizes_local_prefix_as_protected(self):
+        import config
+
+        assert config._is_protected_secret("local:abc") is True

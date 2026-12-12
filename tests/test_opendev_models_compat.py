@@ -335,10 +335,10 @@ def test_opendev_models_reasoning_capabilities():
         "default", "off", "low", "medium", "high", "xhigh", "max"
     )
     assert get_reasoning_capability("gemini/gemini-4-hydrogen").options == (
-        "default", "off", "low", "medium", "high"
+        "default", "low", "medium", "high", "xhigh"
     )
     assert get_reasoning_capability("openai/gemini-4-neon").options == (
-        "default", "off", "low", "medium", "high"
+        "default", "low", "medium", "high", "xhigh"
     )
 
 

@@ -1,12 +1,12 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![Version 1.4.8](https://img.shields.io/badge/Version-1.4.8-green.svg)](core/version.py)
+[![Version 1.4.9](https://img.shields.io/badge/Version-1.4.9-green.svg)](core/version.py)
 
 # Xingyao (Y-code)
 
 English | [中文](README.md)
 
-> A desktop + terminal AI coding assistant built in China, codenamed "Xingyao". It ships as a GUI window and a TUI console, with multi-model switching, subagent orchestration, plan and workflow execution, long-term memory, MCP extension, pluggable skills and plugins, scheduled automation tasks, a desktop pet, and LAN remote access from your phone.
+Xingyao is a locally run AI coding assistant with a Windows desktop app and a terminal interface. It searches and edits project files, runs commands and tests, and carries out tasks through subagents, plans, and workflows. The desktop app supports a background tray host, scheduled automations, and remote access from phones and web browsers.
 
 > **Before you start**: This project is an AI coding assistant that runs on your local machine. It does not provide model services itself — you configure your own models and the software talks to them directly. AI-generated content may be inaccurate and requires your own review and verification. The software can read and write files and execute commands, so please read the "Disclaimer" section below before use — both the installer and the first launch will prompt you to confirm.
 
@@ -15,25 +15,27 @@ English | [中文](README.md)
 ### Conversation and interface
 
 - **Terminal UI**: A Claude Code–style input box built on `prompt_toolkit`, with slash commands, Tab completion, `@file` quick attachment, and multi-line paste.
-- **GUI window**: A graphical interface built on `pywebview` + Vue 3 + TypeScript, sharing the same core engine as the CLI.
-- **GUI drag-and-drop attachments**: Drop a file and it appears as a placeholder on screen with its real path auto-filled. Binary files such as PDFs inject a path hint so the model can parse them with tools.
-- **File tree panel**: Lazily loads subdirectories, supports manual refresh plus automatic refresh on tab activation and window focus, and restores expansion state. Clicking an image (png/jpg/gif/webp/bmp/ico/svg) opens a preview modal.
+- **Desktop app and tray**. The `pywebview`, Vue 3, and TypeScript interface shares its core with the CLI. A local gateway connects the window to the background host by default. Scheduled tasks can continue after you close the window. Use the tray to reopen it or quit the app.
+- **Attachments and screenshots**. Add files by dragging, browsing, or pasting. The app preserves original paths when available and displays previewable attachments in the conversation. On Windows, annotate a native screenshot with pen strokes, shapes, arrows, text, or pixelation before sending it.
+- **File tree and previews**. Subdirectories load on demand. Preview images, audio, video, text, XLSX / CSV / TSV tables without Office, and filter the contents of ZIP / TAR.GZ archives.
 - **Customizable GUI panel widths**: Drag the divider between the sidebar and right panel to resize (double-click to reset). Widths persist across restarts.
-- **9 terminal themes**: cyan / matrix / nord / cyberpunk / dracula / lava / sunset / amber / white, switchable with `/theme`.
+- **10 terminal themes**. Use `/theme` to choose cyan, matrix, nord, cyberpunk, dracula, lava, sunset, amber, white, or starlight.
 - **Terminal Markdown rendering**: Syntax-highlighted code blocks, tables, lists, and other rich text.
 - **Thinking stream display**: Shows the model's reasoning in real time (parses `<thinking>` tags with sentence-boundary buffering).
 - **Minimal interface**: Frameless window with unified design tokens — breadcrumb in the session header, workspace chip, tool-execution rail rows, and single-column row lists on settings subpages. Window controls and all icons are vector strokes.
 - **Turn metrics**: Live output speed while a turn runs; once it finishes, the whole-task wall-clock duration is shown (stamped onto that turn and kept for the next one), with a tooltip separating task duration from model time.
-- **Document tab in the right panel**: Preview PDF / Word / Excel / PPT in place, annotate them (highlight, box, arrow, sticky note, etc.), cover and rewrite with white blocks, delete / rotate / insert pages, and save the result as a new PDF.
+- **Document tab in the right panel**. View PDF and DOCX directly. Installed Office or WPS can convert Excel and PowerPoint documents to PDF for preview. Annotate PDFs, overlay text, delete or rotate pages, insert blank pages, and save a PDF copy.
+- **Sessions and workspaces**. New regular and project chats inherit the current model and permission mode. Archive or export existing sessions, copy their stable session IDs, and send follow-up suggestions shown after desktop turns.
 - **Novel workspace**: The right-panel "Novel" tab tracks each book — open a chapter to read or revise it, with foreshadowing / characters / volume outlines collected in setting tables, plus word-count trends, a read-only health check, and full-book export.
 - **Desktop pet**: A small always-on-top pet window that comments on task progress; custom pet packs can be swapped from the settings page (takes effect after restarting the pet), and idle chatter thresholds and model are configurable.
 
 ### Models and tools
 
-- **Multi-model management**: `/models` opens a full-screen model selector supporting OpenAI / Anthropic / DeepSeek / StepFun and other protocols, unified through a self-built HTTPX engine (`core/llm_native_transport.py`). Preset providers only carry provider info; models are picked from a live "fetch available models" list — endpoint auto-assembly, alternate spelling on 404, multi-key retry, and context window / max output / vision extracted from each vendor's fields (with a local spec table as fallback).
+- **Multi-model management**. Use the desktop model page or CLI `/models` to configure providers, fetch available models, switch models, and configure multiple API keys. The native HTTPX transport supports OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Gemini Native, and compatible gateways. Model capabilities come from provider metadata and local specifications.
 - **Secondary model support**: Configure a secondary model to handle vision recognition, memory compression, and subagent calls, splitting work between primary and secondary.
-- **94 default-registered tools** (`computer_action` is added when computer control is enabled, plus 5 dedicated tools from the iMOM locator plugin): File read/write with atomic batch edits, cross-file code search plus symbol outlines and references, command execution and background tasks, web fetching and free news search, image and video generation, weather, plan orchestration, subagent dispatch and secretary cross-project search, session / model / skill / plugin / hook management, office document read/write, the novel writing toolchain, and computer control plus Windows system tools.
-- **Free web search**: 360 Search first, Bing RSS as fallback; no third-party package dependency (timeouts slow it down but never disable it).
+- **Development and office tools**. Tools cover file changes, code search, symbol outlines and references, commands, web fetching, plans, subagents, office documents, and image and video generation. Availability depends on the runtime profile, platform capabilities, and enabled extensions.
+- **Web search**. `search_news` tries Baidu, 360 Search, and Bing RSS in order, then combines and deduplicates the results it receives. It can fall back to DDGS news when none return results.
+- **Browser and computer control**. Use the embedded browser or a system Edge / Chrome browser channel with DOM or screenshot-based interaction as available. Windows desktop control also supports UI Automation, screen capture, and keyboard and mouse input.
 - **Tool result caching**: Identical searches and reads from read-only tools hit an in-process cache, saving tokens and time.
 
 ### Core harness
@@ -43,19 +45,19 @@ English | [中文](README.md)
 - **Crash recovery**: Incomplete turns are only marked `interrupted` and are never automatically replayed — no model requests, commands, or file writes are re-executed.
 - **Request fingerprinting**: An immutable fingerprint is generated for the final provider request, paired with byte-golden regression tests to prevent cache drift.
 - **Tool pipeline**: Same-signature repeat-call suppression (RepeatCallGuard) and batched concurrent execution of adjacent read-only tools.
-- **Resume decisions**: Interrupted turns resume from a decided step according to a decision table; tool events are written to the journal as redacted facts (replay markers only, no new state transitions).
-- **Context caching**: A stable prefix (everything invariant across turns folded into the system prompt) plus four-level watermarks (snip / fold / summarize). Insert-mode compression reuses the main request bytes, so cache hit rate does not collapse as the conversation grows.
+- **Resume decisions**. Enable `resume.enabled` to request a resume explicitly. The planner uses recorded tool events to decide when to reuse results, require confirmation, or block continuation. Operations with uncertain outcomes block automatic continuation.
+- **Context caching**. A stable prompt prefix carries across turns. Context watermarks trigger tool-result maintenance and summaries. Insert-mode compression reuses the last compatible request snapshot when it fits, with segmented compression as a fallback.
 
 ### Advanced orchestration
 
-- **Subagent system**: 5 built-in types (explore / implement / test / review / general) plus custom subagents, with dependency-aware parallel scheduling and nesting up to 3 levels deep.
+- **Subagent system**. Built-in roles include `explore`, `operate`, `implement`, `test`, `review`, `browser`, and `general`. Custom roles, dependency-aware parallel scheduling, and up to three levels of nesting are supported. Subagents inherit the originating session's permission mode.
 - **Plan execution mode**: For multi-step tasks (more than 3 subtasks after decomposition), a `plan_write` plan is created first and subtasks are dispatched along the dependency graph, with pause / resume / retry / cancel support.
-- **Background task management**: Long-running commands execute in the background. `/tasks` shows status, `/tasks tail` streams logs, `/tasks kill` terminates.
+- **Background task management**. Run long commands in the background. Use `/tasks` for status, `/tasks tail` for recent logs, and `/tasks kill` to stop a task.
 - **Permission system**: Five modes (confirm before changes / accept_edits for automatic edits / auto_decision for JEV-assisted approval / plan mode / full access), with a sandbox controlling working-directory access boundaries.
 - **Scheduled automation tasks**: Bind a prompt to interval / daily / weekly / startup / one-off triggers; the task starts a full agent turn in the chosen session on schedule. Choose a fresh session each run or reuse a fixed one, missed runs catch up by default, and unattended permission is limited to confirm / accept-edits.
 - **Workflow orchestration**: A `.dwf.ts` script declares phases with subagents, commands, and reports; saving it also generates a skill of the same name, and it runs via `/workflow` or `workflow_run` with live step events.
 - **Secretary dispatch ledger**: Every dispatch is recorded (queued / running / done / failed / cancelled / dependency unmet), the result summary is written back to the originating session, and a batch can hold up to 8 tasks with intra-batch dependencies.
-- **Task decision hooks**: Control points (loop stop-loss, subagent acceptance, etc.) can call the JEV decision model with per-scene toggles, configurable thresholds, and fail-open fallback.
+- **Task decision hooks**. The JEV decision model can evaluate points such as repeated tool loops and subagent acceptance. Each scenario has its own settings and thresholds, with a fallback to the normal decision path.
 
 ### Memory and context
 
@@ -78,9 +80,12 @@ English | [中文](README.md)
 - **Deletable skills and plugins**: A trash button at the end of each row deletes the directory after double confirmation. Bundled sources and built-in plugins are refused, and symlinks or out-of-root paths are rejected (the phone remote API is blocked from these actions too).
 - **Bundled skills and plugins**: 15 skill packs ship in the repo (Baoyu-series WeChat / Xiaohongshu illustration, prompt expansion and optimization, WeChat layout, explainer video, office documents, plugin authoring) along with 6 plugins (Hunyuan image, TokenRhythm image / video, office documents, novel workspace, Windows system tools).
 - **GUI theme system**: Built-in skins plus custom themes — copy / rename / import-export ZIP / read image assets inside a theme.
-- **Phone remote access**: A relay service connects desktop sessions over LAN or the internet; a phone browser opens the full desktop interface (device registration with its own token), and event broadcasting is asynchronous so a silent phone never blocks the desktop.
+- **Phone and web access**. Open Phone Access in the desktop sidebar and scan a pairing QR code for the mobile view or the desktop-style remote web view. Devices on the same LAN can connect directly. Internet access requires a configured cloud relay and a running host.
+- **LAN collaboration and MCP bridge**. Pair nodes in Settings → LAN Collaboration to browse remote directories, sessions, and models, dispatch tasks, and handle permission requests. The optional cloud relay MCP bridge gives external MCP clients access to the online desktop's remote tools. See the [relay deployment guide](relay_server/deploy/README.md).
 
 ## 🚀 Quick Start
+
+To use the Windows installer, run `XingYaoCode-{version}.exe`, open the app, and add a provider on the model page. The steps below are for running from source.
 
 ### 1. Clone the repository
 
@@ -94,15 +99,16 @@ cd xingyao-y-code
 ```bash
 python -m venv venv
 
-# Windows
-venv\Scripts\activate
+# Windows PowerShell
+.\venv\Scripts\Activate.ps1
 # macOS / Linux
 source venv/bin/activate
 
-pip install -e .
+python -m pip install -r requirements.txt
+python -m pip install -e .
 ```
 
-> This installs all runtime dependencies: `rich`, `prompt_toolkit`, `pyfiglet`, `ddgs`, `mcp`, `psutil`, `pillow`.
+`requirements.txt` includes Python dependencies for the desktop app, optional tools, and tests. The editable install also provides the interactive `ycode` command.
 
 ### 3. Configure your API key
 
@@ -110,13 +116,7 @@ pip install -e .
 
 Recommended approach: after launching, use the GUI model page's "Add provider" (or CLI `/models`) to pick a provider from the preset catalog and enter your API key — no manual file editing required.
 
-You can also copy the example config and edit it manually:
-
-```bash
-cp config.example.json config.json
-```
-
-Edit `config.json` with your real API key:
+For manual setup, copy [config.example.json](config.example.json) into your user data directory as `config.json` and fill in the model configuration. The directory defaults to `~/.ycode/` and can be set with `YCODE_DATA_DIR`. Here is an example model configuration.
 
 ```json
 {
@@ -167,7 +167,7 @@ Once configured, a single message to the bot in Feishu drives a full task turn. 
 
 > The long connection is initiated by Xingyao connecting out to Feishu. **No public IP, no tunneling, and no callback URL or verification token required.**
 
-**Xingyao side**: Open the GUI → **Settings → Feishu integration**, enter the App ID / App Secret, and optionally fill in "Approval allowlist" (a list of open_ids) and "Notify chat ID". Click "Test connection" to validate, then save.
+In the desktop app, open Settings → Feishu Integration. Enter the App ID and App Secret and optionally set the approval allowlist and notification chat ID. Test the connection, enable the Feishu channel, and save. Keep the Xingyao host running.
 
 - **The approval allowlist** determines who can click "Approve / Reject" in Feishu. When left empty, **approvals are disabled on the Feishu side** (cards become reminders only and still require handling on the desktop) — this is an intentional fail-closed design.
   **Don't know your open_id?** Send `/whoami` to the bot in Feishu and it replies with your open_id; copy that into the allowlist (open_ids are scoped per app, so uses the value Xingyao sees).
@@ -186,24 +186,38 @@ python main.py
 ycode
 ```
 
-### 6. (Optional) Launch the GUI
-
-GUI mode is based on `pywebview` + a Vue 3 frontend. The built frontend output (`frontend/dist/`) is not committed to the repository, so build it first:
+Use `main.py` to run one-off tasks or start a background service from source:
 
 ```bash
-pip install pywebview
+python main.py -p "Summarize the project structure in the current directory"
+python main.py serve
+# Attach to the service from another terminal
+python main.py --attach
+python main.py --stop-daemon
+```
 
+Use `--prompt -` to read a one-off task from standard input and `--session <name>` to select the session. Run `python main.py --help` for all options.
+
+### 6. (Optional) Launch the GUI
+
+The Windows desktop app uses WebView2. Use Node.js 22.13+ (22.x) or 24+ to build the Vue frontend into `frontend/dist/`, then start the app from the repository root:
+
+```bash
 cd frontend
-npm install
+npm ci
 npm run build
 cd ..
 
 python gui_main.py
 ```
 
-> For frontend development, you can instead run `npm run dev` inside `frontend/` (Vite dev server on port 5173); `gui_main.py` prefers it when available. If neither is available the GUI cannot start; CLI mode is unaffected.
+For frontend development, run `npm run dev` in `frontend/`. `gui_main.py` prefers the Vite dev server on port 5173 when it is running. The app uses the background tray host by default. Run `python gui_main.py --single-process` for single-process debugging.
+
+To serve the dedicated mobile view from source, also run `npm ci` and `npm run build` in `frontend-mobile/`.
 
 ### 7. (Optional) Build the Windows installer
+
+Building requires PyInstaller and Inno Setup 6. After installing the Python dependencies, run `python -m pip install pyinstaller`.
 
 ```bash
 # Full build (GUI main installer + optional CLI components)
@@ -222,7 +236,7 @@ venv\Scripts\python build_release.py --rebuild-frontend
 venv\Scripts\python build_release.py --setup-only
 ```
 
-Artifacts land in `dist/`: `Y-code.exe` (GUI), `ycode.exe` (CLI), `XingYaoCode-{version}.exe` (main installer built with Inno Setup 6, version number included automatically), and `Y-code-cli-{version}.exe` (standalone CLI installer). See [docs/BUILD.md](docs/BUILD.md) for details.
+The executables are `dist/ycode/Y-code.exe` (GUI) and `dist/ycode/ycode.exe` (CLI). The installers are `XingYaoCode-{version}.exe` and `Y-code-cli-{version}.exe` under `dist/`. See the [Windows build guide](docs/BUILD.md).
 
 ## 📦 Install and Uninstall (Windows)
 
@@ -249,7 +263,7 @@ Uninstall from "Windows Settings → Apps → Installed apps → 星瑶Code" (or
 
 ## ⌨️ Slash Commands (CLI)
 
-Type these in the CLI input box (Tab completion supported). The desktop GUI only exposes the 13 commands that buttons cannot replace; see "Desktop Slash Commands" below.
+Enter these commands in the CLI input box. Use Tab for completion. See Desktop Slash Commands for the commands available in the desktop app.
 
 ### Sessions and history
 
@@ -258,21 +272,24 @@ Type these in the CLI input box (Tab completion supported). The desktop GUI only
 | `/help` | Show help for all commands |
 | `/session` | Open the full-screen session manager (Enter to switch, Del to delete, R/F2 to rename) |
 | `/session all` | List historical sessions across all directories |
+| `/session archive <name>` / `/session unarchive <name>` / `/session archived` | Archive or restore a session, or list archived sessions |
 | `/session rename <new_name>` | Rename the current session |
 | `/session delete <name>` | Permanently delete the specified session |
 | `/new` | Create and switch to a brand-new session |
 | `/undo` | Per-turn undo of file modifications (`list` / `preview` / `status` / `recover <operation_id>`; defaults to confirm N) |
 | `/checkpoint` | Checkpoint management (`list` to view, `restore <turn_id>` for a full-turn rollback) |
 | `/share [md\|html\|json]` | Export the current session (md by default) |
+| `/clear-history y` | Confirm clearing the current session's message history |
+| `/changes [N]` | Summarize file changes from the latest N turns (default 3) |
 
 ### Models and appearance
 
 | Command | Description |
 |------|------|
 | `/models` | Open the full-screen model manager |
-| `/effort` | Switch the current model's reasoning effort (low / high / max / default) |
+| `/effort [level]` | Show or set reasoning levels supported by the current model |
 | `/usage [date [end_date]]` | Token usage statistics (per model: today / last 7 days / last 30 days; accepts a date or range) |
-| `/theme [theme_name]` | List or switch terminal color themes (9 available) |
+| `/theme [theme_name]` | List or switch terminal color themes |
 
 ### Tools and extensions
 
@@ -280,23 +297,30 @@ Type these in the CLI input box (Tab completion supported). The desktop GUI only
 |------|------|
 | `/skills` | Open the skill selector (Space to toggle) |
 | `/skills list` | List all skills and their enabled state in the terminal |
+| `/skills refresh` | Rescan skill directories |
 | `/skills enable <short_id>` | Enable the specified skill |
 | `/skills disable <short_id>` | Disable the specified skill |
 | `/<short_id> [prompt]` | Explicitly force a specific skill to run a task |
 | `/plugins` | List installed in-process plugins |
 | `/plugins enable\|disable <name>` / `reload` | Enable / disable a plugin, or rescan the plugin directory |
+| `/plugins restore <name>` | Restore a removed built-in plugin |
 | `/mcp` | MCP service management (open / status / tools / enable / disable / reconnect / edit) |
+| `/hooks` | View and manage lifecycle hooks |
+| `/git` | Open the Git workbench |
 
 ### Tasks and plans
 
 | Command | Description |
 |------|------|
 | `/tasks` | List background tasks |
-| `/tasks tail <ID>` | Stream a task's log output |
+| `/tasks tail <ID>` | Show the latest log lines or subagent status |
 | `/tasks kill <ID>` | Terminate the specified background task |
 | `/plan` | Show the current task plan and per-item status |
 | `/plan pause` / `resume` / `cancel` | Pause / resume / cancel the plan |
 | `/plan retry <ID>` | Retry the specified plan item |
+| `/goal <goal> [--check command] [--rounds N]` | Start goal mode. Supports `status`, `stop`, `resume`, and `confirm` |
+| `/resume` | Check and resume the latest interrupted turn. Requires `resume.enabled` |
+| `/queue` | List, cancel, or clear queued messages |
 | `/worktree [list\|create\|remove\|prune]` | Git worktree management |
 
 ### Memory and diagrams
@@ -314,8 +338,13 @@ Type these in the CLI input box (Tab completion supported). The desktop GUI only
 | Command | Description |
 |------|------|
 | `/permission <confirm\|accept_edits\|auto_decision\|plan\|full>` | Switch permission level |
-| `/sandbox <on\|off>` | Toggle the sandbox (on = allow access outside the working directory) |
-| `/turns <10-1000>` | Set the maximum model turns per task (default 100) |
+| `/sandbox` | Show how permission modes affect workspace access |
+| `/whitelist` | Manage the project permission allowlist |
+| `/doctor [--json]` / `/doctor export` | Run diagnostics or export a diagnostic bundle |
+| `/turns <10-1000>` | Set the maximum model turns per task (default 200) |
+| `/persona` / `/shell` | Configure the persona or command shell |
+| `/open [path]` / `/paste-image [note]` | Open a path in the system or send a clipboard image |
+| `/update` | Check for, download, or install updates |
 | `/clear` | Clear the screen |
 | `/exit` | Quit |
 
@@ -328,18 +357,20 @@ Type these in the CLI input box (Tab completion supported). The desktop GUI only
 | Shortcut | Function |
 |--------|------|
 | `Enter` | Send message |
-| `Alt + Enter` | New line in the input box |
-| `Ctrl + C` | Clear the input box |
+| `Ctrl + N` | Insert a newline in the input box |
+| `Ctrl + C` | Clear idle input or interrupt the running turn |
+| `Ctrl + T` | Toggle the memory and task panel |
+| `Shift + Tab` | Cycle permission modes |
 | `Ctrl + D` | Quit |
 | `Tab` | Command / filename completion |
 
 ## 🖥️ Desktop Slash Commands
 
-The desktop app does not provide commands for actions that already have GUI buttons (model switching, themes, permissions, session management all go through the UI). It keeps only the 13 commands that need free-form text arguments and cannot be expressed as buttons. Typing `/` in the input box shows candidates; text starting with `/` that does not match the command table is sent as a normal message — for example, `/usr/bin explained` is not treated as a command.
+Type `/` in the input box to see the 13 built-in commands. Paired LAN nodes add commands such as `/<node>状态` (status) and `/<node>目录` (directories). Unmatched text is sent as a normal message.
 
 | Command | Description |
 |------|------|
-| `/goal <goal> [--check command] [--rounds N]` | Goal mode: iterate autonomously until achieved. `/goal status` to inspect, `/goal stop` to stop, `/goal resume` to resume |
+| `/goal <goal> [--check command] [--rounds N]` | Start goal mode. Supports `status`, `stop`, `resume`, and `confirm` |
 | `/agent <type> <task>` | Dispatch a subagent to run a task |
 | `/skill <name> [requirements]` | Look up an enabled skill and inject its body into the current turn |
 | `/remember <content>` | Append a rule or preference to long-term memory |
@@ -353,12 +384,12 @@ The desktop app does not provide commands for actions that already have GUI butt
 | `/commit [message]` | Stage all changes and show pending files; after confirmation run `/commit --yes [message]` to commit. Without a message it auto-generates "update N files" |
 | `/workflow <name> [JSON args]` | Run a workflow |
 
-`/goal` determines completion in three prioritized tiers: with `--check`, the command's exit code decides (trusted); without it, the model self-assesses by emitting `<goal-status>achieved</goal-status>` at the end of its reply, which requires human confirmation; if the `--rounds` limit is reached without success, the goal becomes "limit reached" and per-round summaries are printed. Goal state is persisted and can be resumed across sessions; `/goal stop` also interrupts the current turn.
+`/goal` determines completion in three prioritized tiers: with `--check`, the command's exit code decides (trusted); without it, the model self-assesses by emitting `<goal-status>achieved</goal-status>` at the end of its reply, which requires human confirmation; if the `--rounds` limit is reached without success, the goal becomes "limit reached" and per-round summaries are printed. Goal state is saved with the session and can be resumed there after a restart. `/goal stop` also interrupts the current turn.
 
 `/agent` and `/workflow` currently hand off to the model via prompt rather than calling tools directly: the command itself neither starts a subagent nor executes a workflow — it only writes the type, name, and arguments into the current turn's prompt so the model can invoke the corresponding tool.
 
 ## 🛠️ Built-in Tools
-Y-code registers 94 tools by default (`computer_action` is added when computer control is enabled, excluding the 5 dedicated tools from the iMOM project-locator plugin stack), grouped by purpose:
+The following tools are grouped by purpose. Availability depends on `YCODE_TOOL_PROFILE`, the runtime environment, model capabilities, permissions, and enabled extensions.
 
 ### Files and code (read-only)
 
@@ -389,14 +420,14 @@ Y-code registers 94 tools by default (`computer_action` is added when computer c
 |------|----------|
 | `fetch_url` | Fetch a web page or JSON (with SSRF protection) |
 | `fetch_image` | Safely download a web image (http/https only; png/jpg/gif/webp whitelist, 10MB cap) |
-| `search_news` | Web / news search (360 Search first, Bing RSS fallback) |
+| `search_news` | Web and news search (Baidu, 360 Search, Bing RSS, and optional DDGS fallback) |
 | `get_weather` | Current weather and short-term forecast for a city |
 | `hunyuan_generate_image` | Tencent Hunyuan text-to-image (multiple sizes, image-to-image, custom watermark) |
 | `tokenrhythm_generate_image` | TokenRhythm text-to-image with qwen-image-2.0 / wan2.7-image, 1–4 images per call |
 | `tokenrhythm_edit_image` | TokenRhythm image-to-image: one source image plus an instruction |
 | `tokenrhythm_generate_video` | TokenRhythm text-to-video / image-to-video: 2–30s, 480P / 720P / 1080P, billed per second |
 
-> The three TokenRhythm tools require enabling the `tokenrhythm_image` / `tokenrhythm_video` plugins and configuring the matching provider key (off by default).
+The `tokenrhythm_image` and `tokenrhythm_video` plugins supply these tools. Calls require a configured provider API key.
 
 ### Sessions and memory
 
@@ -405,6 +436,7 @@ Y-code registers 94 tools by default (`computer_action` is added when computer c
 | `session_manage` | Session maintenance (list / create / rename / delete / archive / move workdir / clear / compress / checkpoints / undo records) |
 | `session_export` | Export a session to md / html / json |
 | `search_sessions` | Full-text search across sessions, including compressed-away early messages |
+| `read_session_by_id` | Read paginated history by stable session ID |
 | `search_conversations` | Search sessions by name or content |
 | `recall_history` | Pull back earlier messages that were compressed out of the current session |
 | `read_project_profile` | Read a project profile (stack / decisions / constraints / pitfalls / preferences / task log) |
@@ -419,7 +451,7 @@ Y-code registers 94 tools by default (`computer_action` is added when computer c
 | `plan_retry` | Reset a failed item to pending and dispatch it again |
 | `plan_finish` | Finish a plan item taken over by the main agent (actually runs its verification command) |
 | `plan_resume_takeover` | Resume a plan item that timed out and moved to the main agent |
-| `run_subagent` | Start an auxiliary agent (5 built-in types plus custom subagents) |
+| `run_subagent` | Start a built-in or custom subagent |
 | `manage_task` | Inspect / wait on / kill background tasks and background subagents |
 | `dispatch_task` / `dispatch_batch` | Secretary dispatch (single / batch, with intra-batch dependencies) |
 | `list_dispatches` / `get_dispatch_result` | Review the dispatch ledger and results |
@@ -454,13 +486,15 @@ Y-code registers 94 tools by default (`computer_action` is added when computer c
 | `feishu_manage` | Configure the Feishu channel, validate credentials, check connection status |
 | `lan_manage` | LAN phone-remote service status, start/stop |
 | `mcp_add_server` / `mcp_remove_server` / `mcp_set_enabled` / `mcp_list_servers` | Add/remove MCP servers, enable/disable, list (keys masked) |
+| `lan_peer_list` / `lan_peer_inspect` / `lan_peer_manage` | List, inspect, and manage paired LAN nodes |
+| `lan_peer_send` / `lan_peer_poll` / `lan_peer_approve` | Dispatch remote tasks, check status, and handle approvals |
 
 ### Computer control and system (Windows-only parts noted)
 
 | Tool | Function |
 |------|----------|
 | `computer_control` | Computer-control run control (status / pause / resume / emergency stop / browser options) |
-| `computer_action` | Single-step action and observation on a browser or the desktop (element refs first, `sequence` batching and conditional waits; registered only when computer control is enabled) |
+| `computer_action` | Browser or desktop observation and interaction, with element references, `sequence` batching, and conditional waits. Availability is determined per turn |
 | `browser_pane` | Open / navigate / back-forward / reload the embedded browser pane |
 | `browser_set_viewport` | Set the project browser resolution (375×667 for mobile pages, 1440×900 for desktop) |
 | `screenshot_capture` | Capture the screen (full or region) to a local file |
@@ -475,8 +509,9 @@ Y-code registers 94 tools by default (`computer_action` is added when computer c
 
 | Tool | Function |
 |------|----------|
-| `office_read` | Read xlsx / xlsm / docx / pptx / pdf and convert to structured Markdown |
+| `office_read` | Read XLSX / XLSM / DOCX / PPTX / PDF as structured Markdown. Legacy DOC requires Microsoft Word on Windows |
 | `office_write` | Generate a standard Excel file (header styling, zebra rows, frozen header, autofilter, print layout) |
+| `office_word_edit` | Edit text, paragraphs, comments, or table rows in existing DOC / DOCX files using Microsoft Word on Windows. Backup and verification are enabled by default |
 | `novel_init` | Initialize a novel project (directory tree, project marker, 7 writing subagents, reference material) |
 | `novel_status` | Novel project status (chapters written, total words, today's words, next chapter, foreshadow count) |
 | `novel_outline` | Read volume-outline sections by unit / scope (outline stage / writing stage / table of contents) |
@@ -484,21 +519,23 @@ Y-code registers 94 tools by default (`computer_action` is added when computer c
 | `novel_wordcount` | Count visible body words with the shared measurement |
 | `novel_audit` | Deterministic novel health check (tracking gaps, overdue foreshadowing, short chapters, missing outlines, AI patterns) |
 
-> The built-in "iMOM manufacturing system locator" plugin separately provides five tools: `imom_register_project` / `imom_list_projects` / `imom_use_project` / `imom_build_index` / `imom_locate`. They perform four-layer page → Controller → SqlMapping localization for iMOM/MES project code and are useful in iMOM-related projects.
-
 ## 🧠 Subagents and the Plan System
 
 ### Subagents
 
-Start auxiliary agents through the `run_subagent` tool. Five built-in types:
+Use `run_subagent` to start a subagent. The table shows base timeouts. Plan stages, background runs, and explicit settings can adjust the effective budget.
 
 | Type | Purpose | Default timeout |
 |------|------|---------|
-| `explore` | Read-only exploration (prefer it for explorations expected to exceed 3 tool calls) | 240s |
-| `implement` | Modify code | 600s |
-| `test` | Run tests and locate failures | 480s |
-| `review` | Read-only review | 300s |
-| `general` | General-purpose tasks | 600s |
+| `explore` | Read-only code and file exploration | 300s |
+| `operate` | Local commands, skill scripts, and evidence gathering | 900s |
+| `implement` | Modify code | 900s |
+| `test` | Run tests and locate failures | 900s |
+| `review` | Read-only review | 420s |
+| `browser` | Browser and web tasks with the parent session's model | 300s |
+| `general` | General-purpose tasks, including MCP tools | 900s |
+
+When a plan item omits its role, `plan` picks `operate`, `build` picks `implement`, and `review` picks `review`. Use `force_general=true` when the plan item needs the general role's tools. Subagents inherit the originating session's permission mode.
 
 **Custom subagents**: Create a Markdown file under `~/.ycode/agents/*.md` (user level) or `<cwd>/.ycode/agents/*.md` (project level) with frontmatter fields: `name` / `description` / `when_to_use` / `base_type` / `model` / `allowed_tools`.
 
@@ -529,12 +566,12 @@ For multi-step tasks (more than 3 subtasks after decomposition), create an execu
 | `confirm` (default) | Queries pass automatically; any modification, deletion, or execution change is asked first |
 | `accept_edits` | Queries plus ordinary edits and builds pass automatically; deletions, dependency installs, process termination, Git commit/push, and other sensitive operations are still asked |
 | `auto_decision` | Permission requests and clarifying questions are evaluated automatically by the decision model (JEV); falls back to user confirmation when unconfigured or high-risk |
-| `plan` | Only reads, read-only queries, plan metadata, and user clarifications are allowed; modifications and deletions are rejected outright with no authorization bypass |
-| `full` | All non-catastrophic operations inside the sandbox pass automatically; access outside the sandbox depends on the sandbox toggle |
+| `plan` | Allows read-only operations across workspace boundaries, plan metadata updates, and clarifying questions. Writes, deletions, and other changes are rejected |
+| `full` | Allows ordinary operations inside and outside the workspace. Installation directory protections, credential protections, and hard denials still apply |
 
 ### Sandbox mode
 
-`/sandbox off` (default): accessing outside the current working directory requires confirmation. `/sandbox on`: out-of-sandbox access to non-credential paths passes automatically. Sandbox confirmations offer "Allow this time", "Reject", and "Allow out-of-sandbox access for this task". Task authorization is bound to the task ID, survives interface switches, and is not shared across parallel tasks; it clears when the task is deleted or the app restarts.
+Workspace access in the desktop app and CLI follows the current permission mode. `confirm`, `accept_edits`, and `auto_decision` restrict access to the workspace by default and may prompt for one-time or task-scoped access outside it. `plan` can read across directories, while `full` allows ordinary operations across directories. New regular and project chats in the desktop app inherit the current mode. Existing sessions restore their saved modes.
 
 ### Project allowlist
 
@@ -594,6 +631,7 @@ Four memory types, modeled on Claude's memory pattern:
 - Config file: `~/.ycode/mcp.json`
 - Lazy connection: started on first use, with an independent asyncio event loop on a daemon thread
 - Timeouts: 10s to connect, 60s per tool call
+- Manage local stdio servers in the desktop MCP sidebar. LAN and cloud relay MCP are separate remote entry points with their own access tokens. See the [relay deployment guide](relay_server/deploy/README.md).
 
 ### Full-screen CLI configurator
 `/mcp` opens the configurator with 10+ preset templates. Pick one and fill in the fields as prompted — no manual JSON editing:
@@ -617,7 +655,7 @@ Built on `SKILL.md` files that are injected into the system prompt and influence
 2. Global compatibility: `~/.agents/skills/` (scanned only if it already exists)
 3. Project level: explicitly configured via `skill_search_paths` in `config.json`
 
-**Built-in skills ship with the installer**: The bundled `skills/` are released to `~/.ycode/skills/` on first launch and enabled by default. **Built-in skills that have been released and never modified by the user upgrade automatically with new versions**; anything the user modified is preserved, and anything the user deleted stays deleted.
+The installer extracts bundled `skills/` to the user skills directory on first launch. `tokenrhythm-image`, `tokenrhythm-account`, and `tokenrhythm-image-api` start disabled. Other bundled skills are enabled on first extraction. Upgrades refresh unmodified bundled skills and preserve user edits and deletions.
 
 **Deletion**: the trash button at the end of each row deletes the skill directory after double confirmation, removes it from the active list, and clears its fingerprint cache. Sources inside the installer are refused, as are symlinked or out-of-root paths.
 
@@ -654,11 +692,10 @@ plugins/<plugin_name>/          # Built-in plugins (shipped with the repo)
 | Plugin | Location | Function |
 |------|------|------|
 | Hunyuan text-to-image | Repo `plugins/hunyuan_image/` | Tencent Hunyuan text-to-image; data is compiled into the PYZ. The key is read only from the `HUNYUAN_API_KEY` environment variable and never stored in code; the tool reports a clear error when unconfigured |
-| TokenRhythm image / video | Repo `plugins/tokenrhythm_image/`, `plugins/tokenrhythm_video/` | Text-to-image (qwen-image-2.0 / wan2.7-image), image editing, and text/image-to-video (wan3.0-video, billed per second); enable in the plugin page and configure the provider key — off by default |
-| Office documents | Repo `plugins/office/` | `office_read` / `office_write`: read xlsx / docx / pptx / pdf and generate standard-format Excel |
+| TokenRhythm image / video | Repo `plugins/tokenrhythm_image/`, `plugins/tokenrhythm_video/` | Text-to-image (qwen-image-2.0 / wan2.7-image), image editing, and text/image-to-video (wan3.0-video, billed per second). Calls require a configured provider API key |
+| Office documents | Repo `plugins/office/` | `office_read` reads common office formats, `office_write` creates Excel files, and `office_word_edit` edits existing Word files on Windows, including transparently encrypted documents that Microsoft Word can open directly. Encryption after saving depends on the local encryption environment |
 | Novel workspace | Repo `plugins/novel_workspace/` | Six tools: `novel_init` / `status` / `outline` / `track` / `wordcount` / `audit` |
 | Windows system tools | Repo `plugins/windows_tools/` | List / kill processes, read / write clipboard text, read-only registry, system notification (Windows only) |
-| iMOM locator | `~/.ycode/plugins/imom_locator/` (user level) | Multi-project code localization for iMOM/MES: dynamic publish discovery, system identification, page index building, and millisecond-level lookup |
 
 > User-level plugins live in `~/.ycode/plugins/<plugin_name>/`; a plugin with the same name overrides the built-in/repository version.
 > The trash button on the plugins page physically deletes user-level plugins, or soft-removes built-in plugins (recorded in the removed list without deleting bundled files; restorable from the "Removed" view or via `/plugins restore`). The phone remote API blocks deletion, toggling, and restoration.
@@ -675,13 +712,17 @@ xingyao-y-code/
 ├── system_prompt.md         # System prompt (CLI)
 ├── system_prompt_gui.md     # System prompt (GUI)
 ├── system_prompt_secretary_gui.md  # System prompt (secretary sessions)
-├── core/                    # Core modules (144 Python modules)
+├── core/                    # Core shared by the CLI, desktop app, and services
 │   ├── version.py           # Version number (single source of truth)
 │   ├── agent_service.py     # Conversation service (shared by CLI/GUI)
 │   ├── harness/             # Main-agent kernel (state machine / journal / tool pipeline / resume policy)
 │   ├── computer/            # Computer control (browser channel / desktop UIA / element locating / settings)
 │   ├── cloud_relay/         # Cloud relay client and portal
-│   ├── serve/               # LAN services and metrics
+│   ├── serve/               # Background daemon and CLI attachment
+│   ├── gateway_server.py   # Local gateway
+│   ├── ui_shell.py          # Desktop window and tray lifecycle
+│   ├── lan_peers.py         # LAN peer collaboration
+│   ├── a2a_bridge.py        # A2A task bridge
 │   ├── workflows/           # Workflow parsing, execution, and ledger
 │   ├── automation/          # Scheduled automation tasks and triggers
 │   ├── hooks/               # Lifecycle hooks
@@ -701,7 +742,6 @@ xingyao-y-code/
 │   ├── memory.py            # SQLite session memory + checkpoints
 │   ├── memory_compressor.py # Memory compression (segmented / insert mode)
 │   ├── memory_kairos.py     # Long-term memory + dream consolidation
-│   ├── memory_compression.py# Compression policy config
 │   ├── cache_keepalive.py   # Prompt-cache keepalive
 │   ├── idle_maintenance.py  # Idle watermark maintenance and pre-compression
 │   ├── project_profile.py   # Project profile
@@ -749,7 +789,7 @@ xingyao-y-code/
 │   │   └── utils/
 │   ├── package.json
 │   └── vite.config.ts
-├── frontend-mobile/        # Phone pages (served by the relay service)
+├── frontend-mobile/        # Mobile browser UI for LAN and cloud relay
 ├── relay_server/           # Relay server (device registration / own tokens / static assets)
 ├── pets/                   # Bundled desktop pet packs (frame sequences)
 ├── site_admin/             # Website admin (site info and download package management)
@@ -759,14 +799,12 @@ xingyao-y-code/
 ├── vendor/ripgrep/         # Bundled ripgrep
 ├── vendor/mermaid/         # Bundled Mermaid rendering assets
 ├── assets/                 # CHANGELOG, icons, and other packaging assets
-├── packaging/              # Packaging helpers
 ├── scripts/                # Maintenance scripts
-├── tests/                  # pytest test cases (394 files)
+├── tests/                  # Python backend, integration, and regression tests
 ├── docs/                   # Documentation
 │   ├── BUILD.md            # Build documentation
 │   ├── all_features.md     # Full feature documentation
-│   ├── module_map.md       # Module map
-│   └── superpowers/        # Design and planning documents
+│   └── module_map.md       # Module map
 ├── build_release.py        # Windows release build pipeline
 ├── publish_release.py      # Release upload script
 ├── ycode.spec              # PyInstaller spec for both entry points
@@ -780,9 +818,9 @@ xingyao-y-code/
 
 ## ⚙️ Configuration Reference
 
-Config file location: `~/.ycode/config.json`. A fresh install starts with a clean, empty config; users add providers through the GUI model page's "Add provider" or the CLI `/models` preset catalog. Source developers can also run `cp config.example.json config.json` and edit it.
+`config.json` lives in the user data directory (`~/.ycode/` by default, or `YCODE_DATA_DIR` when set). Add providers through the desktop model page or CLI `/models`. See [config.example.json](config.example.json) for manual setup.
 
-### Full configuration
+### Example configuration
 
 ```json
 {
@@ -812,13 +850,20 @@ Config file location: `~/.ycode/config.json`. A fresh install starts with a clea
     "precompress_ratio": 0.85,
     "idle_maintenance_seconds": 240
   },
-  "providers": [...],
+  "providers": [],
   "theme": "cyan",
   "permission_mode": "confirm",
-  "allow_outside_workspace": false,
   "command_shell": "auto",
   "skill_search_paths": [],
-  "prompt_cache_keepalive_seconds": 120
+  "prompt_cache_keepalive_seconds": 120,
+  "shell_env_policy": {
+    "exclude_sensitive": true,
+    "inherit": "all"
+  },
+  "expose_mcp_admin_tools": false,
+  "resume": { "enabled": false },
+  "pet_skin_id": "xingyao",
+  "route_request_overrides": []
 }
 ```
 
@@ -834,15 +879,14 @@ Config file location: `~/.ycode/config.json`. A fresh install starts with a clea
 | `subagent_enabled` | Global subagent switch: `false` disables subagent dispatch and plan orchestration tools (plan_write/plan_update); all subtasks are done directly by the main agent (default `true`) |
 | `memory_compression` | Memory compression parameters (`insert_mode` insert-mode compression, `idle_maintenance_seconds` idle-maintenance trigger seconds (0 disables), `precompress_ratio` pre-compression watermark) |
 | `providers` | List of model providers |
-| `theme` | Terminal color theme (9 available) |
+| `theme` | Terminal color theme |
 | `permission_mode` | Permission mode (confirm / accept_edits / auto_decision / plan / full) |
-| `allow_outside_workspace` | Sandbox toggle |
 | `command_shell` | Default command interpreter (auto / pwsh / powershell / cmd; the GUI "System settings" page restricts choices to what is installed) |
 | `skill_search_paths` | Skill search paths (project level) |
 | `prompt_cache_keepalive_seconds` | DeepSeek / Kimi / GLM / Qwen prefix cache keep-alive interval (default 120; 0 disables; minimum 60) |
+| `resume.enabled` | Enables manual resumption of interrupted turns. Disabled by default |
 | `shell_env_policy` | Child-process environment policy: `exclude_sensitive` strips `*KEY*` / `*SECRET*` / `*TOKEN*` / `*PASSWORD*` by default (set `false` to pass everything through); also supports `inherit` / `exclude` / `include_only` / `set` |
 | `expose_mcp_admin_tools` | Whether to send MCP admin tool schemas to the model (default `false`, saves ~500 tokens per turn) |
-| `resume` | Resume-after-interruption switch (default `{"enabled": false}`) |
 | `pet_skin_id` | Active desktop pet pack ID (restart the pet process to apply) |
 | `route_request_overrides` | Rewrite request headers / body per host (for gateways that require specific headers or thinking fields) |
 
@@ -850,8 +894,8 @@ Config file location: `~/.ycode/config.json`. A fresh install starts with a clea
 
 Besides `config.json`, Xingyao can read `~/.ycode/config.toml` as a **read-only overlay**, making it easy to follow the TOML conventions of tools like Codex / Kimi CLI or migrate config fragments:
 
-- **Read effects**: `config.toml` is deep-merged over `config.json`, with TOML keys taking priority (final precedence: command-line arguments > config.toml > config.json > built-in defaults).
-- **Writes always go to JSON**: Save paths such as the GUI and `/config` only write `config.json` and never generate or rewrite TOML. If a saved key is also overridden by TOML, you are warned that "the save succeeded but the effective value still comes from TOML".
+- At read time, `config.toml` is deep-merged over `config.json`. TOML takes priority for matching keys. Managed policy then constrains managed settings where configured.
+- Settings are saved to `config.json`. A key also defined in TOML continues to take its value from TOML on the next read.
 - **Fault tolerance**: TOML syntax errors or read failures only warn and fall back to plain JSON — they never block startup; automatically ignored on Python < 3.11.
 - **Trade-off to note**: TOML values solidify into `config.json` after one write operation, so deleting the TOML afterward will not roll them back (edit the JSON back manually or delete the keys and reconfigure).
 
@@ -879,7 +923,6 @@ Files under `~/.ycode/`:
 | `ycode_gui.db` | GUI session database (invisible to the CLI) |
 | `active_skills.json` | List of enabled skills |
 | `mcp.json` | MCP service configuration |
-| `system_prompt.md` | User-level system prompt override |
 | `memory/` | Long-term memory (logs / user / feedback / project / reference) |
 | `self/` | Self model built by self-evolution |
 | `skills/` | User-level skills |
@@ -896,10 +939,10 @@ Files under `~/.ycode/`:
 ## 🧪 Running Tests
 
 ```bash
-pytest
+python -m pytest
 ```
 
-Tests cover 394 module files, including agent_turn_e2e, harness (models/journal/runtime/request fingerprinting/tool pipeline), cancellation, config, memory_kairos, permission_broker, plan, task_scheduler, subagent_registry, tools, setup_engine, and uninstall_engine.
+Run `npm test` separately in `frontend/` and `frontend-mobile/` for their test suites. Python tests cover the harness, model requests, sessions and memory, permissions, the desktop bridge, remote connections, extensions, and installation.
 
 ### Manual smoke tests for computer control (never part of pytest)
 
@@ -924,6 +967,7 @@ Manual acceptance matrix: first login and restart persistence with a dedicated E
 
 - `config.json`, `ycode.db`, `active_skills.json`, and `mcp.json` are listed in `.gitignore` and will not be committed.
 - Never write real API keys into source code or the README.
+- The credential layer protects model keys saved through settings. Windows uses DPAPI. Other platforms prefer a system keyring and can fall back to local Fernet encryption when no keyring backend is available.
 - If you accidentally commit a key, reset it on the corresponding platform immediately.
 - The uninstall wizard (GUI) cleans desktop shortcuts, user/system PATH entries, and HKCU/HKLM uninstall registry entries according to the install scope (supporting both new and legacy names), and can optionally keep or delete the `~/.ycode` user configuration.
 

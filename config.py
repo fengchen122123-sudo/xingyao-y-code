@@ -9,7 +9,13 @@ import time
 import traceback
 from copy import deepcopy
 
-from core.credentials import DPAPI_PREFIX, KEYRING_PREFIX, protect_secret, unprotect_secret
+from core.credentials import (
+    DPAPI_PREFIX,
+    KEYRING_PREFIX,
+    PROTECTED_PREFIXES,
+    protect_secret,
+    unprotect_secret,
+)
 from core.managed_policy import (
     apply_managed_policy,
     enforce_managed_writes,
@@ -39,7 +45,7 @@ def _transform_api_keys(data, transform):
 
 
 def _is_protected_secret(value) -> bool:
-    return isinstance(value, str) and value.startswith((DPAPI_PREFIX, KEYRING_PREFIX))
+    return isinstance(value, str) and value.startswith(PROTECTED_PREFIXES)
 
 
 def _is_unreadable_protected_secret(value) -> bool:
@@ -438,7 +444,7 @@ def _read_json_with_backup(path, default=None):
                 and any(
                     isinstance(provider, dict)
                     and provider.get("api_key")
-                    and not str(provider["api_key"]).startswith((DPAPI_PREFIX, KEYRING_PREFIX))
+                    and not str(provider["api_key"]).startswith(PROTECTED_PREFIXES)
                     for provider in raw_data.get("providers", [])
                 )
             ):

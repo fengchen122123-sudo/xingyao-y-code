@@ -271,7 +271,7 @@ const CAPTCHA_REGION = 'cn';
 const CAPTCHA_ELEMENT = '#tr-aliyun-captcha';
 const CAPTCHA_BUTTON = '#tr-send-code-btn';
 
-const DEFAULT_INVITE_CODE = 'rf_tr_WXK47U';
+const DEFAULT_INVITE_CODE = 'rf_tr_HPYXYF';
 
 const tab = ref<LoginTab>('sms');
 

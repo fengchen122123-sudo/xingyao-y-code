@@ -1,7 +1,7 @@
 ---
 name: baoyu-markdown-to-html
-description: 将 Markdown 转换为带微信兼容主题的精美 HTML。支持代码高亮、数学公式、Mermaid（经无头 Chrome 渲染为 PNG）、PlantUML、脚注、提示块、信息图，以及可选的普通外链底部引用。适用于用户提出 "markdown to html"、"convert md to html"、"md 转 html"、"微信外链转底部引用"，或需要由 markdown 输出带样式 HTML 的场景。技能名 baoyu-markdown-to-html。
-triggers: markdown 转 html,公众号排版,html 转换
+description: Use when 用户需要把 Markdown 转成带微信兼容主题的 HTML 输出且不走 gzh-design 时，如「markdown to html」「convert md to html」「md 转 html」「微信外链转底部引用」。公众号排版、一键排版用 gzh-design。
+triggers: markdown 转 html,md 转 html,html 转换,外链转底部引用
 version: 1.117.3
 metadata:
   openclaw:
@@ -25,6 +25,13 @@ metadata:
 3. **批量提问**：如果该工具支持一次调用提出多个问题，则把所有适用问题合并为一次调用；如果只支持单题，则按优先级顺序逐个提问。
 
 下文中出现的具体 `AskUserQuestion` 均为示例 —— 在其他运行时中请替换为本地等价工具。
+
+> **星瑶适配**
+>
+> - 在星瑶里用 `ask_user` 替代 `AskUserQuestion`。
+> - `ask_user` 一次只问 1 个问题，原文“一次问 N 个问题”的地方改为按顺序逐个问：先问必填项，已选预设或配置文件已给出答案的项跳过。
+> - 每个问题 options 最多 3 个：候选超过 3 个时，把最常用的 2~3 个放进 options，完整候选列表写在 question 文字里，用户可直接文字回复其他项；或先问类别再问具体项。
+> - 不要因为拆成逐个提问就省略原文要求确认的内容。
 
 ## 脚本目录
 
@@ -98,6 +105,12 @@ metadata:
 - `https://mp.weixin.qq.com/...` 链接保持为直接链接，不会被移到文末。
 - 链接文字与 URL 相同的裸链接保持内联。
 
+### Step 1.6：Mermaid / 无头 Chrome 预检
+
+仅当输入包含 ` ```mermaid ` 代码块且未指定 `--no-mermaid` 时执行。转换前确认系统存在可用的 Chrome/Chromium/Edge，并验证它能以无头模式启动、建立 CDP 连接；只找到浏览器可执行文件不等于渲染可用。
+
+预检失败或实际渲染失败时，必须如实告知用户失败事实与已知原因，不得声称已生成 PNG。使用 `--no-mermaid` 保留 Mermaid 源码（输出 `<pre class="mermaid">` 兜底），或让用户选择暂停转换、安装/修复浏览器后重试。不得伪造 PNG、虚报图片路径或用无关缓存图片充当结果；也不要把 `diagram_manage` 说成能够直接产出 PNG，使用其他工具前必须核实其实际产物。
+
 ### Step 2：转换
 
 ```bash
@@ -106,7 +119,7 @@ ${BUN_X} {baseDir}/scripts/main.ts <markdown_file> --theme <theme> [--cite]
 
 ### Step 3：报告结果
 
-显示 JSON 结果中的输出路径。如果创建了备份，请一并提及。
+显示 JSON 结果中的输出路径。如果创建了备份，请一并提及。包含 Mermaid 时，还要分别报告成功渲染、使用缓存和回退保留源码的数量；渲染失败必须明确列出，不能只报告 HTML 转换成功。
 
 ## 用法
 

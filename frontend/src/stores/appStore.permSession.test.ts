@@ -98,27 +98,29 @@ it('项目新会话首条消息把会话权限档位提交给后端', async () =
   expect(send.mock.calls[0][5]).toBe('plan');
 });
 
-it('从完全访问会话新建自由对话或项目对话时，默认重置为变更前确认模式', async () => {
+it.each([
+  ['自由对话', 'GLOBAL', 'full'],
+  ['项目对话', 'E:\\project', 'plan'],
+  ['项目对话', 'E:\\project', 'accept_edits'],
+  ['自由对话', 'GLOBAL', 'auto_decision'],
+  ['自由对话', 'GLOBAL', 'confirm'],
+] as const)('新建%s（%s）时继承当前档位 %s 并随首条消息提交', async (_label, workdir, mode) => {
   const send = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
   mockBridgeApi({ send_user_message: send });
   const store = useAppStore();
-  store.currentSessionName = 'session-full';
-  store.permissionMode = 'full';
-  store._captureRuntime('session-full');
+  // 同一分组下的旧草稿可能缓存了不同档位。
+  store.pendingWorkdir = workdir;
+  store._getSessionRuntime('').permMode = mode === 'confirm' ? 'plan' : 'confirm';
+  store.currentSessionName = 'session-source';
+  store.workdir = workdir === 'GLOBAL' ? '' : workdir;
+  store.currentWorkdirLabel = workdir === 'GLOBAL' ? '对话' : 'project';
+  await store.setPermissionMode(mode);
 
-  await store.createGlobalSession();
-  expect(store.permissionMode).toBe('confirm');
-  expect(store._getSessionRuntime('').permMode).toBe('confirm');
+  await store.createSessionSmart();
+  expect(store.permissionMode).toBe(mode);
+  expect(store._getSessionRuntime('').permMode).toBe(mode);
 
-  store.currentSessionName = 'session-full';
-  store._bindSessionRuntime('session-full');
-  expect(store.permissionMode).toBe('full');
-
-  await store.createSessionInGroup('E:\\project');
-  expect(store.permissionMode).toBe('confirm');
-  expect(store._getSessionRuntime('').permMode).toBe('confirm');
-
-  await store.sendMessage('新项目首条消息');
+  await store.sendMessage('新会话首条消息');
   expect(send).toHaveBeenCalledTimes(1);
-  expect(send.mock.calls[0][5]).toBe('confirm');
+  expect(send.mock.calls[0][5]).toBe(mode);
 });

@@ -6,6 +6,7 @@ API_PROTOCOLS = (
     {"id": "openai", "label": "Chat Completions (/chat/completions)", "path": "/chat/completions"},
     {"id": "responses", "label": "Responses (/responses)", "path": "/responses"},
     {"id": "gemini", "label": "Gemini Native (/v1beta/models/...)", "path": "/v1beta/models/{model}:streamGenerateContent"},
+    {"id": "mmsp", "label": "MMSP (/stream)", "path": "/stream"},
 )
 
 
@@ -82,6 +83,18 @@ PRESET_PROVIDERS = (
         "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
         "protocol": "openai",
     },
+    {
+        "id": "penguin-go",
+        "name": "Penguin Go",
+        "base_url": "https://go.penguin.ooo/api/v1",
+        "protocol": "mmsp",
+    },
+    {
+        "id": "gemini",
+        "name": "Google Gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "protocol": "gemini",
+    },
 )
 
 
@@ -107,8 +120,18 @@ def validate_protocol(protocol: str) -> str:
     return protocol
 
 
+def model_probe_payload(protocol: str, max_tokens: int) -> dict:
+    """MMSP 的输出上限包含思考，极小上限可能使上游拒绝探测请求。"""
+    payload = {"messages": [{"role": "user", "content": "ping"}]}
+    if protocol != "mmsp":
+        payload["max_tokens"] = max_tokens
+    return payload
+
+
 def provider_route_name(protocol: str, model_name: str) -> str:
     validate_protocol(protocol)
+    if protocol == "mmsp":
+        return model_name if model_name.startswith("mmsp/") else f"mmsp/{model_name}"
     if model_name.startswith(("openai/", "anthropic/", "gemini/")):
         return model_name
     prefix = "openai" if protocol == "responses" else protocol

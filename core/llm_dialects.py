@@ -24,7 +24,7 @@ _REASONING_FIELD_PROVIDERS = ("anthropic", "deepseek", "moonshot")
 
 _KIMI_NAME_RE = re.compile(r"(?:^|[^a-z0-9])k(?:2|3)(?:[._-]\d+)*(?=$|[^a-z0-9])")
 _GPT_NAME_RE = re.compile(r"(?:^|[^a-z0-9])(?:gpt-[3456]|o[134](?:-|$)|codex)")
-_TRANSPORT_PREFIXES = ("openai/", "anthropic/", "responses/", "gemini/")
+_TRANSPORT_PREFIXES = ("openai/", "anthropic/", "responses/", "gemini/", "mmsp/")
 
 
 def _strip_protocol_prefix(model_name):
@@ -699,6 +699,8 @@ def _keepalive_lane_disabled_by_evidence(model_name, api_base):
 
 
 def _supports_cache_keepalive(model_name, api_base="", model_cfg=None):
+    if str(model_name).startswith("mmsp/"):
+        return False
     supported = (
         _is_kimi_family(model_name, api_base)
         or _is_deepseek_family(model_name, api_base)
@@ -1176,6 +1178,9 @@ def _strip_media_and_merge(
         else:
             cleaned_msg = {"role": role, "content": str(content) if content is not None else ""}
 
+        if role == "assistant" and str(model_name).startswith("mmsp/") and "_mmsp" in msg:
+            cleaned_msg["_mmsp"] = msg["_mmsp"]
+
         # 保留工具链和 provider 原生推理字段，避免工具轮次破坏签名思考块。
         if "tool_calls" in msg and msg["tool_calls"]:
             raw_tool_calls = msg["tool_calls"]
@@ -1241,6 +1246,7 @@ def _strip_media_and_merge(
                 "reasoning_content" not in fixed[-1] and
                 "thinking_blocks" not in msg and
                 "thinking_blocks" not in fixed[-1] and
+                "_mmsp" not in msg and "_mmsp" not in fixed[-1] and
                 not isinstance(msg["content"], list) and
                 not isinstance(fixed[-1]["content"], list)
             )
@@ -1634,6 +1640,11 @@ def _builtin_default_max_tokens(model_name, api_base=""):
         return 192000
     if "gemini-4" in model:
         return 65536
+    if model.startswith("gemini-"):
+        from core.model_spec_table import lookup_model_spec
+        _, output = lookup_model_spec(model)
+        if output is not None:
+            return output
     if (
         "gpt-6.1" in model
         or "gpt-6.2" in model
@@ -1698,6 +1709,18 @@ def _provider_request_options(
         raise ValueError(f"未找到模型配置: {model_id}")
 
     cfg_max_tokens = model_cfg.get("max_tokens")
+    if str(model_name).startswith("mmsp/"):
+        result = {"max_tokens": int(cfg_max_tokens) if cfg_max_tokens is not None
+                  else _builtin_default_max_tokens(model_name, api_base)}
+        capability = get_reasoning_capability(model_name)
+        if capability.kind not in ("hidden", "fixed"):
+            choice = _configured_reasoning_choice(model_cfg, capability)
+            if choice != "default":
+                result["reasoning_effort"] = {"off": "none", "on": "high"}.get(choice, choice)
+        if _is_gemini_family(model_name, api_base):
+            # MMSP 将思考强度与可展示的摘要分开控制，默认档同样需要请求摘要。
+            result["thinking_summary"] = result.get("reasoning_effort") != "none"
+        return result
     cfg_thinking_budget = model_cfg.get("thinking_budget")
     cfg_enable_thinking = model_cfg.get("enable_thinking")
     has_reasoning_choice = bool(str(model_cfg.get("reasoning_choice") or "").strip())
@@ -1705,7 +1728,6 @@ def _provider_request_options(
         isinstance(cfg_enable_thinking, bool)
         or bool(str(model_cfg.get("reasoning_effort") or "").strip())
     )
-    from core.reasoning_capabilities import get_reasoning_capability
     configured_capability = get_reasoning_capability(model_name)
     has_registered_reasoning = configured_capability.kind != "hidden"
 

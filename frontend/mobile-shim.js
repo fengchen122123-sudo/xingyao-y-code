@@ -158,25 +158,31 @@
   );
   var usedToken = token;
   // 云中转的完整桌面 UI / 独立移动端：服务器注入 __ycRelayDevice，直接连网关 relay。
+  // 非 relay 页面（如直连 LAN / demo）不会注入 __ycRelayDevice，禁止读取同源遗留的 yc-relay-device。
   // 注入值有一个坑：SPA 子路由刷新时服务端会把路由名当设备号注入（/m/convo）。
   // 设备号是 UUID，注入值不像 UUID 就回退到上次记住的 UUID，否则刷新后连接的是假设备。
   var DEVICE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  var injectedDevice = window.__ycRelayDevice || '';
+  var isRelayPage = typeof window.__ycRelayDevice === 'string';
+  var injectedDevice = isRelayPage ? window.__ycRelayDevice : '';
   var rememberedDevice = '';
   var rememberedPrefix = '';
-  try {
-    rememberedDevice = window.localStorage.getItem('yc-relay-device') || '';
-    rememberedPrefix = window.localStorage.getItem('yc-relay-prefix') || '';
-    if (DEVICE_RE.test(injectedDevice)) {
-      window.localStorage.setItem('yc-relay-device', injectedDevice);
-      rememberedDevice = injectedDevice;
-    }
-  } catch (_) {}
-  var relayDevice = DEVICE_RE.test(injectedDevice)
-    ? injectedDevice
-    : (DEVICE_RE.test(rememberedDevice)
-      ? rememberedDevice
-      : ((window.location.pathname || '').match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i) || [''])[0]);
+  if (isRelayPage) {
+    try {
+      rememberedDevice = window.localStorage.getItem('yc-relay-device') || '';
+      rememberedPrefix = window.localStorage.getItem('yc-relay-prefix') || '';
+      if (DEVICE_RE.test(injectedDevice)) {
+        window.localStorage.setItem('yc-relay-device', injectedDevice);
+        rememberedDevice = injectedDevice;
+      }
+    } catch (_) {}
+  }
+  var relayDevice = isRelayPage
+    ? (DEVICE_RE.test(injectedDevice)
+      ? injectedDevice
+      : (DEVICE_RE.test(rememberedDevice)
+        ? rememberedDevice
+        : ((window.location.pathname || '').match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i) || [''])[0]))
+    : '';
   // 网关可能被反代到子路径（如 /xy/bot/desktop/<设备号> 或刷新后的 /xy/bot/m/convo）：
   // ws 端点必须跟着前缀走，否则固定打根路径 /relay/client 会 404。
   var relayPrefix = '';

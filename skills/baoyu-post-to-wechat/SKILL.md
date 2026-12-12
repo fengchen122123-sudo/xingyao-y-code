@@ -1,6 +1,6 @@
 ---
 name: baoyu-post-to-wechat
-description: 通过 API 或 Chrome CDP 将内容发布到微信公众号（WeChat Official Account）。支持文章发布（文章），输入可为 HTML、markdown 或纯文本；也支持多图贴图（贴图，原「图文」）。Markdown 文章流程默认把普通外部链接转换为文末引用，以获得更适合公众号的输出。当用户提到「发布公众号」「post to wechat」「微信公众号」或「贴图/图文/文章」时使用本技能（baoyu-post-to-wechat）。
+description: Use when 用户要把文章（HTML、markdown 或纯文本）或多图贴图发布到微信公众号，如「发布公众号」「post to wechat」「微信公众号发文」「发贴图/图文」。只排版不发布时用 gzh-design。
 triggers: 发布公众号,公众号发布,微信公众号,贴图,图文,文章发布
 version: 1.118.2
 metadata:
@@ -24,13 +24,20 @@ metadata:
 
 下文出现的 `AskUserQuestion` 具体示例仅为示范 —— 在其他运行时中请替换为本地等价的工具。
 
+> **星瑶适配**
+>
+> - 在星瑶里用 `ask_user` 替代 `AskUserQuestion`。
+> - `ask_user` 一次只问 1 个问题，原文“一次问 N 个问题”的地方改为按顺序逐个问：先问必填项，已选预设或配置文件已给出答案的项跳过。
+> - 每个问题 options 最多 3 个：候选超过 3 个时，把最常用的 2~3 个放进 options，完整候选列表写在 question 文字里，用户可直接文字回复其他项；或先问类别再问具体项。
+> - 不要因为拆成逐个提问就省略原文要求确认的内容。
+
 ## 语言
 
 用用户的语言回复。用户用中文写就用中文回，用英文写就用英文回。技术性记号（路径、参数、字段名）保持英文。
 
 ## 脚本目录
 
-`{baseDir}` = 本 SKILL.md 所在目录。解析 `${BUN_X}`：优先用 `bun`；否则用 `npx -y bun`；再否则建议 `brew install oven-sh/bun/bun`。
+`{baseDir}` = 本 SKILL.md 所在目录。Windows 使用 PowerShell 7（`pwsh`）运行命令。解析 `${BUN_X}`：优先用 `bun`；否则用 `npx -y bun`。若两者均不可用，让用户自行安装 Bun 或 Node.js/npm（含 `npx`），或改用其现有 Node/Bun 环境；不要擅自全局安装，也不要向 Windows 用户建议 `brew`。
 
 | 脚本 | 用途 |
 |--------|---------|
@@ -103,17 +110,13 @@ EXTEND.md 支持一个 `accounts:` 块，用于管理多个公众号。当条目
 ${BUN_X} {baseDir}/scripts/check-permissions.ts
 ```
 
-检查项：Chrome、profile 隔离、Bun、辅助功能权限、剪贴板、粘贴按键、API 凭据、Chrome 冲突。
+所有平台都会检查 Chrome、profile 隔离、Bun（通过 `npx -y bun`）和 API 凭据。Chrome 缺失时安装 Chrome 或设置 `WECHAT_BROWSER_CHROME_PATH`；profile 使用共享目录 `baoyu-skills/chrome-profile`；API 凭据按 Step 2 配置。
 
-| 检查失败项 | 修复方法 |
-|-------------|-----|
-| Chrome | 安装 Chrome 或设置 `WECHAT_BROWSER_CHROME_PATH` |
-| Profile 目录 | 使用共享 profile：`baoyu-skills/chrome-profile` |
-| Bun 运行时 | `brew install oven-sh/bun/bun` 或 `npm install -g bun` |
-| 辅助功能权限（macOS） | 系统设置 → 隐私与安全性 → 辅助功能 → 启用终端 App |
-| 剪贴板复制 | 确保有 Swift/AppKit（macOS：`xcode-select --install`） |
-| 粘贴按键（Linux） | 安装 `xdotool`（X11）或 `ydotool`（Wayland） |
-| API 凭据 | 按 Step 2 的引导式配置操作，或在 `.baoyu-skills/.env` 中设置 |
+| 平台 | 专项检查与修复 |
+|------|----------------|
+| macOS | 辅助功能：系统设置 → 隐私与安全性 → 辅助功能 → 启用终端 App；图片剪贴板：确保 Swift/AppKit 可用（`xcode-select --install`）；粘贴按键使用 `osascript`；另检查 Chrome 进程冲突 |
+| Linux | 粘贴按键：安装 `xdotool`（X11）或 `ydotool`（Wayland）；macOS 的辅助功能、Swift/AppKit 图片剪贴板及 Chrome 冲突检查会跳过 |
+| Windows | 在 PowerShell 7 中运行；粘贴按键预检使用内置 PowerShell SendKeys，文章脚本通过 CDP 发送 Ctrl+V。不要套用 Swift/AppKit、`xdotool` 或 `ydotool`；未明确覆盖的能力以 `check-permissions.ts` 结果为准 |
 
 ## 贴图发布（图文）
 
@@ -168,7 +171,7 @@ ${BUN_X} {baseDir}/scripts/wechat-browser.ts --title "标题" --content "内容"
 
 **选择 API 但缺少凭据** → 按 `references/api-setup.md` 执行引导式配置（写入 `.baoyu-skills/.env`）。
 
-**`remote-api` 方式**：公众号的「公众号设置 → IP 白名单」常把 API 访问限制在一两个固定 IP。若本机 IP 不在该列表中，而某台云服务器的 IP 在，就可使用 `remote-api`：所有 markdown 渲染、图片处理、草稿组装和 HTML 改写仍在本地完成，只有对 `api.weixin.qq.com` 的出站 HTTPS 调用（token、uploadimg、add_material、draft/add）会经由 SSH SOCKS5 动态端口转发（`ssh -N -D`）走隧道，使微信看到的来源 IP 是远端服务器。远端主机上不写入任何文件；`AppSecret` 始终不离开本地进程。远端只需有 `sshd` 和外网出口 —— 不需要 Python，也不需要 agent 进程。见下文「Remote API 方式」。
+**`remote-api` 方式**：公众号的「公众号设置 → IP 白名单」常把 API 访问限制在一两个固定 IP。若本机 IP 不在该列表中，而某台云服务器的 IP 在，就可使用 `remote-api`：所有 markdown 渲染、图片处理、草稿组装和 HTML 改写仍在本地完成，只有对 `api.weixin.qq.com` 的出站 HTTPS 调用（token、uploadimg、add_material、draft/add）会经由 SSH SOCKS5 动态端口转发（`ssh -N -D`）走隧道，使微信看到的来源 IP 是远端服务器。远端主机上不写入任何文件；`AppSecret` 始终不离开本地进程。远端只需有 `sshd` 和外网出口 —— 不需要 Python，也不需要 agent 进程。SSH 连接、认证或主机密钥失败，以及微信返回 IP 白名单错误（如 `40164`）时，停止并报告原因，不要反复重试；由用户修复后明确决定是否重新运行。见下文「Remote API 方式」。
 
 ### Step 3：解析主题/颜色并校验元数据
 
@@ -188,6 +191,8 @@ ${BUN_X} {baseDir}/scripts/wechat-browser.ts --title "标题" --content "内容"
 4. **封面图**（API `article_type=news` 时必填）：CLI `--cover` → frontmatter（`coverImage` / `featureImage` / `cover` / `image`）→ `imgs/cover.png` → 正文第一张内嵌图片 → 若仍缺失则停下并向用户索取。
 
 ### Step 4：发布
+
+**写操作与登录安全**：执行上传、自动粘贴、保存或提交前，先向用户列出正文（文件、标题、摘要）、封面（路径或回退；浏览器不设置时注明）、目标账号、评论设置（开放/关闭、仅粉丝/所有人；浏览器不控制时注明）和发布方式（`api`/`remote-api`/`browser`），并得到用户明确确认。API 与 Remote API 的 `draft/add` 只写草稿，不代表已群发。浏览器自动粘贴或点击「保存草稿」/任何提交按钮前，也必须得到用户明确确认；当前脚本会在填入内容后保存草稿。遇到登录或二维码时，让用户接管扫码，不读取或保存凭据。
 
 **重要 —— 绝不要预先将 markdown 转成 HTML。** 发布脚本会在内部完成转换，且两种方式对图片的渲染方式不同：API 会渲染 `<img>` 标签用于上传，浏览器方式则使用占位符以便粘贴替换。传入预先转换好的 HTML 会破坏其中一种方式。
 
@@ -273,16 +278,16 @@ Files created:
 |-------|-----|
 | 缺少 API 凭据 | 按 Step 2 的引导式配置操作 |
 | Access token 报错 | 确认凭据有效且未过期 |
-| 未登录（浏览器） | 首次运行会打开浏览器 —— 扫码登录。设置 `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` 即可通过 Telegram 接收二维码图片 |
+| 未登录（浏览器） | 暂停并让用户在浏览器中接管扫码；不要读取或保存登录凭据 |
 | 找不到 Chrome | 设置 `WECHAT_BROWSER_CHROME_PATH` |
 | 标题/摘要缺失 | 使用自动生成，或手动提供 |
 | 没有封面图 | 在 frontmatter 中添加封面，或在文章目录放置 `imgs/cover.png` |
 | 评论默认值不对 | 检查 EXTEND.md 中的 `need_open_comment` / `only_fans_can_comment` |
 | 粘贴失败 | 检查系统剪贴板权限 |
 | `Remote publish host is required` | 设置 `--remote-host`，或在 EXTEND.md 中设置 `remote_publish_host` |
-| `SOCKS proxy on 127.0.0.1:… not ready` | SSH 未能建立隧道 —— 检查密钥、主机、`StrictHostKeyChecking`，或使用 `--remote-connect-timeout` |
-| 远端发布时出现 `ssh exited early` | 确认该用户能非交互式地 `ssh` 到服务器；链路较慢时调大 `--remote-connect-timeout` |
-| Remote API 调用返回 `errcode 40164`（invalid IP） | 远端服务器的出口 IP 不在公众号白名单内；请在 公众号设置 → IP 白名单 中添加 |
+| `SOCKS proxy on 127.0.0.1:… not ready` | 不要反复重试；检查密钥、主机、`StrictHostKeyChecking` 与 `--remote-connect-timeout`，由用户确认修复后再运行 |
+| 远端发布时出现 `ssh exited early` | 不要反复重试；确认该用户能非交互式地 `ssh` 到服务器，必要时调整超时，由用户确认后再运行 |
+| Remote API 调用返回 `errcode 40164`（invalid IP） | 不要反复重试；远端出口 IP 不在白名单内，请用户在 公众号设置 → IP 白名单 中添加并确认后再运行 |
 
 ## 参考文档
 

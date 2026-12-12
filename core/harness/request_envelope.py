@@ -104,6 +104,10 @@ def prepare_stream_request(
     if protocol != "responses":
         if native_computer_tools:
             raise ValueError("native computer tools 仅支持 responses 协议")
+        if protocol == "mmsp":
+            from core.llm_mmsp import prepare_mmsp
+
+            return PreparedStreamRequest(protocol, prepare_mmsp(chat_kwargs, timeout))
         provider_kwargs = dict(chat_kwargs)
         provider_kwargs["timeout"] = timeout
         return PreparedStreamRequest(protocol=protocol, kwargs=provider_kwargs)
@@ -226,6 +230,11 @@ class RequestEnvelope:
             for key, value in kwargs.items()
             if key not in _EXCLUDED_OPTION_KEYS
         }
+        if prepared.protocol == "mmsp":
+            config = dict(kwargs["config"])
+            tools = config.pop("tools", [])
+            system_messages = [config.pop("system_prompt")] if "system_prompt" in config else []
+            options["config"] = config
 
         messages_payload = _json_bytes(messages)
         system_payload = _json_bytes(system_messages)

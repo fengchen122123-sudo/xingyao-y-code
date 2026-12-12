@@ -1,7 +1,7 @@
 import os
 import threading
 
-from core.input_parser import extract_user_message_display, parse_user_input
+from core.input_parser import MAX_TEXT_BYTES, extract_user_message_display, parse_user_input
 from core.memory import MemoryManager
 from gui_bridge import ApiBridge
 
@@ -98,6 +98,63 @@ def test_load_session_messages_returns_structured_user_attachments(tmp_path):
     assert msgs[0]["content"] == "检查脚本"
     assert msgs[0]["attachments"][0]["name"] == "deploy.bat"
     assert msgs[0]["attachments"][0]["ext"] == "bat"
+
+
+def test_extract_display_oversized_text_keeps_real_path_and_size(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "scripts.sql"
+    path.write_bytes(b"b" * (MAX_TEXT_BYTES + 50))
+
+    parsed, _ = parse_user_input("统计表 @scripts.sql")
+    clean, atts = extract_user_message_display(parsed)
+
+    assert clean == "统计表"
+    assert len(atts) == 1
+    assert os.path.samefile(atts[0]["path"], str(path))
+    assert atts[0]["size"] == path.stat().st_size
+    assert atts[0]["truncated"] is True
+    assert "已截断" in atts[0]["inline_content"]
+
+
+def test_build_attachment_metas_marks_oversized_text_truncated(tmp_path):
+    big = tmp_path / "scripts.sql"
+    big.write_bytes(b"a" * (MAX_TEXT_BYTES + 10))
+    small = tmp_path / "note.txt"
+    small.write_text("hi", encoding="utf-8")
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4\x00" + b"a" * (MAX_TEXT_BYTES + 10))
+
+    metas = ApiBridge._build_attachment_metas([str(big), str(small), str(pdf)])
+    by_name = {item["name"]: item for item in metas}
+
+    assert by_name["scripts.sql"]["truncated"] is True
+    assert by_name["scripts.sql"]["size"] == big.stat().st_size
+    assert "truncated" not in by_name["note.txt"]
+    assert "truncated" not in by_name["report.pdf"]
+
+
+def test_large_attachment_card_ignores_the_extra_size_probe_byte(tmp_path):
+    path = tmp_path / "attachment.log"
+    path.write_bytes(b"a" * MAX_TEXT_BYTES + b"\0")
+    parsed, _ = parse_user_input("Inspect", explicit_paths=[str(path)])
+    _, attachments = extract_user_message_display(parsed)
+
+    assert attachments[0]["truncated"] is True
+    assert ApiBridge._build_attachment_metas([str(path)])[0].get("truncated") is True
+
+
+def test_live_attachment_metadata_describes_the_excerpt_that_was_parsed(tmp_path):
+    path = tmp_path / "attachment.log"
+    path.write_bytes(b"a" * (MAX_TEXT_BYTES + 1))
+    file_metadata = {}
+    content, _ = parse_user_input("Inspect", explicit_paths=[str(path)], explicit_file_metadata=file_metadata)
+    path.write_text("changed during the turn", encoding="utf-8")
+
+    card = ApiBridge._build_attachment_metas([str(path)], file_metadata)[0]
+    assert card.get("truncated") is True
+    assert card["size"] == MAX_TEXT_BYTES + 1
+    _, history_cards = extract_user_message_display(content)
+    assert history_cards[0]["size"] == card["size"]
 
 
 def test_build_attachment_metas_skips_images_and_keeps_files(tmp_path):

@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 from core.tool_protocol import ToolSpec
+from core.model_catalog import model_probe_payload
 import core.model_manager as model_manager
 
 # 工具参数白名单：调度层可能注入内部键（cancel_event 等），转发前先过滤，
@@ -31,7 +32,7 @@ _ACTIONS = (
     "fetch_models",
 )
 
-_PROTOCOLS = ("openai", "anthropic", "responses")
+_PROTOCOLS = ("openai", "anthropic", "responses", "mmsp", "gemini")
 _COMPUTER_PROTOCOLS = ("none", "generic", "native_openai")
 
 _NETWORK_TIMEOUT_SECONDS = 20.0
@@ -250,9 +251,13 @@ def _action_add_model(provider: str, model_name: str, name: str,
     target = _resolve_provider(config, provider)
     if target is None:
         return _fail(f"未找到提供商: {provider}")
+    from core.model_spec_table import model_defaults
+    defaults = model_defaults(resolved_name)
     window = int(context_window or 0)
     if window <= 0:
-        window = 128000
+        window = defaults.get("context_window", 128000)
+    if supports_vision is None:
+        supports_vision = defaults.get("supports_vision")
     proto = str(computer_protocol or "").strip() or None
     model_id = model_manager.add_model_to_provider(
         str(target.get("id")),
@@ -367,16 +372,16 @@ def _action_test(model_id: str) -> str:
 
     from core.llm_native_transport import native_completion
 
+    protocol = provider.get("protocol", "openai")
     started = time.perf_counter()
     try:
         response = native_completion(
             model=route,
             api_key=api_key,
             api_base=base_url,
-            messages=[{"role": "user", "content": "ping"}],
-            max_tokens=8,
+            **model_probe_payload(protocol, 8),
             stream=False,
-            timeout=_NETWORK_TIMEOUT_SECONDS,
+            timeout=40 if protocol == "mmsp" else _NETWORK_TIMEOUT_SECONDS,
         )
     except Exception as exc:
         status = getattr(exc, "status_code", None)
@@ -424,6 +429,16 @@ def _action_fetch_models(provider: str) -> str:
         return _fail(f"提供商 {target.get('name')} 未配置 Base URL")
     url = _build_models_url(base_url)
     api_key = str(model_manager.effective_provider_api_key(target) or "").strip()
+    from core.model_discovery import fetch_model_list, is_google_native, models_endpoint
+    if is_google_native(base_url):
+        result = fetch_model_list(base_url, api_key, timeout=_NETWORK_TIMEOUT_SECONDS)
+        if not result["ok"]:
+            return _fail(result["msg"])
+        return _ok(
+            provider_id=target.get("id"), provider_name=target.get("name"),
+            url=models_endpoint(base_url), count=result["count"],
+            models=[item["id"] for item in result["models"]],
+        )
     headers = {"accept": "application/json"}
     if api_key:
         # 同时带 Bearer 与 x-api-key：OpenAI 网关认前者，Anthropic 兼容端点认后者
@@ -545,7 +560,7 @@ _INPUT_SCHEMA: dict[str, Any] = {
         "protocol": {"type": "string", "enum": list(_PROTOCOLS), "description": "API 协议，默认 openai"},
         "model_name": {"type": "string", "description": "模型名称（add_model 必填，update_model 时可改名）"},
         "preset": {"type": "string", "description": "预置厂商 id（如 deepseek、moonshot、kimi-coding-openai）"},
-        "reasoning": {"type": "string", "description": "思考档位，可选值随模型能力而定（default/off/on/low/medium/high/xhigh/max）"},
+        "reasoning": {"type": "string", "description": "思考档位，可选值随模型能力而定（default/off/on/minimal/low/medium/high/xhigh/max）"},
         "context_window": {"type": "integer", "minimum": 1, "description": "上下文窗口（token）；不传或 0 表示沿用默认/原值"},
         "supports_vision": {"type": "boolean", "description": "是否支持视觉输入"},
         "supports_function_calling": {"type": "boolean", "description": "是否支持函数调用（工具）"},

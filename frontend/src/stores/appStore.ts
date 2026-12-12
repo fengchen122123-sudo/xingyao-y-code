@@ -429,6 +429,8 @@ export interface UserAttachment {
   size?: number | null;
   kind?: 'file' | 'image';
   inline_content?: string;
+  /** 文本超过内联上限，模型上下文里只有前 200KB，点击仍打开原文件 */
+  truncated?: boolean;
 }
 
 export interface ChatMessage {
@@ -522,6 +524,7 @@ function normalizeUserAttachments(raw: unknown): UserAttachment[] {
     const size = typeof rec.size === 'number' && !Number.isNaN(rec.size) ? rec.size : null;
     const kind: 'file' | 'image' = rec.kind === 'image' ? 'image' : 'file';
     const inlineContent = typeof rec.inline_content === 'string' ? rec.inline_content : undefined;
+    const truncated = rec.truncated === true;
     out.push({
       ...(path ? { path } : {}),
       name,
@@ -529,6 +532,7 @@ function normalizeUserAttachments(raw: unknown): UserAttachment[] {
       size,
       kind,
       ...(inlineContent !== undefined ? { inline_content: inlineContent } : {}),
+      ...(truncated ? { truncated: true } : {}),
     });
   }
   return out;
@@ -562,12 +566,33 @@ function buildOptimisticAttachments(
   return { files, images };
 }
 
-const ATTACH_BLOCK_FIRST_RE = /(?:^|\n\n)(?=\[附带(?:上下文|文件|图片文件): [^\n\]]+\])/;
-const ATTACH_BLOCK_SPLIT_RE = /\n\n(?=\[附带(?:上下文|文件|图片文件): [^\n\]]+\])/;
-const ATTACH_HEADER_RE = /^\[附带(上下文|文件|图片文件): ([^\n\]]+)\]/;
+const ATTACH_BLOCK_FIRST_RE = /(?:^|\n\n)(?=\[附带(?:上下文|文件|图片文件): [^\n]+\])/;
+const ATTACH_BLOCK_SPLIT_RE = /\n\n(?=\[附带(?:上下文|文件|图片文件): [^\n]+\])/g;
+const ATTACH_HEADER_RE = /^\[附带(上下文|文件|图片文件): ([^\n]+)\]/;
+const ATTACH_FENCE_RE = /^(`{3,})\n/m;
+const WIDE_ATTACHMENT_BLOCK_RE = /^\[附带上下文: [^\n]+\]\n(?:(?:路径: |大小: |（这是摘录，|以下内容来自用户提供的附件)[^\n]*\n)*(`{4,})\n[\s\S]*?\n\1(?=\n|$)/gm;
 const ATTACH_PATH_LINE_RE = /^(?:路径|完整路径): ([^\n]+)/m;
+const ATTACH_SIZE_LINE_RE = /^大小: (\d+) 字节/m;
 const FOLDED_IMAGE_LINE_RE = /^\[图片已折叠以节省 Token(?:；原图路径:\s*([^\]]+))?\]$/;
 const DEFAULT_FILE_PROMPT = '请分析附带的文件。';
+
+function splitFrontendAttachmentBlocks(suffix: string): string[] {
+  const fencedBlocks = suffix.matchAll(WIDE_ATTACHMENT_BLOCK_RE);
+  let fenced = fencedBlocks.next().value;
+  let start = 0;
+  const blocks: string[] = [];
+  for (const marker of suffix.matchAll(ATTACH_BLOCK_SPLIT_RE)) {
+    const index = marker.index + marker[0].length;
+    while (fenced && index >= fenced.index + fenced[0].length) {
+      fenced = fencedBlocks.next().value;
+    }
+    if (fenced && fenced.index < index) continue;
+    blocks.push(suffix.slice(start, marker.index));
+    start = index;
+  }
+  blocks.push(suffix.slice(start));
+  return blocks;
+}
 
 function extractFrontendAttachmentBlocks(
   rawText: string,
@@ -581,7 +606,7 @@ function extractFrontendAttachmentBlocks(
 
   let leading = rawText.slice(0, match.index).trim();
   const suffix = rawText.slice(match.index).replace(/^\n+/, '');
-  const blocks = suffix.split(ATTACH_BLOCK_SPLIT_RE);
+  const blocks = splitFrontendAttachmentBlocks(suffix);
   const attachments: UserAttachment[] = [];
   let hadImageMarker = false;
 
@@ -607,23 +632,31 @@ function extractFrontendAttachmentBlocks(
     } else if (kind === '上下文') {
       let size: number | null = null;
       let inlineContent: string | undefined;
-      const fenceStart = block.indexOf('```\n');
-      if (fenceStart !== -1) {
-        const bodyStart = fenceStart + 4;
-        const fenceEnd = block.lastIndexOf('\n```');
+      const fence = ATTACH_FENCE_RE.exec(block);
+      const preamble = fence ? block.slice(0, fence.index) : block;
+      const mPath = ATTACH_PATH_LINE_RE.exec(preamble);
+      const path = mPath ? mPath[1].trim() : '';
+      const mSize = ATTACH_SIZE_LINE_RE.exec(preamble);
+      const declaredSize = mSize ? Number(mSize[1]) : null;
+      let truncated = preamble.includes('上下文仅含前 200KB 摘录');
+      if (fence) {
+        const bodyStart = fence.index + fence[0].length;
+        const fenceEnd = block.lastIndexOf('\n' + fence[1]);
         if (fenceEnd >= bodyStart) {
           const body = block.slice(bodyStart, fenceEnd);
-          if (!body.includes('文件超过 200KB，内容已截断')) {
-            size = new TextEncoder().encode(body).length;
-          }
+          if (body.includes('文件超过 200KB，内容已截断')) truncated = true;
+          if (!truncated) size = new TextEncoder().encode(body).length;
           inlineContent = body;
         }
       }
+      if (truncated && declaredSize != null) size = declaredSize;
       attachments.push({
+        ...(path ? { path } : {}),
         name,
         ext,
         size,
         kind: 'file',
+        ...(truncated ? { truncated: true } : {}),
         ...(inlineContent !== undefined ? { inline_content: inlineContent } : {}),
       });
     }
@@ -788,6 +821,7 @@ export const useAppStore = defineStore('app', {
     models: [] as ModelInfo[],
     providers: [] as ProviderInfo[],
     modelProtocols: [] as ApiProtocolInfo[],
+    modelDefaults: {} as NonNullable<ModelSettingsSnapshot['model_defaults']>,
     modelPresets: [] as PresetProviderInfo[],
     activeModelId: '',
     activeModelName: '',
@@ -4583,6 +4617,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.subpage.show = false;
       const inheritedModelId = this.activeModelId;
       const inheritedModelName = this.activeModelName;
+      const inheritedPermissionMode = this.permissionMode;
       this._captureCurrentRuntime();
       this.pendingWorkdir = 'GLOBAL';
       this.currentSessionName = '';
@@ -4594,16 +4629,13 @@ navItems: [] as Array<{ id: number; preview: string }>,
       // 草稿会话没有目标：清掉上一个会话的状态条，避免新对话里挂着旧目标
       this.goalState = null;
       this._bindSessionRuntime('');
-      // 新会话继承用户当前窗口正在使用的模型，但权限模式始终默认回到「变更前确认」，
-      // 避免上一个会话开启的「完全访问」等高权限意外延续到新对话。
       const runtime = this._getSessionRuntime('');
       runtime.modelId = inheritedModelId;
       runtime.modelName = inheritedModelName;
-      runtime.permMode = 'confirm';
       this.activeModelId = inheritedModelId;
       this.activeModelName = inheritedModelName;
       this.draftModelId = inheritedModelId;
-      this.permissionMode = 'confirm';
+      this.permissionMode = inheritedPermissionMode;
       this.messages = [];
       this.currentStreamingText = '';
       this.currentThinkingText = '';
@@ -4634,6 +4666,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       const treeMatches = this.workdir === targetWorkdir;
       const inheritedModelId = this.activeModelId;
       const inheritedModelName = this.activeModelName;
+      const inheritedPermissionMode = this.permissionMode;
       this._captureCurrentRuntime();
       this.pendingWorkdir = targetWorkdir;
       this.currentSessionName = '';
@@ -4646,11 +4679,10 @@ navItems: [] as Array<{ id: number; preview: string }>,
       const runtime = this._getSessionRuntime('');
       runtime.modelId = inheritedModelId;
       runtime.modelName = inheritedModelName;
-      runtime.permMode = 'confirm';
       this.activeModelId = inheritedModelId;
       this.activeModelName = inheritedModelName;
       this.draftModelId = inheritedModelId;
-      this.permissionMode = 'confirm';
+      this.permissionMode = inheritedPermissionMode;
       this.messages = [];
       this.currentStreamingText = '';
       this.currentThinkingText = '';
@@ -8347,6 +8379,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
 
     applyModelSettings(snapshot: ModelSettingsSnapshot) {
       this.modelProtocols = snapshot.protocols || [];
+      this.modelDefaults = snapshot.model_defaults || {};
       this.modelPresets = snapshot.presets || [];
       this.providers = snapshot.providers || [];
       this.models = snapshot.models || [];

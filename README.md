@@ -1,13 +1,13 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![Version 1.4.8](https://img.shields.io/badge/Version-1.4.8-green.svg)](core/version.py)
+[![Version 1.4.9](https://img.shields.io/badge/Version-1.4.9-green.svg)](core/version.py)
 
 # 星瑶 (Y-code)
 
 [English](README.en.md) | 中文
 
-> 一个国产桌面 + 终端双形态 AI 编程助手，代号「星瑶」。支持 GUI 窗口与 TUI 控制台、多模型切换、子代理编排、计划与工作流执行、长期记忆、MCP 扩展、可插拔技能与插件、星轨自动化任务、桌面宠物，以及手机局域网远程访问。
+星瑶是一款本地运行的 AI 编程助手，提供 Windows 桌面应用和终端界面。它可在项目目录中检索代码、修改文件、运行命令和测试，并通过子代理、计划和工作流执行任务。桌面端支持托盘常驻、星轨自动化，以及手机和网页远程访问。
 
 > **使用须知**：本项目是运行在你本地设备上的 AI 编程辅助工具，自身不提供模型服务，模型需你自行配置并直接与其通信。AI 生成内容可能不准确、需你自行审查验证；软件具备文件读写与命令执行能力，请在使用前阅读下方「免责条款」——安装向导与首次启动都会提示确认。
 
@@ -16,25 +16,27 @@
 ### 对话与界面
 
 - **终端交互界面**：基于 `prompt_toolkit` 的 Claude Code 风格输入框，支持斜杠命令、Tab 补全、`@文件` 快速挂载、多行粘贴
-- **GUI 窗口版**：基于 `pywebview` + Vue 3 + TypeScript 的图形界面，与 CLI 共享同一套核心引擎
-- **GUI 拖拽附件**：拖入文件即上屏占位并自动补全真实路径，PDF 等二进制文件注入路径提示供模型用工具解析
-- **文件树面板**：懒加载子目录，支持手动刷新与页签激活/窗口聚焦自动刷新，展开状态可恢复；点击图片（png/jpg/gif/webp/bmp/ico/svg）可直接弹窗预览
+- **桌面应用与托盘**：基于 `pywebview`、Vue 3 和 TypeScript，与 CLI 共享核心引擎。默认由本地网关连接桌面窗口和常驻后台，关窗后星轨任务可继续运行，从托盘可重新打开窗口或退出应用
+- **附件与截图**：支持拖拽、文件选择器和剪贴板粘贴，尽量保留原文件路径。附件在对话中可预览；Windows 上可用原生截图标注画笔、形状、箭头、文字或马赛克后发送
+- **文件树与预览**：子目录按需加载，支持图片、音视频、文本、免 Office 的 XLSX / CSV / TSV 表格，以及 ZIP / TAR.GZ 目录预览和筛选
 - **GUI 面板宽度自定义**：侧栏 / 右面板分界线可拖拽调整宽度（双击恢复默认），宽度记忆到本地重启仍生效
-- **9 种终端主题**：cyan / matrix / nord / cyberpunk / dracula / lava / sunset / amber / white，`/theme` 一键切换
+- **10 种终端主题**。使用 `/theme` 切换 cyan、matrix、nord、cyberpunk、dracula、lava、sunset、amber、white 或 starlight
 - **终端 Markdown 渲染**：代码块语法高亮、表格、列表等富文本展示
 - **思考流显示**：实时呈现模型推理过程（`<thinking>` 标签解析 + 句子边界缓冲）
 - **极简界面**：无边框窗口 + 统一设计 token，会话头面包屑与工作区标签、工具执行轨道行、设置子页单列行式列表；窗口控件与全站图标统一为矢量描边
 - **回合指标**：执行中实时显示瞬时输出速度，结束后显示整段任务墙钟总时长（写回该回合、保留到下一轮），悬浮可看任务总时长与模型耗时的区分
-- **右侧文档页签**：PDF / Word / Excel / PPT 在面板内直接预览，可就地加批注（高亮、方框、箭头、便签等）、白块遮盖改写、删页 / 旋转 / 插页，保存生成新 PDF
+- **右侧文档页签**：在面板中查看 PDF 和 DOCX；Excel / PowerPoint 文档可通过本机 Office 或 WPS 转成 PDF 预览。PDF 编辑支持批注、覆盖文字、删页、旋转和插入空白页，可另存为 PDF
+- **会话与工作区**：新建普通对话或项目会话时沿用当前的模型与权限档位。已有会话可归档、导出或复制稳定的会话 ID，桌面端可在回合结束后展示可点击的追问建议
 - **小说工作台**：右栏「小说」页签按书看进度——章节列表点开即读即改，设定库汇总伏笔 / 角色 / 卷纲，附字数趋势、一键只读体检与全书导出
 - **桌面宠物**：星瑶常驻桌面小窗，任务执行时冒气泡播报状态；支持自建宠物包换肤（设置页卡片切换，重启生效），空闲闲聊阈值与模型可配
 
 ### 模型与工具
 
-- **多模型管理**：通过 `/models` 打开全屏模型选择器，支持 OpenAI / Anthropic / DeepSeek / 阶跃等多种协议，由自研 HTTPX 引擎（`core/llm_native_transport.py`）统一调用；预置厂商目录只带厂商信息，模型交由「拉取可用模型」按需选择——端点自动拼接、404 换拼法重试、多 Key 逐个尝试，上下文窗口 / 最大输出 / 多模态能力按各厂商字段提取，未提供时按本地规格表回填
+- **多模型管理**：桌面模型页和 CLI `/models` 支持配置厂商、拉取模型列表、切换模型和配置多个 API Key。原生 HTTPX 传输支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini Native 及兼容网关，模型能力由厂商返回的数据和本地规格表补全
 - **副模型机制**：可配置副模型承担视觉识别、记忆压缩、子代理调用等任务，主副分工
-- **94 个默认注册工具**（启用电脑操控后另附 `computer_action`，iMOM 定位插件另附 5 个专用工具）：文件读写与批量原子编辑、跨文件代码搜索与符号大纲 / 引用、命令执行与后台任务、网页抓取与免费新闻搜索、图片与视频生成、天气查询、计划编排、子代理派发与秘书跨项目检索、会话 / 模型 / 技能 / 插件 / Hook 管理、办公文档读写、小说创作工具链、电脑操控与 Windows 系统工具
-- **免费网页搜索**：360 搜索优先、必应 RSS 兜底，不再依赖第三方包（超时也只降速不失效）
+- **开发与办公工具**：文件变更、代码搜索、符号大纲与引用、命令、网页抓取、计划、子代理、办公文档、图片与视频生成均有对应工具。可用工具由运行档位、平台能力和已启用的扩展决定
+- **网页搜索**。`search_news` 依次尝试百度、360 搜索和必应 RSS，合并并去重结果。以上渠道均无结果时可回退到 DDGS 新闻搜索
+- **浏览器与电脑操控**：支持内置浏览器和系统 Edge / Chrome 的浏览器通道，按能力使用 DOM 或截图交互。Windows 桌面另支持 UI Automation、截图和键鼠交互
 - **工具结果缓存**：只读工具的相同搜索 / 读取走进程内缓存，节省 token 与时间
 
 ### 核心内核（Harness）
@@ -44,12 +46,12 @@
 - **崩溃恢复**：未完成回合仅标记为 `interrupted`，绝不自动重放模型请求、命令或文件写入等副作用
 - **请求指纹**：对最终 Provider 请求生成不可变指纹，配合 byte-golden 回归防止缓存漂移
 - **工具管线**：同签名重复调用抑制（RepeatCallGuard），相邻只读工具并发批量执行
-- **断点续跑判定**：被中断的回合按判定表决定从哪一步接续，工具事件以脱敏事实写入 journal 作为依据（只记事件与回放标记，不新增状态迁移）
-- **上下文缓存**：稳定前缀（跨轮不变内容全部并进系统提示词）+ 四级水位线（省略 / 折叠 / 摘要），插入式压缩复用主请求字节完成，长会话缓存命中率不随轮次崩跌
+- **断点续跑判定**。启用 `resume.enabled` 后可显式请求续跑。根据已记录的工具事件决定复用、确认或阻止接续，无法确认结果的操作会阻止自动接续
+- **上下文缓存**。保留跨轮稳定前缀，按水位整理工具结果和生成摘要。插入式压缩在有兼容请求快照且预算充足时复用最后一次主请求，否则走分段压缩
 
 ### 高级编排
 
-- **子代理系统**：5 种内置类型（explore / implement / test / review / general）+ 自定义子代理，支持依赖感知并行调度与嵌套（最深 3 层）
+- **子代理系统**：内置 `explore`、`operate`、`implement`、`test`、`review`、`browser`、`general`，支持自定义子代理、依赖感知并行调度和最多三层嵌套。子代理继承发起会话的权限档位
 - **计划执行模式**：多步任务（拆解后子任务超过 3 条）先用 `plan_write` 建立可执行计划，按依赖图逐项派发子代理，支持暂停 / 恢复 / 重试 / 取消
 - **后台任务管理**：长周期命令后台执行，`/tasks` 查看状态、`/tasks tail` 看日志、`/tasks kill` 终结
 - **权限系统**：五种模式（confirm 变更前确认 / accept_edits 自动编辑 / auto_decision 自动决策 / plan 计划模式 / full 完全访问），沙盒控制工作目录访问边界
@@ -79,9 +81,12 @@
 - **技能 / 插件可删除**：页面行尾垃圾桶二次确认后物理删除目录；内置源与内置插件拒绝删除，符号链接与越界路径一律拒绝（手机远程接口同步封禁）
 - **内置技能与插件**：仓库自带 15 个技能包（宝玉系列公众号 / 小红书配图、提示词扩写与优化、公众号排版、讲解视频、办公文档、插件开发等）与 6 个插件（混元生图、基元律动生图 / 生视频、办公文档、小说工作台、Windows 系统工具）
 - **GUI 主题系统**：内置皮肤 + 自定义主题，可复制 / 重命名 / 导入导出 ZIP、读取主题内图片资源
-- **手机远程访问**：中转服务把桌面会话接到局域网 / 外网，手机浏览器打开完整桌面界面（设备注册 + 独立令牌），事件广播异步化，手机断网不阻塞桌面
+- **手机与网页远程访问**：从侧栏「手机访问」扫码，可选移动端或桌面样式的远程网页。在同一局域网可直连，通过互联网访问需配置云中转并保持宿主在线
+- **局域网协作与 MCP 桥**：在「设置 → 局域网协作」配对节点后，可查看远程目录、会话和模型，派发任务并处理权限请求。启用云中转的 MCP 桥后，外部 MCP 客户端也可调用在线桌面开放的远程工具。详见[云中转部署文档](relay_server/deploy/README.md)
 
 ## 🚀 快速开始
+
+使用 Windows 安装包时，运行 `XingYaoCode-{版本}.exe`，启动后在模型页添加厂商即可。以下是从源码运行的步骤。
 
 ### 1. 克隆仓库
 
@@ -95,15 +100,16 @@ cd xingyao-y-code
 ```bash
 python -m venv venv
 
-# Windows
-venv\Scripts\activate
+# Windows PowerShell
+.\venv\Scripts\Activate.ps1
 # macOS / Linux
 source venv/bin/activate
 
-pip install -e .
+python -m pip install -r requirements.txt
+python -m pip install -e .
 ```
 
-> 会自动安装全部运行依赖：`rich`、`prompt_toolkit`、`pyfiglet`、`ddgs`、`mcp`、`psutil`、`pillow`。
+`requirements.txt` 含桌面端、可选工具和测试所用的 Python 依赖。可编辑安装额外提供交互式 `ycode` 命令。
 
 ### 3. 配置 API 密钥
 
@@ -111,13 +117,11 @@ pip install -e .
 
 推荐方式：启动后在 GUI 模型页「添加厂商」（或 CLI `/models`）从预置厂商目录选择厂商并填写 API Key，无需手动编辑文件。
 
-也可手动复制示例配置后编辑：
+使用 Google 官方接口时，选择 **Google Gemini**，填入 API Key 后拉取模型列表。手动添加时可直接输入 `gemini-4-neon` 等模型 ID。已登记的 Gemini 代码和对话模型默认开启图片输入，并建议使用 1,048,576 Token 上下文。已有配置保持原值。旧配置若选了该模型不支持的思考档位，请在思考菜单改为「默认」或执行 `/effort default`。
 
-```bash
-cp config.example.json config.json
-```
+Gemini 4 Neon、Hydrogen、Carbon 和 Argon 使用官方原生协议时，可在桌面端将「最大输出」设为大于 65,536 的值来启用[长输出续传](https://aistudio.google.com/docs/long-decode?generate-content=true)。续传会产生额外请求并重复计算部分输入费用。第三方中转请使用其声明的协议和独立密钥。
 
-编辑 `config.json`，填入你的真实 API 密钥：
+也可把 [config.example.json](config.example.json) 复制到用户数据目录并命名为 `config.json`，再填写模型配置。数据目录默认是 `~/.ycode/`，设置了 `YCODE_DATA_DIR` 时使用该目录。下面是一个模型配置片段。
 
 ```json
 {
@@ -171,8 +175,7 @@ cp config.example.json config.json
 
 > 长连接由星瑶主动连飞书，**不需要公网 IP、也不需要内网穿透**，更不用配回调地址与校验密钥。
 
-**星瑶侧**：打开 GUI → **设置 → 飞书集成**，填入 App ID / App Secret，
-可选填「审批白名单」（open_id 列表）与「固定推送会话 ID」，点「测试连接」校验后保存即生效。
+在桌面端打开「设置 → 飞书集成」，填入 App ID 和 App Secret，可选填「审批白名单」（open_id 列表）与「固定推送会话 ID」。测试连接后打开「启用飞书通道」并保存，保持星瑶宿主运行。
 
 - **审批白名单**决定谁能在飞书点「批准 / 拒绝」。留空时飞书侧**不可审批**（卡片只做提醒，
   仍需回桌面端处理）——这是有意的 fail-closed 设计。
@@ -195,24 +198,38 @@ python main.py
 ycode
 ```
 
-### 6.（可选）启动 GUI 窗口版
-
-GUI 模式基于 `pywebview` + Vue 3 前端。前端构建产物 `frontend/dist/` 不随仓库提交，首次使用需先构建：
+从源码启动的一次性任务和后台服务使用 `main.py`：
 
 ```bash
-pip install pywebview
+python main.py -p "概述当前目录的项目结构"
+python main.py serve
+# 在另一终端接入上述后台服务
+python main.py --attach
+python main.py --stop-daemon
+```
 
+`--prompt -` 从标准输入读取一次性任务，可用 `--session <名称>` 指定其会话。先运行 `python main.py --help` 可查看参数。
+
+### 6.（可选）启动 GUI 窗口版
+
+Windows 桌面端使用 WebView2。构建 Vue 前端建议使用 Node.js 22.13+（22.x）或 24+，生成 `frontend/dist/` 后从仓库根目录启动：
+
+```bash
 cd frontend
-npm install
+npm ci
 npm run build
 cd ..
 
 python gui_main.py
 ```
 
-> 前端开发调试时也可改为在 `frontend/` 下运行 `npm run dev`（Vite 开发服务器，端口 5173），`gui_main.py` 会优先加载它。两者都不可用时 GUI 无法启动，CLI 模式不受影响。
+前端开发时也可在 `frontend/` 中运行 `npm run dev`。`gui_main.py` 优先使用 5173 端口的 Vite 开发服务。默认采用托盘常驻模式，调试单进程时运行 `python gui_main.py --single-process`。
+
+从源码启用手机专用页面时，在 `frontend-mobile/` 中另行执行 `npm ci` 和 `npm run build`。
 
 ### 7.（可选）构建 Windows 安装包
+
+构建需要 PyInstaller 和 Inno Setup 6。先完成 Python 依赖安装，再运行 `python -m pip install pyinstaller`。
 
 ```bash
 # 完整构建（GUI 主安装包 + 可选 CLI 组件）
@@ -231,7 +248,7 @@ venv\Scripts\python build_release.py --rebuild-frontend
 venv\Scripts\python build_release.py --setup-only
 ```
 
-产出物位于 `dist/` 下：`Y-code.exe`（GUI）、`ycode.exe`（CLI）、`XingYaoCode-{版本}.exe`（主安装包，Inno Setup 6 构建且文件名自动带版本号）与 `Y-code-cli-{版本}.exe`（CLI 独立安装包）。详见 [docs/BUILD.md](docs/BUILD.md)。
+程序位于 `dist/ycode/Y-code.exe`（GUI）和 `dist/ycode/ycode.exe`（CLI）。安装包位于 `dist/`，文件名为 `XingYaoCode-{版本}.exe` 和 `Y-code-cli-{版本}.exe`。详见 [Windows 构建指南](docs/BUILD.md)。
 
 ## 📦 安装与卸载（Windows）
 
@@ -258,7 +275,7 @@ venv\Scripts\python build_release.py --setup-only
 
 ## ⌨️ 斜杠命令（CLI）
 
-在 CLI 输入框中输入以下命令（支持 Tab 补全）。桌面版（GUI）只提供按钮无法替代的 13 条命令，见下方《桌面版斜杠命令》。
+在 CLI 输入框中输入以下命令，可用 Tab 补全。桌面端的命令见下方「桌面版斜杠命令」。
 
 ### 会话与历史
 
@@ -267,21 +284,24 @@ venv\Scripts\python build_release.py --setup-only
 | `/help` | 查看所有命令帮助 |
 | `/session` | 打开全屏会话管理器（回车切换，Del 删除，R/F2 改名） |
 | `/session all` | 列出所有目录下的历史会话 |
+| `/session archive <名称>` / `/session unarchive <名称>` / `/session archived` | 归档、恢复或列出已归档会话 |
 | `/session rename <新名称>` | 重命名当前会话 |
 | `/session delete <名称>` | 物理删除指定会话 |
 | `/new` | 创建并切换到全新会话 |
 | `/undo` | 按回合撤销文件修改（`list` / `preview` / `status` / `recover <操作ID>`；默认确认 N） |
 | `/checkpoint` | 检查点管理（`list` 查看 / `restore <turn_id>` 整轮回滚） |
 | `/share [md\|html\|json]` | 导出当前会话（默认 md） |
+| `/clear-history y` | 确认清空当前会话的历史消息 |
+| `/changes [N]` | 汇总最近 N 个回合的文件变更（默认 3） |
 
 ### 模型与外观
 
 | 命令 | 说明 |
 |------|------|
 | `/models` | 打开全屏模型管理器 |
-| `/effort` | 切换当前模型推理强度（low / high / max / default） |
+| `/effort [档位]` | 查看或设置当前模型支持的推理档位 |
 | `/usage [日期 [截止日期]]` | Token 用量统计（按模型：今日 / 近7天 / 近30天，支持指定日期或区间） |
-| `/theme [主题名]` | 列出 / 切换终端配色主题（9 种） |
+| `/theme [主题名]` | 列出或切换终端配色主题 |
 
 ### 工具与扩展
 
@@ -289,23 +309,30 @@ venv\Scripts\python build_release.py --setup-only
 |------|------|
 | `/skills` | 打开技能选择器（空格勾选） |
 | `/skills list` | 终端列出所有技能及启用状态 |
+| `/skills refresh` | 重新扫描技能 |
 | `/skills enable <短ID>` | 启用指定技能 |
 | `/skills disable <短ID>` | 禁用指定技能 |
 | `/<短ID> [提问内容]` | 主动且强制调用指定技能执行任务 |
 | `/plugins` | 查看已安装的进程内插件 |
 | `/plugins enable\|disable <name>` / `reload` | 启用 / 禁用指定插件，重新扫描插件目录 |
+| `/plugins restore <name>` | 恢复已移除的内置插件 |
 | `/mcp` | MCP 服务管理（open / status / tools / enable / disable / reconnect / edit） |
+| `/hooks` | 查看和管理生命周期 Hook |
+| `/git` | Git 工作台 |
 
 ### 任务与计划
 
 | 命令 | 说明 |
 |------|------|
 | `/tasks` | 查看后台任务列表 |
-| `/tasks tail <ID>` | 查看任务日志输出 |
+| `/tasks tail <ID>` | 查看近期日志行或子代理状态 |
 | `/tasks kill <ID>` | 终结指定后台任务 |
 | `/plan` | 查看当前任务计划与逐项状态 |
 | `/plan pause` / `resume` / `cancel` | 暂停 / 恢复 / 取消计划 |
 | `/plan retry <ID>` | 重试指定计划项 |
+| `/goal <目标> [--check 命令] [--rounds N]` | 启动目标模式，支持 `status`、`stop`、`resume`、`confirm` |
+| `/resume` | 检查并续跑最近中断的回合，需启用 `resume.enabled` |
+| `/queue` | 查看、取消或清空排队消息 |
 | `/worktree [list\|create\|remove\|prune]` | Git worktree 管理 |
 
 ### 记忆与绘制
@@ -323,8 +350,13 @@ venv\Scripts\python build_release.py --setup-only
 | 命令 | 说明 |
 |------|------|
 | `/permission <confirm\|accept_edits\|auto_decision\|plan\|full>` | 切换权限级别 |
-| `/sandbox <on\|off>` | 沙盒开关（on=允许访问工作目录外文件） |
-| `/turns <10-1000>` | 设置单任务最大模型轮次（默认 100） |
+| `/sandbox` | 查看权限档位与工作区边界的说明 |
+| `/whitelist` | 管理项目权限白名单 |
+| `/doctor [--json]` / `/doctor export` | 运行环境自检或导出诊断包 |
+| `/turns <10-1000>` | 设置单任务最大模型轮次（默认 200） |
+| `/persona` / `/shell` | 配置人设或命令解释器 |
+| `/open [路径]` / `/paste-image [说明]` | 在系统中打开路径，或发送剪贴板图片 |
+| `/update` | 检查、下载或安装更新 |
 | `/clear` | 清屏 |
 | `/exit` | 退出程序 |
 
@@ -339,18 +371,20 @@ venv\Scripts\python build_release.py --setup-only
 | 快捷键 | 功能 |
 |--------|------|
 | `Enter` | 发送消息 |
-| `Alt + Enter` | 输入框内换行 |
-| `Ctrl + C` | 清空输入框 |
+| `Ctrl + N` | 输入框内换行 |
+| `Ctrl + C` | 空闲时清空输入，运行中中断当前回合 |
+| `Ctrl + T` | 切换记忆与任务面板 |
+| `Shift + Tab` | 循环切换权限档位 |
 | `Ctrl + D` | 退出程序 |
 | `Tab` | 命令 / 文件名补全 |
 
 ## 🖥️ 桌面版斜杠命令
 
-桌面版不为 GUI 已有按钮的功能做命令（模型切换、主题、权限、会话管理等都走界面），只保留需要自由文本参数、按钮表达不了的 13 条。输入框输入 `/` 会弹出候选；未命中命令表的 `/` 开头文本按普通消息发送，例如 `/usr/bin 是什么` 不会被当成命令。
+在输入框键入 `/` 可查看 13 条内置命令。已配对的局域网节点会提供自己的命令，例如 `/<节点名>状态` 和 `/<节点名>目录`。未匹配命令的文本按普通消息发送。
 
 | 命令 | 说明 |
 |------|------|
-| `/goal <目标> [--check 命令] [--rounds N]` | 目标模式：自主迭代直到达成。`/goal status` 查看、`/goal stop` 停止、`/goal resume` 恢复 |
+| `/goal <目标> [--check 命令] [--rounds N]` | 启动目标模式，支持 `status`、`stop`、`resume`、`confirm` |
 | `/agent <类型> <任务>` | 派一个子代理执行任务 |
 | `/skill <名称> [要求]` | 查询已启用技能并直接把技能正文注入本轮任务 |
 | `/remember <内容>` | 追加一条规则或偏好到长期记忆 |
@@ -364,13 +398,13 @@ venv\Scripts\python build_release.py --setup-only
 | `/commit [说明]` | 暂存全部改动并显示待提交文件；确认后执行 `/commit --yes [说明]` 完成提交，不传说明时自动生成「更新 N 个文件」 |
 | `/workflow <名称> [JSON参数]` | 运行工作流 |
 
-`/goal` 的完成判定按优先级三档：给了 `--check` 时以命令退出码判定（可信）；没给时由模型在回复末尾输出 `<goal-status>achieved</goal-status>` 自评，需要人工确认；达到 `--rounds` 上限仍未达成则转为「已达上限」并输出各轮摘要。目标状态落盘后可跨会话恢复，`/goal stop` 会同时中断当前回合。
+`/goal` 的完成判定按优先级三档：给了 `--check` 时以命令退出码判定（可信）；没给时由模型在回复末尾输出 `<goal-status>achieved</goal-status>` 自评，需要人工确认；达到 `--rounds` 上限仍未达成则转为「已达上限」并输出各轮摘要。目标状态随会话保存，重启后可回到原会话继续。`/goal stop` 会同时中断当前回合。
 
 `/agent` 与 `/workflow` 目前仍以提示词方式交由模型调用对应工具，不是直接调用：命令本身不启动子代理、也不执行工作流，只把类型、名称与参数写进本轮提示词，由模型据此调用对应工具。
 
 ## 🛠️ 内置工具
 
-Y-code 默认注册 94 个工具（开启电脑操控后另附 `computer_action`，不含 iMOM 项目定位插件栈的 5 个专用工具），按用途分为九组：
+以下按用途列出工具。实际可用范围取决于 `YCODE_TOOL_PROFILE`、运行环境、模型能力、权限和已启用的扩展。
 
 ### 文件与代码（只读）
 
@@ -401,14 +435,14 @@ Y-code 默认注册 94 个工具（开启电脑操控后另附 `computer_action`
 |------|------|
 | `fetch_url` | 获取网页或 JSON（含 SSRF 防护） |
 | `fetch_image` | 把网页图片安全下载到本地（仅 http/https、png/jpg/gif/webp 白名单，10MB 上限） |
-| `search_news` | 联网新闻 / 网页搜索（360 优先、必应 RSS 兜底） |
+| `search_news` | 网页与新闻搜索（百度、360、必应 RSS，结果为空时可回退 DDGS） |
 | `get_weather` | 查询城市实时天气 |
 | `hunyuan_generate_image` | 腾讯混元文生图（多种尺寸、支持垫图与自定义水印） |
 | `tokenrhythm_generate_image` | 基元律动文生图：qwen-image-2.0 / wan2.7-image，一次 1~4 张 |
 | `tokenrhythm_edit_image` | 基元律动图生图：上传 1 张原图 + 文字指令改图 |
 | `tokenrhythm_generate_video` | 基元律动文生 / 图生视频：2~30 秒，480P / 720P / 1080P，按秒计费 |
 
-> 基元律动三件套需在插件页启用 `tokenrhythm_image` / `tokenrhythm_video` 插件并配置对应提供商 Key，默认关闭。
+基元律动工具随 `tokenrhythm_image` 和 `tokenrhythm_video` 插件提供，调用需要配置对应厂商的 API Key。
 
 ### 会话与记忆
 
@@ -417,6 +451,7 @@ Y-code 默认注册 94 个工具（开启电脑操控后另附 `computer_action`
 | `session_manage` | 会话运维（列出 / 新建 / 改名 / 删除 / 归档 / 迁移目录 / 清空 / 压缩 / 检查点 / 撤销记录） |
 | `session_export` | 把指定会话导出为 md / html / json |
 | `search_sessions` | 跨会话全文检索历史消息（含已压缩归档的早期消息） |
+| `read_session_by_id` | 通过稳定的会话 ID 分页查看历史 |
 | `search_conversations` | 按会话名 / 内容检索会话 |
 | `recall_history` | 回溯当前会话更早被压缩归档的原始消息 |
 | `read_project_profile` | 读取项目画像（技术栈 / 架构决策 / 硬约束 / 踩坑 / 偏好 / 任务流水） |
@@ -431,7 +466,7 @@ Y-code 默认注册 94 个工具（开启电脑操控后另附 `computer_action`
 | `plan_retry` | 重置失败项为 pending 后重新派发 |
 | `plan_finish` | 完成主 Agent 接管的计划项（并真实执行验证命令） |
 | `plan_resume_takeover` | 恢复因超时移交主 Agent 的计划项 |
-| `run_subagent` | 启动辅助 Agent（5 种内置类型 + 自定义子代理） |
+| `run_subagent` | 启动内置或自定义子代理 |
 | `manage_task` | 查看 / 等待 / 终止后台任务与后台子代理 |
 | `dispatch_task` / `dispatch_batch` | 秘书派活（单条 / 批量，支持批次内依赖） |
 | `list_dispatches` / `get_dispatch_result` | 查看派活台账与结果 |
@@ -466,13 +501,15 @@ Y-code 默认注册 94 个工具（开启电脑操控后另附 `computer_action`
 | `feishu_manage` | 飞书通道配置、凭据校验与连接状态 |
 | `lan_manage` | 局域网手机远程服务状态、启停 |
 | `mcp_add_server` / `mcp_remove_server` / `mcp_set_enabled` / `mcp_list_servers` | MCP server 增删、启停与列表（API Key 掩码） |
+| `lan_peer_list` / `lan_peer_inspect` / `lan_peer_manage` | 列出、检查和管理局域网协作节点 |
+| `lan_peer_send` / `lan_peer_poll` / `lan_peer_approve` | 派发远程协作任务、查询状态和处理审批 |
 
 ### 电脑操控与系统（仅 Windows 部分）
 
 | 工具 | 功能 |
 |------|------|
 | `computer_control` | 电脑操控运行控制（状态 / 暂停 / 恢复 / 紧急停止 / 浏览器选项） |
-| `computer_action` | 浏览器或桌面单步动作与观察（元素引用优先，支持 sequence 打包与条件等待；电脑操控开启后才注册） |
+| `computer_action` | 浏览器或桌面观察和交互，支持元素引用、`sequence` 和条件等待。按回合能力开放 |
 | `browser_pane` | GUI 内嵌浏览器面板打开 / 导航 / 前后退 / 状态 |
 | `browser_set_viewport` | 设置项目浏览器分辨率（移动页 375×667，桌面页 1440×900） |
 | `screenshot_capture` | 截屏（全屏 / 指定区域）保存为本地文件 |
@@ -487,8 +524,9 @@ Y-code 默认注册 94 个工具（开启电脑操控后另附 `computer_action`
 
 | 工具 | 功能 |
 |------|------|
-| `office_read` | 读取 xlsx / xlsm / docx / pptx / pdf 内容并转结构化 Markdown |
+| `office_read` | 将 XLSX / XLSM / DOCX / PPTX / PDF 转成结构化 Markdown，旧版 DOC 需 Windows 上的 Microsoft Word |
 | `office_write` | 按统一规范生成 Excel（表头样式、斑马纹、冻结首行、自动筛选、打印排版） |
+| `office_word_edit` | 通过 Windows 上的 Microsoft Word 修改现有 DOC / DOCX 的文本、段落、批注或表格行，默认备份并校验 |
 | `novel_init` | 初始化小说项目（目录树、项目标记、7 个写作子 Agent 与参考资料） |
 | `novel_status` | 小说项目进度（已写章数、总字数、今日字数、下一章、伏笔数） |
 | `novel_outline` | 按单元 / 作用域读取卷纲片段（排纲档 / 写作档 / 目录） |
@@ -496,15 +534,11 @@ Y-code 默认注册 94 个工具（开启电脑操控后另附 `computer_action`
 | `novel_wordcount` | 按统一口径统计正文可见字数 |
 | `novel_audit` | 小说项目确定性体检（追踪断链、伏笔超期、字数不足、细纲缺口、AI 痕迹） |
 
-> 内置「iMOM 智能制造系统定位」插件另行提供 `imom_register_project` / `imom_list_projects` /
-> `imom_use_project` / `imom_build_index` / `imom_locate` 五个工具，用于 iMOM/MES 项目代码的
-> 页面→Controller→SqlMapping 四层定位，适合在 iMOM 相关项目中使用。
-
 ## 🧠 子代理与计划系统
 
 ### 子代理（Subagent）
 
-通过 `run_subagent` 工具启动辅助 Agent，支持 6 种内置类型：
+通过 `run_subagent` 启动子代理。以下是各角色的基础超时，计划内调用、后台运行或显式设置可能调整实际预算。
 
 | 类型 | 用途 | 默认超时 |
 |------|------|---------|
@@ -513,6 +547,7 @@ Y-code 默认注册 94 个工具（开启电脑操控后另附 `computer_action`
 | `implement` | 改代码 | 900s |
 | `test` | 跑测试与定位失败 | 900s |
 | `review` | 只读评审，不执行命令 | 420s |
+| `browser` | 浏览器和网页任务，沿用父会话模型 | 300s |
 | `general` | 综合任务，工具面最全（含 MCP） | 900s |
 
 需要本机命令、技能脚本或内网接口时用 `operate`。`explore` 做不了这些，也不要把本机缓存当成实时数据。计划项没指定类型时，`stage=plan` 派 `operate`，`stage=build` 派 `implement`，`stage=review` 派 `review`；计划内确实需要 `general` 的全部工具（含 MCP）时传 `force_general=true`。子代理始终沿用主会话当前的权限档位（`plan` 阶段默认派 `operate`，不含写文件工具）。
@@ -546,12 +581,12 @@ Y-code 默认注册 94 个工具（开启电脑操控后另附 `computer_action`
 | `confirm`（默认） | 查询自动放行；任何修改、删除或执行类变更都先询问 |
 | `accept_edits` | 查询与普通编辑、构建自动放行；删除、依赖安装、进程终止、Git 提交/推送及其他敏感操作仍询问 |
 | `auto_decision` | 需要确认的操作与澄清提问交由决策模型（JEV）自动裁决；未启用或需本人拍板时自动回退人工确认 |
-| `plan` | 只允许读取、只读查询、计划元数据与用户澄清；直接拒绝修改和删除，不弹授权绕过 |
-| `full` | 沙盒内所有非灾难性操作自动放行；沙盒外是否询问由沙盒开关决定 |
+| `plan` | 可跨工作区执行只读操作、维护计划元数据或发起澄清。写入、删除和其他变更会被拒绝 |
+| `full` | 普通操作可访问工作区内外。受保护的安装目录、凭据和硬拒绝规则仍受约束 |
 
 ### 沙盒模式
 
-`/sandbox off`（默认）：访问当前工作目录外需要确认；`/sandbox on`：非凭据路径的沙盒外访问自动放行。沙盒确认支持“允许本次”“拒绝”“本任务内放行沙盒外访问”。任务授权绑定任务 ID，切换界面不会失效，并行任务互不共享；删除任务或重启应用后清除。
+桌面端和 CLI 的工作区边界由当前权限档位决定。`confirm`、`accept_edits` 和 `auto_decision` 默认限制在工作区，越界时可按提示授予本次或本任务访问。`plan` 可跨目录只读，`full` 可跨目录执行普通操作。桌面端新建普通对话和项目会话时继承当前档位，已有会话按各自保存的档位恢复。
 
 ### 项目白名单
 
@@ -611,6 +646,7 @@ CLI 与 GUI 共用 `permissions.json` 中的项目白名单。设置页可手动
 - 配置文件：`~/.ycode/mcp.json`
 - 惰性连接：首次使用时才启动，独立 asyncio 事件循环在 daemon 线程
 - 超时保护：连接 10s、调用工具 60s
+- 桌面端可在侧栏「星桥 · MCP」管理本机 stdio 服务。局域网和云中转的远程 MCP 是独立入口，启用后使用各自的访问令牌。云中转用法见[部署指南](relay_server/deploy/README.md)
 
 ### 全屏 CLI 配置器
 `/mcp` 打开配置器，内置 10+ 预设模板，用户选中后按提示输入字段即可，无需手动编辑 JSON：
@@ -634,9 +670,7 @@ CLI 与 GUI 共用 `permissions.json` 中的项目白名单。设置页可手动
 2. 兼容全局：`~/.agents/skills/`（仅已存在时扫描）
 3. 项目级：通过 `config.json` 的 `skill_search_paths` 显式配置
 
-**内置技能随安装包发布**：安装包内置的 `skills/` 会在首次启动时释放到 `~/.ycode/skills/`
-并默认启用；**已释放且内容未被用户改动过的内置技能，会随新版本自动升级**；
-用户改动过的一律保留，用户主动删除的也不会复活。
+安装包首次启动时会将内置 `skills/` 释放到用户技能目录。`tokenrhythm-image`、`tokenrhythm-account` 和 `tokenrhythm-image-api` 默认停用，其余内置技能在首次释放时启用。升级会更新未被用户修改的内置技能，并保留用户的修改和删除记录。
 
 **删除**：技能页行尾垃圾桶二次确认后物理删除技能目录，同时从激活列表移除并清指纹缓存；
 安装包内的内置技能源拒绝删除，符号链接与越界路径一并拒绝。
@@ -674,11 +708,10 @@ plugins/<plugin_name>/          # 内置插件（随仓库发布）
 | 插件 | 位置 | 功能 |
 |------|------|------|
 | 混元文生图 | 仓库 `plugins/hunyuan_image/` | 腾讯混元文本生图，数据随包编译进 PYZ；Key 仅从环境变量 `HUNYUAN_API_KEY` 读取，代码中不存储 Key，未配置时工具明确报错 |
-| 基元律动生图 / 生视频 | 仓库 `plugins/tokenrhythm_image/`、`plugins/tokenrhythm_video/` | 文生图（qwen-image-2.0 / wan2.7-image）、整图改图、文生 / 图生视频（wan3.0-video，按秒计费）；需在插件页启用并配置对应提供商 Key，默认关闭 |
-| 办公文档 | 仓库 `plugins/office/` | `office_read` / `office_write`：读取 xlsx / docx / pptx / pdf，生成带统一排版的 Excel |
+| 基元律动生图 / 生视频 | 仓库 `plugins/tokenrhythm_image/`、`plugins/tokenrhythm_video/` | 文生图（qwen-image-2.0 / wan2.7-image）、整图改图、文生 / 图生视频（wan3.0-video，按秒计费）；调用需要配置对应厂商的 API Key |
+| 办公文档 | 仓库 `plugins/office/` | `office_read` 读取常用办公格式，`office_write` 生成 Excel，`office_word_edit` 通过 Windows 上的 Microsoft Word 修改现有文档，包括 Word 可直接打开的透明加密文档。写回后的加密状态由本机加密环境决定 |
 | 小说工作台 | 仓库 `plugins/novel_workspace/` | `novel_init` / `status` / `outline` / `track` / `wordcount` / `audit` 六个工具 |
 | Windows 系统工具 | 仓库 `plugins/windows_tools/` | 列进程 / 结束进程、读 / 写剪贴板文本、只读注册表、弹系统通知（仅 Windows） |
-| iMOM 定位器 | `~/.ycode/plugins/imom_locator/`（用户级） | iMOM/MES 多项目代码定位：动态发现 publish、系统识别、页面索引构建与毫秒级定位 |
 
 > 用户级插件放在 `~/.ycode/plugins/<插件名>/`，同名插件会覆盖内置/仓库版本。
 > 插件页行尾垃圾桶可物理删除用户级插件，或软移除内置插件（记入移除名单、不删随包文件，可在「已移除」列表或 `/plugins restore` 恢复）；手机远程接口已同步封禁增删与恢复动作。
@@ -695,13 +728,17 @@ xingyao-y-code/
 ├── system_prompt.md         # 系统提示词（CLI）
 ├── system_prompt_gui.md     # 系统提示词（GUI）
 ├── system_prompt_secretary_gui.md  # 系统提示词（秘书会话）
-├── core/                    # 核心模块（144 个 Python 模块）
+├── core/                    # CLI、桌面端和服务共用的核心模块
 │   ├── version.py           # 版本号（单一来源）
 │   ├── agent_service.py     # 对话服务（CLI/GUI 共源）
 │   ├── harness/             # 固定主代理内核（严格状态机 / SQLite Journal / 工具管线 / 断点续跑判定）
 │   ├── computer/            # 电脑操控（浏览器通道 / 桌面 UIA / 元素定位 / 设置）
 │   ├── cloud_relay/         # 云端中转客户端与门户
-│   ├── serve/               # 局域网服务与指标
+│   ├── serve/               # 后台 Daemon 与 CLI 接入
+│   ├── gateway_server.py   # 本地网关
+│   ├── ui_shell.py          # 桌面窗口与托盘进程管理
+│   ├── lan_peers.py         # 局域网节点协作
+│   ├── a2a_bridge.py        # A2A 任务桥接
 │   ├── workflows/           # 工作流解析、执行与台账
 │   ├── automation/          # 星轨自动化任务与触发器
 │   ├── hooks/               # 生命周期 Hook
@@ -721,7 +758,6 @@ xingyao-y-code/
 │   ├── memory.py            # SQLite 会话记忆 + 检查点
 │   ├── memory_compressor.py # 记忆压缩（分段 / 插入式）
 │   ├── memory_kairos.py     # 长期记忆 + Dream 整理
-│   ├── memory_compression.py # 压缩策略配置
 │   ├── cache_keepalive.py   # 前缀缓存保活
 │   ├── idle_maintenance.py  # 空闲水位维护与预压缩
 │   ├── project_profile.py   # 项目画像
@@ -769,7 +805,7 @@ xingyao-y-code/
 │   │   └── utils/
 │   ├── package.json
 │   └── vite.config.ts
-├── frontend-mobile/        # 手机端页面（随中转服务分发）
+├── frontend-mobile/        # 局域网和云中转使用的移动端页面
 ├── relay_server/           # 中转服务器（设备注册 / 独立令牌 / 静态资源）
 ├── pets/                   # 内置桌宠形象包（帧序列宠物包）
 ├── site_admin/             # 官网后台（站点信息与下载包管理）
@@ -779,14 +815,12 @@ xingyao-y-code/
 ├── vendor/ripgrep/         # 内置 ripgrep
 ├── vendor/mermaid/         # 内置 Mermaid 渲染资源
 ├── assets/                 # CHANGELOG、图标等打包资源
-├── packaging/              # 打包辅助
 ├── scripts/                # 维护脚本
-├── tests/                  # pytest 测试用例（394 个文件）
+├── tests/                  # Python 后端、集成与回归测试
 ├── docs/                   # 文档
 │   ├── BUILD.md            # 构建文档
 │   ├── all_features.md     # 全功能文档
-│   ├── module_map.md       # 模块地图
-│   └── superpowers/        # 设计与计划文档
+│   └── module_map.md       # 模块地图
 ├── build_release.py        # Windows 发布打包流水线
 ├── publish_release.py      # 发布上传脚本
 ├── ycode.spec              # PyInstaller 双主程序打包 spec
@@ -800,9 +834,9 @@ xingyao-y-code/
 
 ## ⚙️ 配置详解
 
-配置文件位置：`~/.ycode/config.json`。全新安装默认得到干净空配置，用户通过 GUI 模型页「添加厂商」或 CLI `/models` 从预置厂商目录选择并填写 API Key；源码开发也可手动 `cp config.example.json config.json` 后编辑。
+`config.json` 位于用户数据目录（默认 `~/.ycode/`，可用 `YCODE_DATA_DIR` 指定）。全新安装可在桌面端模型页或 CLI `/models` 添加厂商。手工配置时可参考 [config.example.json](config.example.json)。
 
-### 完整配置项
+### 配置示例
 
 ```json
 {
@@ -832,10 +866,9 @@ xingyao-y-code/
     "precompress_ratio": 0.85,
     "idle_maintenance_seconds": 240
   },
-  "providers": [...],
+  "providers": [],
   "theme": "cyan",
   "permission_mode": "confirm",
-  "allow_outside_workspace": false,
   "command_shell": "auto",
   "skill_search_paths": [],
   "prompt_cache_keepalive_seconds": 120,
@@ -862,15 +895,14 @@ xingyao-y-code/
 | `subagent_enabled` | 全局子代理开关：设为 `false` 时不派发子代理，计划编排工具（plan_write/plan_update）一并不可用，所有子任务由主 Agent 直接完成（默认 `true`） |
 | `memory_compression` | 记忆压缩参数（`insert_mode` 插入式压缩、`idle_maintenance_seconds` 空闲维护触发秒数（0 关闭）、`precompress_ratio` 预压缩水位） |
 | `providers` | 模型供应商列表 |
-| `theme` | 终端配色主题（9 种） |
+| `theme` | 终端配色主题 |
 | `permission_mode` | 权限模式（confirm / accept_edits / auto_decision / plan / full） |
-| `allow_outside_workspace` | 沙盒开关 |
 | `command_shell` | 默认命令解释器（auto / pwsh / powershell / cmd；GUI「系统设置」会按实际安装情况限制选择） |
 | `skill_search_paths` | 技能搜索路径（项目级） |
 | `prompt_cache_keepalive_seconds` | DeepSeek / Kimi / GLM / Qwen 前缀缓存保活间隔（默认 120；0 关闭；最小 60） |
+| `resume.enabled` | 是否启用手动续跑中断回合，默认关闭 |
 | `shell_env_policy` | 子进程环境变量策略：`exclude_sensitive` 默认剔除 `*KEY*` / `*SECRET*` / `*TOKEN*` / `*PASSWORD*`（设为 `false` 恢复整份透传）；另支持 `inherit` / `exclude` / `include_only` / `set` |
 | `expose_mcp_admin_tools` | 是否把 MCP 管理类工具 schema 发给模型（默认 `false`，每轮省约 500 token） |
-| `resume` | 断点续跑开关（默认 `{"enabled": false}`） |
 | `pet_skin_id` | 当前桌宠形象包 ID（切换后需重启桌宠进程生效） |
 | `route_request_overrides` | 按域名匹配改写请求头 / body（适配要求特定 header 或 thinking 字段的网关） |
 
@@ -879,10 +911,8 @@ xingyao-y-code/
 除 `config.json` 外，星瑶还支持读取 `~/.ycode/config.toml` 作为**只读覆盖层**，
 方便沿用 Codex / Kimi CLI 等工具的 TOML 配置习惯或迁移部分配置片段：
 
-- **读取生效**：`config.toml` 与 `config.json` 深合并后生效，TOML 键优先级高于 JSON
-  （最终优先级：命令行参数 > config.toml > config.json > 内置默认）。
-- **写回永远落 JSON**：GUI / `/config` 等保存路径只写 `config.json`，绝不生成或改写 TOML；
-  若保存的键同时被 TOML 覆盖，会提示"保存成功但实际生效值仍以 TOML 为准"。
+- 读取时将 `config.toml` 深度合并到 `config.json`，同名键优先使用 TOML 值。启用了托管策略时，受管设置再由策略约束。
+- 界面保存写入 `config.json`。若同名键存在于 TOML，下次读取仍按 TOML 生效。
 - **容错**：TOML 语法错误或读取失败仅警告并回退纯 JSON，绝不影响启动；Python < 3.11 自动忽略。
 - **注意取舍**：TOML 值经一次写操作会固化进 `config.json`，此后删除 TOML 不会回退
   （可手动改回 JSON 或删除对应键后重新设置）。
@@ -913,7 +943,6 @@ JPEG/WebP 在必要时逐级降低质量，GIF 保持原始动画；发送给视
 | `ycode_gui.db` | GUI 会话数据库（与 CLI 互不可见） |
 | `active_skills.json` | 已启用技能列表 |
 | `mcp.json` | MCP 服务配置 |
-| `system_prompt.md` | 用户级系统提示词覆盖 |
 | `memory/` | 长期记忆（logs / user / feedback / project / reference） |
 | `self/` | 自我模型（自我演化形成的自我认知） |
 | `skills/` | 用户级技能 |
@@ -930,10 +959,10 @@ JPEG/WebP 在必要时逐级降低质量，GIF 保持原始动画；发送给视
 ## 🧪 运行测试
 
 ```bash
-pytest
+python -m pytest
 ```
 
-测试覆盖 394 个模块文件，包括 agent_turn_e2e、harness（models/journal/runtime/请求指纹/工具管线）、cancellation、config、memory_kairos、permission_broker、plan、task_scheduler、subagent_registry、tools、setup_engine、uninstall_engine 等。
+前端测试可分别在 `frontend/` 和 `frontend-mobile/` 中运行 `npm test`。Python 测试覆盖 Harness、模型请求、会话与记忆、权限、桌面桥、远程连接、扩展和安装流程。
 
 ### 电脑操控人工烟测（绝不进 pytest）
 
@@ -958,6 +987,7 @@ venv\Scripts\python.exe scripts\smoke_computer_control.py --desktop-input --conf
 
 - `config.json`、`ycode.db`、`active_skills.json`、`mcp.json` 已加入 `.gitignore`，不会被提交
 - 永远不要把真实 API 密钥写进源码或 README
+- 通过设置页保存的模型密钥由凭据层保护。Windows 使用 DPAPI，其他平台优先使用系统 keyring，无可用后端时可使用本机 Fernet 加密
 - 如果意外把密钥提交到仓库，请立即到对应平台重置密钥
 - 卸载向导（GUI）会按安装范围清理桌面快捷方式、用户/系统 PATH、HKCU/HKLM 注册表卸载入口（兼容新旧命名），可选保留或删除 `~/.ycode` 用户配置
 

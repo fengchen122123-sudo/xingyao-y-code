@@ -156,6 +156,21 @@ describe('mobile-shim：token 持久化 + 4401 配对失效', () => {
     expect(ws.url).toContain(`/xy/bot/relay/client?device_id=${dev}`);
   });
 
+  it('非 relay 页面（未注入 __ycRelayDevice）：忽略同源残留 yc-relay-device 与 yc-relay-prefix', () => {
+    const dev = '9adef89d-2811-48d7-8c51-246ace547c49';
+    const { ws } = loadShim(
+      '?token=LAN_TOK',
+      { 'yc-relay-device': dev, 'yc-relay-prefix': '/xy/bot' },
+      { pathname: '/xy/demo/' },
+    );
+    expect(ws.url).toBe('ws://localhost:3000/');
+    ws.onopen?.();
+    const auth = JSON.parse(ws.sent[0]);
+    expect(auth).toEqual({ token: 'LAN_TOK' });
+    expect(auth.device_id).toBeUndefined();
+    expect(auth.jwt).toBeUndefined();
+  });
+
   it('云中转 resync_required：清空水位并拉取 get_initial_state 派发 yc-initial-state', async () => {
     const dev = '9adef89d-2811-48d7-8c51-246ace547c49';
     const { ws } = loadShim(

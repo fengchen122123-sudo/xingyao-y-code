@@ -7,11 +7,15 @@ import hashlib
 import os
 import platform
 import sys
+import threading
 
 DPAPI_PREFIX = "dpapi:"
 KEYRING_PREFIX = "keyring:"
+LOCAL_PREFIX = "local:"
+PROTECTED_PREFIXES = (DPAPI_PREFIX, KEYRING_PREFIX, LOCAL_PREFIX)
 KEYRING_SERVICE = "Y-CODE API Keys"
 CRYPTPROTECT_UI_FORBIDDEN = 0x1
+_LOCAL_KEY_LOCK = threading.Lock()
 
 # 应用级额外熵（pOptionalEntropy）：把密文绑定到 Y-CODE 自身，同一 Windows 用户
 # 下的其它进程仅用裸 DPAPI 无法解密本应用保存的密钥。
@@ -137,16 +141,84 @@ def _protect_dpapi(plain: str, entropy: bytes | None) -> str:
             del entropy_buffer
 
 
+def _local_key_path() -> str:
+    """无桌面凭据环时的本机对称密钥路径（优先读取 YCODE_DATA_DIR）。"""
+    data_dir = (os.environ.get("YCODE_DATA_DIR") or "").strip()
+    if not data_dir:
+        data_dir = os.path.join(os.path.expanduser("~"), ".ycode")
+    return os.path.join(data_dir, "secrets", ".master.key")
+
+
+def _load_or_create_local_key(create: bool) -> bytes:
+    key_path = _local_key_path()
+    with _LOCAL_KEY_LOCK:
+        if os.path.isfile(key_path):
+            with open(key_path, "rb") as f:
+                existing = f.read().strip()
+            if existing:
+                return existing
+        if not create:
+            raise RuntimeError("本地凭据密钥文件缺失，无法解密 星瑶Code API Key")
+        parent = os.path.dirname(key_path)
+        os.makedirs(parent, exist_ok=True)
+        if os.name == "posix":
+            try:
+                os.chmod(parent, 0o700)
+            except OSError:
+                pass
+        from cryptography.fernet import Fernet
+
+        key = Fernet.generate_key()
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        try:
+            fd = os.open(key_path, flags, 0o600)
+        except FileExistsError:
+            with open(key_path, "rb") as f:
+                existing = f.read().strip()
+            if existing:
+                return existing
+            raise
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(key)
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        return key
+
+
+def _protect_local(plain: str) -> str:
+    from cryptography.fernet import Fernet
+
+    key = _load_or_create_local_key(create=True)
+    token = Fernet(key).encrypt(plain.encode("utf-8"))
+    return LOCAL_PREFIX + token.decode("ascii")
+
+
+def _unprotect_local(token: str) -> str:
+    from cryptography.fernet import Fernet
+
+    key = _load_or_create_local_key(create=False)
+    plain = Fernet(key).decrypt(token.encode("ascii"))
+    return plain.decode("utf-8")
+
+
 def protect_secret(value: str) -> str:
     text = str(value or "")
-    if not text or text.startswith((DPAPI_PREFIX, KEYRING_PREFIX)):
+    if not text or text.startswith(PROTECTED_PREFIXES):
         return text
     if sys.platform != "win32":
-        import keyring
+        try:
+            import keyring
 
-        account = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        keyring.set_password(KEYRING_SERVICE, account, text)
-        return KEYRING_PREFIX + account
+            account = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            keyring.set_password(KEYRING_SERVICE, account, text)
+            return KEYRING_PREFIX + account
+        except Exception:
+            return _protect_local(text)
     return _protect_dpapi(text, derive_entropy())
 
 
@@ -179,6 +251,8 @@ def _unprotect_dpapi(encrypted: bytes, entropy: bytes | None = None) -> str:
 
 def unprotect_secret(value: str) -> str:
     text = str(value or "")
+    if text.startswith(LOCAL_PREFIX):
+        return _unprotect_local(text[len(LOCAL_PREFIX):])
     if text.startswith(KEYRING_PREFIX):
         import keyring
 

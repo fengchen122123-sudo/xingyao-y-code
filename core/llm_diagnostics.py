@@ -1004,6 +1004,11 @@ def _account_server_usage(
     cache_reported = record["cache_reported"]
     main_scope = str(cache_scope or "main") == "main"
 
+    # Gemini 续传会把先前输出再计作输入。累计计费看所有段，窗口只看最后一段。
+    window = getattr(usage, "window_usage", None)
+    window_total = window.total_tokens if window is not None else total_tokens
+    window_prompt = window.prompt_tokens if window is not None else prompt_tokens
+    window_cached = window.prompt_cache_hit_tokens if window is not None else cached_tokens
     with token_usage_lock:
         session_token_usage["cumulative_total"] += total_tokens
         session_token_usage["cumulative_prompt"] += prompt_tokens
@@ -1012,15 +1017,15 @@ def _account_server_usage(
             session_token_usage["cumulative_cached"] += cached_tokens
             session_token_usage["cumulative_cache_prompt"] += prompt_tokens
         if main_scope:
-            session_token_usage["latest_total"] = total_tokens
-            session_token_usage["latest_prompt"] = prompt_tokens
-            session_token_usage["latest_cached"] = cached_tokens or 0
+            session_token_usage["latest_total"] = window_total
+            session_token_usage["latest_prompt"] = window_prompt
+            session_token_usage["latest_cached"] = window_cached or 0
             sid = str(session_id or "").strip()
             if sid:
                 _session_window_usage[sid] = {
-                    "latest_total": int(total_tokens or 0),
-                    "latest_prompt": int(prompt_tokens or 0),
-                    "latest_cached": int(cached_tokens or 0),
+                    "latest_total": int(window_total or 0),
+                    "latest_prompt": int(window_prompt or 0),
+                    "latest_cached": int(window_cached or 0),
                 }
 
     if main_scope:
