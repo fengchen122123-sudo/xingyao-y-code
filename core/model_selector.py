@@ -22,7 +22,8 @@ from core.model_manager import (
 
 STYLE = build_selector_style()
 
-from core.model_catalog import get_preset_providers, provider_route_name, protocol_choices
+from core.model_catalog import get_preset_providers, model_probe_payload, provider_route_name, protocol_choices
+from core.model_spec_table import model_defaults
 
 PROTOCOLS = protocol_choices()
 PRESET_PROVIDERS = get_preset_providers()
@@ -49,8 +50,7 @@ def _test_model_connection_once(protocol: str, model: str, base_url: str, api_ke
 
     kwargs = {
         "model": provider_route_name(protocol, model),
-        "messages": [{"role": "user", "content": "ping"}],
-        "max_tokens": 5,
+        **model_probe_payload(protocol, 5),
         "stream": True,
         "num_retries": 0,
     }
@@ -60,7 +60,7 @@ def _test_model_connection_once(protocol: str, model: str, base_url: str, api_ke
         kwargs["api_base"] = base_url
 
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
-        stream, _holder = _request_stream(protocol, kwargs, timeout=15)
+        stream, _holder = _request_stream(protocol, kwargs, timeout=40 if protocol == "mmsp" else 15)
         for _chunk in stream:
             pass
 
@@ -1269,7 +1269,7 @@ def open_model_selector(on_model_selected=None):
                 )
                 return
             state["add_data"]["model_name"] = text
-            input_buf.set_document(Document(""))
+            input_buf.set_document(Document(str(model_defaults(text).get("context_window", ""))))
             state["add_step"] = 5
 
         elif step == 5:
@@ -1278,8 +1278,9 @@ def open_model_selector(on_model_selected=None):
             except ValueError:
                 ctx = 128000
             state["add_data"]["context_window"] = ctx
-            state["add_data"]["supports_vision"] = False
-            state["proto_cursor"] = 0
+            vision = model_defaults(state["add_data"]["model_name"]).get("supports_vision", False)
+            state["add_data"]["supports_vision"] = vision
+            state["proto_cursor"] = int(vision)
             input_buf.set_document(Document(""))
             layout.focus(main_win)
             state["add_step"] = 5.5
@@ -1402,7 +1403,7 @@ def open_model_selector(on_model_selected=None):
                 )
                 return
             state["am_data"]["model_name"] = text
-            input_buf.set_document(Document(""))
+            input_buf.set_document(Document(str(model_defaults(text).get("context_window", ""))))
             state["am_step"] = 1
 
         elif step == 1:
@@ -1411,8 +1412,9 @@ def open_model_selector(on_model_selected=None):
             except ValueError:
                 ctx = 128000
             state["am_data"]["context_window"] = ctx
-            state["am_data"]["supports_vision"] = False
-            state["proto_cursor"] = 0
+            vision = model_defaults(state["am_data"]["model_name"]).get("supports_vision", False)
+            state["am_data"]["supports_vision"] = vision
+            state["proto_cursor"] = int(vision)
             input_buf.set_document(Document(""))
             layout.focus(main_win)
             state["am_step"] = 2

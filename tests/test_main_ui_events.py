@@ -1152,6 +1152,19 @@ def test_effort_command_sets_level_and_warns_anthropic_route(monkeypatch):
     assert any("Anthropic" in line for line in printed)
 
 
+def test_effort_can_reset_obsolete_gemini_off_choice(monkeypatch):
+    import core.model_manager as mm
+
+    model = {"id": "m1", "litellm_model": "gemini/gemini-4-neon", "reasoning_choice": "off"}
+    cfg = {"active_model_id": "m1", "providers": [{"id": "p1", "models": [model]}]}
+    monkeypatch.setattr(mm, "load_config", lambda: cfg)
+    monkeypatch.setattr(mm.config, "update_config", lambda mutate: mutate(cfg))
+    monkeypatch.setattr(main, "print_formatted_text", lambda *_: None)
+    monkeypatch.setattr(main, "app_instance", None)
+    main.handle_slash_command("/effort default")
+    assert "reasoning_choice" not in model
+
+
 def test_effort_command_rejects_without_active_model(monkeypatch):
     import core.model_manager as mm
 

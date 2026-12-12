@@ -333,7 +333,7 @@ def set_model_reasoning_choice(model_id: str, choice: str | None) -> tuple[bool,
 def get_model_reasoning_effort(model_id: str) -> str | None:
     """兼容 CLI 旧调用：仅在当前选择是具体强度时返回值。"""
     choice = get_model_reasoning_choice(model_id)
-    return choice if choice in {"low", "medium", "high", "xhigh", "max"} else None
+    return choice if choice in {"minimal", "low", "medium", "high", "xhigh", "max"} else None
 
 
 def set_model_reasoning_effort(model_id: str, level: str | None) -> tuple[bool, str]:

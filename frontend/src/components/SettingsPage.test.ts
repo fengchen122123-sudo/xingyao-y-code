@@ -242,6 +242,23 @@ describe('SettingsPage', () => {
     expect(wrapper.find('[data-test="model-modal"]').exists()).toBe(false);
   });
 
+  it('手动新增 Gemini 模型时使用后端规格并保留用户指定的窗口', async () => {
+    const store = useAppStore();
+    store.modelDefaults = {
+      'gemini-4-neon': { context_window: 1048576, supports_vision: true },
+    };
+    const wrapper = mount(SettingsPage);
+    await wrapper.get('[data-test="add-model"]').trigger('click');
+    const name = wrapper.get('[data-test="model-modal"] input[placeholder="模型 ID"]');
+    const context = wrapper.get<HTMLInputElement>('[data-test="model-modal"] input[type="number"]');
+    await name.setValue('gemini-4-neon');
+    expect(context.element.value).toBe('1048576');
+    expect(wrapper.get<HTMLInputElement>('[data-test="model-supports-vision"]').element.checked).toBe(true);
+    await context.setValue(250000);
+    await name.setValue('gemini/gemini-4-neon');
+    expect(context.element.value).toBe('250000');
+  });
+
   it('closes the model editor after saving succeeds', async () => {
     const store = useAppStore();
     vi.spyOn(store, 'addModel').mockResolvedValue({ ok: true } as never);

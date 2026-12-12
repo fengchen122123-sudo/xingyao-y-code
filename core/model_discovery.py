@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import urlsplit
+
+from core.model_spec_table import GEMINI_CHAT_MODELS, lookup_model_spec
 
 MODEL_LIST_TIMEOUT = 15.0
 
@@ -19,6 +22,12 @@ _NON_CHAT_KEYWORDS = (
 )
 
 
+def is_google_native(base_url: str) -> bool:
+    parsed = urlsplit(base_url)
+    return (parsed.hostname == "generativelanguage.googleapis.com"
+            and parsed.path.rstrip("/") in {"", "/v1", "/v1beta", "/v1beta/models"})
+
+
 def models_endpoint(base_url: str) -> str:
     """把厂商 Base URL 转成模型列表端点。
 
@@ -29,6 +38,8 @@ def models_endpoint(base_url: str) -> str:
     base = str(base_url or "").strip().rstrip("/")
     if not base:
         raise ValueError("Base URL 为空")
+    if is_google_native(base):
+        return "https://generativelanguage.googleapis.com/v1beta/models"
     if _VERSION_SEGMENT.match(base.rsplit("/", 1)[-1]):
         return base + "/models"
     return base + "/v1/models"
@@ -101,12 +112,6 @@ def _sort_key(entry: dict) -> tuple:
 
 def normalize_models(items) -> list[dict]:
     """把 /models 响应的 data 数组归一化为模型条目列表（元数据缺失回填本地规格表）。"""
-    try:
-        from core.model_spec_table import lookup_model_spec
-    except Exception:  # pragma: no cover - 规格表异常不影响列表可用性
-        def lookup_model_spec(_model_id):
-            return (None, None)
-
     models: list[dict] = []
     for item in items or []:
         if isinstance(item, dict):
@@ -121,6 +126,8 @@ def normalize_models(items) -> list[dict]:
         if not model_id:
             continue
         spec_context, spec_output = lookup_model_spec(model_id)
+        if supports_vision is None and model_id.lower().split("/")[-1] in GEMINI_CHAT_MODELS:
+            supports_vision = True
         if context_window is None:
             context_window = spec_context
         if max_output is None:
@@ -153,6 +160,50 @@ def _parse_response(response, base_url: str) -> dict:
     }
 
 
+def _google_model_list(base, url, key, timeout):
+    import httpx
+
+    headers = {"accept": "application/json", "x-goog-api-key": key}
+    params = {}
+    seen_tokens = set()
+    items = []
+    while True:
+        try:
+            response = httpx.get(url, headers=headers, params=params, timeout=timeout)
+            response.raise_for_status()
+            page = response.json()
+        except httpx.HTTPStatusError as exc:
+            return {"ok": False, "msg": f"Gemini 模型列表请求失败 (HTTP {exc.response.status_code})"}
+        except (httpx.HTTPError, ValueError) as exc:
+            return {"ok": False, "msg": f"Gemini 模型列表请求失败（{type(exc).__name__}）"}
+        if not isinstance(page, dict) or not isinstance(page.get("models"), list):
+            return {"ok": False, "msg": "Gemini 模型列表缺少 models 数组"}
+        for model in page["models"]:
+            if not isinstance(model, dict) or not str(model.get("name") or "").startswith("models/"):
+                return {"ok": False, "msg": "Gemini 模型资源名称无效"}
+            if "generateContent" not in (model.get("supportedGenerationMethods") or []):
+                continue
+            name = model["name"].removeprefix("models/")
+            output = model.get("outputTokenLimit")
+            if name in GEMINI_CHAT_MODELS and isinstance(output, int):
+                # 远端报告的是能力上限，不能在用户选中模型时默认开启多请求长输出。
+                output = min(output, lookup_model_spec(name)[1])
+            items.append({
+                "id": name,
+                "max_input_tokens": model.get("inputTokenLimit"),
+                "max_output_tokens": output,
+            })
+        token = page.get("nextPageToken")
+        if not token:
+            break
+        if not isinstance(token, str) or token in seen_tokens:
+            return {"ok": False, "msg": "Gemini 返回无效或重复的分页标识"}
+        seen_tokens.add(token)
+        params = {"pageToken": token}
+    models = normalize_models(items)
+    return {"ok": True, "models": models, "count": len(models), "base_url": base}
+
+
 def fetch_model_list(base_url: str, api_keys=None, *, timeout: float = MODEL_LIST_TIMEOUT) -> dict:
     try:
         base = str(base_url or "").strip().rstrip("/")
@@ -161,6 +212,13 @@ def fetch_model_list(base_url: str, api_keys=None, *, timeout: float = MODEL_LIS
         return {"ok": False, "msg": str(exc)}
 
     keys = _normalize_keys(api_keys)
+    if is_google_native(base):
+        for key in keys:
+            result = _google_model_list(base, primary, key, timeout)
+            if result["ok"]:
+                return result
+        return result
+
     fallback = _alternate_endpoint(base)
     candidates = [primary] + ([fallback] if fallback and fallback != primary else [])
 

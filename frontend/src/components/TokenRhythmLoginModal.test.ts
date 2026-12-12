@@ -177,7 +177,7 @@ it('短信登录成功时调用桥接并展示自动创建 API Key 的成功文�
 
   await submitSms(w);
 
-  expect(api.tr_auth_sms_login).toHaveBeenCalledWith('13800138000', '123456', 'rf_tr_WXK47U');
+  expect(api.tr_auth_sms_login).toHaveBeenCalledWith('13800138000', '123456', 'rf_tr_HPYXYF');
   expect(w.get('[data-test="tr-login-success"]').text()).toContain('自动创建并绑定 API Key');
   expect(store.trAuth.status).toBe('loggedIn');
 });
@@ -381,12 +381,12 @@ it('默认预填推荐邀请码，不改动直接提交时随登录上送', asyn
   });
   const { wrapper: w } = openModal();
 
-  expect((w.get('[data-test="tr-invite-input"]').element as HTMLInputElement).value).toBe('rf_tr_WXK47U');
+  expect((w.get('[data-test="tr-invite-input"]').element as HTMLInputElement).value).toBe('rf_tr_HPYXYF');
 
   await submitSms(w);
 
   expect(api.tr_auth_sms_login).toHaveBeenCalledTimes(1);
-  expect(api.tr_auth_sms_login).toHaveBeenCalledWith('13800138000', '123456', 'rf_tr_WXK47U');
+  expect(api.tr_auth_sms_login).toHaveBeenCalledWith('13800138000', '123456', 'rf_tr_HPYXYF');
 });
 
 it('清空默认邀请码后提交，第三个参数为空串（后端据此归一成 None）', async () => {

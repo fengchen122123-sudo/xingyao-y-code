@@ -141,6 +141,7 @@ _NATIVE_PROVIDER_PREFIXES = frozenset(
         "minimax",
         "anthropic",
         "gemini",
+        "mmsp",
         "responses",
     )
 )

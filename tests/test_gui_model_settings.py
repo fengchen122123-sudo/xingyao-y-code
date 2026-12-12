@@ -56,9 +56,13 @@ def test_model_settings_snapshot_is_complete_without_secret(tmp_path, monkeypatc
 
     snapshot = _bare_bridge().get_model_settings()
 
+    assert snapshot["model_defaults"]["gemini-4-hydrogen"] == {
+        "context_window": 1048576, "supports_vision": True,
+    }
     assert [item["id"] for item in snapshot["protocols"]] == [
-        "anthropic", "openai", "responses", "gemini"
+        "anthropic", "openai", "responses", "gemini", "mmsp"
     ]
+    assert any(item["id"] == "penguin-go" and item["protocol"] == "mmsp" for item in snapshot["presets"])
     assert any(item["id"] == "kimi-coding-openai" for item in snapshot["presets"])
     provider = snapshot["providers"][0]
     assert provider["has_api_key"] is True
@@ -128,6 +132,20 @@ def test_add_and_update_model_persist_multimodal_flag(tmp_path, monkeypatch):
     assert updated_model["name"] == "model-two-v2"
     assert updated_model["context_window"] == 400000
     assert updated_model["supports_vision"] is False
+
+
+def test_switch_existing_provider_to_mmsp_and_probe(tmp_path, monkeypatch):
+    _use_tmp_config(tmp_path, monkeypatch, _configured_data())
+    bridge = _bare_bridge()
+    updated = bridge.update_provider("p1", "penguin", "https://go.penguin.ooo/api/v1", "", "mmsp")
+    assert updated["ok"]
+    assert model_manager.load_config()["providers"][0]["models"][0]["litellm_model"] == "mmsp/model-one"
+    calls = []
+    monkeypatch.setattr("core.llm_mmsp.open_mmsp_stream", lambda **kw: calls.append(kw) or iter([]))
+    assert bridge.test_model("m1")["ok"]
+    assert calls[0]["api_key"] == "sk-secret-value"
+    assert calls[0]["model"] == "model-one"
+    assert calls[0]["config"] == {}
 
 
 def test_responses_model_test_uses_responses_protocol(tmp_path, monkeypatch):

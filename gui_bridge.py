@@ -78,7 +78,8 @@ from core.model_manager import (
     update_model as mm_update_model,
     update_provider as mm_update_provider,
 )
-from core.model_catalog import API_PROTOCOLS, get_preset_providers
+from core.model_catalog import API_PROTOCOLS, get_preset_providers, model_probe_payload
+from core.model_spec_table import GEMINI_CHAT_MODELS, model_defaults
 from core import tokenrhythm_auth
 from core.reasoning_capabilities import build_reasoning_snapshot
 from core.permission_broker import permission_broker
@@ -14345,6 +14346,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             providers.append(provider_item)
         return {
             "protocols": [dict(item) for item in API_PROTOCOLS],
+            "model_defaults": {name: model_defaults(name) for name in GEMINI_CHAT_MODELS},
             "presets": get_preset_providers(),
             "providers": providers,
             "models": models,
@@ -15007,15 +15009,15 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     try:
                         from core.llm import _request_stream
 
+                        protocol = provider.get("protocol", "openai")
                         stream, _holder = _request_stream(
-                            provider.get("protocol", "openai"),
+                            protocol,
                             {
                                 "model": target.get("litellm_model"),
                                 "api_key": _key,
                                 "api_base": provider.get("base_url") or None,
-                                "messages": [{"role": "user", "content": "ping"}],
+                                **model_probe_payload(protocol, 1),
                                 "stream": True,
-                                "max_tokens": 1,
                                 "num_retries": 0,
                             },
                             timeout=TEST_MODEL_TIMEOUT,

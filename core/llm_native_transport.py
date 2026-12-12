@@ -8,6 +8,7 @@ import re
 import ssl
 import threading
 import time
+import uuid
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -173,6 +174,7 @@ class ChunkChoice:
 
 class ChunkUsage:
     __slots__ = (
+        "window_usage",
         "prompt_tokens",
         "completion_tokens",
         "total_tokens",
@@ -190,6 +192,7 @@ class ChunkUsage:
         prompt_cache_hit_tokens: Optional[int] = None,
         prompt_cache_miss_tokens: Optional[int] = None,
     ):
+        self.window_usage = None
         self.prompt_tokens = prompt_tokens
         self.completion_tokens = completion_tokens
         self.total_tokens = total_tokens
@@ -618,14 +621,13 @@ def _get_shared_client() -> httpx.Client:
         return _client_instance
 
 
-def _dispatch_request(
+def _send_request(
     url: str,
     headers: Dict[str, str],
     payload: Dict[str, Any],
     is_stream: bool,
     timeout_arg: Optional[httpx.Timeout],
-    normalizer: Any,
-):
+) -> httpx.Response:
     client = _get_shared_client()
     req = client.build_request(
         "POST", url, headers=headers, json=payload, timeout=timeout_arg
@@ -645,7 +647,18 @@ def _dispatch_request(
         finally:
             resp.close()
         raise _map_http_error(resp)
+    return resp
 
+
+def _dispatch_request(
+    url: str,
+    headers: Dict[str, str],
+    payload: Dict[str, Any],
+    is_stream: bool,
+    timeout_arg: Optional[httpx.Timeout],
+    normalizer: Any,
+):
+    resp = _send_request(url, headers, payload, is_stream, timeout_arg)
     if is_stream:
         return NativeStreamResponse(resp, normalizer)
     try:
@@ -840,8 +853,31 @@ def _sanitize_openai_tools_for_model(tools: Any, clean_model: str) -> Any:
     return sanitized if changed else tools
 
 
+def _gemini_openai_messages(messages):
+    """签名按 Google 兼容接口的扩展字段发送，不改变持久化消息。"""
+    def wire_call(call):
+        if not isinstance(call, dict) or "thought_signature" not in call:
+            return call
+        copy = dict(call)
+        signature = copy.pop("thought_signature")
+        extra = dict(copy.get("extra_content") or {})
+        extra["google"] = {**(extra.get("google") or {}), "thought_signature": signature}
+        copy["extra_content"] = extra
+        return copy
+
+    return [
+        {**msg, "tool_calls": [wire_call(tc) for tc in msg["tool_calls"]]}
+        if msg.get("tool_calls") else msg
+        for msg in messages
+    ]
+
+
 def native_completion(**kwargs) -> NativeStreamResponse:
     model = kwargs.get("model") or ""
+    if model.startswith("mmsp/"):
+        from core.llm_mmsp import mmsp_completion
+
+        return mmsp_completion(**kwargs)
     if _is_anthropic_route(model):
         return _anthropic_completion(**kwargs)
     if _is_gemini_route(model, kwargs.get("api_base")):
@@ -871,6 +907,8 @@ def native_completion(**kwargs) -> NativeStreamResponse:
         "messages": kwargs.get("messages") or [],
         "stream": is_stream,
     }
+    if "gemini" in clean_model.lower() or urlsplit(url).hostname == "generativelanguage.googleapis.com":
+        payload["messages"] = _gemini_openai_messages(payload["messages"])
 
     # 流式使用量统计 (DeepSeek/Kimi 等前缀缓存必需)
     if is_stream and policy.supports_stream_options:
@@ -1496,9 +1534,10 @@ _GEMINI_THINKING_LEVEL_MAP = {
     "low": "LOW",
     "medium": "MEDIUM",
     "high": "HIGH",
-    "xhigh": "HIGH",
-    "max": "HIGH",
+    "xhigh": "XHIGH",
 }
+
+_GEMINI_25_BUDGET = {"low": 1024, "medium": 8192, "high": 24576}
 
 _GEMINI_KNOWN_KWARGS = {
     "model", "messages", "api_key", "api_base", "timeout", "stream",
@@ -1567,16 +1606,12 @@ def _gemini_resolve_endpoint(
         "Accept": "text/event-stream" if is_stream else "application/json",
         "User-Agent": DEFAULT_USER_AGENT,
     }
-    effective_key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    if effective_key:
-        try:
-            host = str(urlsplit(url).hostname or "").lower()
-        except Exception:
-            host = ""
-        if host == "generativelanguage.googleapis.com":
+    if urlsplit(url).hostname == "generativelanguage.googleapis.com":
+        effective_key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if effective_key:
             headers["x-goog-api-key"] = effective_key
-        else:
-            headers["Authorization"] = f"Bearer {effective_key}"
+    elif api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
 
     headers.update(tokenrhythm_agent_headers(url))
     headers.update(session_id_headers())
@@ -1638,7 +1673,7 @@ def _gemini_sanitize_schema(schema: Any) -> Dict[str, Any]:
     return cleaned
 
 
-def _gemini_translate_tools(tools: Any) -> List[Dict[str, Any]]:
+def _gemini_translate_tools(tools: Any, *, json_schema: bool = False) -> List[Dict[str, Any]]:
     decls: List[Dict[str, Any]] = []
     for tool in tools or []:
         if not isinstance(tool, dict):
@@ -1646,10 +1681,12 @@ def _gemini_translate_tools(tools: Any) -> List[Dict[str, Any]]:
         fn = tool.get("function") or tool
         if not isinstance(fn, dict) or not fn.get("name"):
             continue
+        params = fn.get("parameters") or {"type": "object"}
         decls.append({
             "name": str(fn["name"]),
             "description": str(fn.get("description") or ""),
-            "parameters": _gemini_sanitize_schema(fn.get("parameters")),
+            **({"parametersJsonSchema": params} if json_schema
+               else {"parameters": _gemini_sanitize_schema(params)}),
         })
     return [{"functionDeclarations": decls}] if decls else []
 
@@ -1767,15 +1804,17 @@ def _gemini_translate_messages(messages: Any) -> Tuple[Optional[Dict[str, Any]],
                     tool_call_id_to_name[call_id] = fn_name
                 try:
                     args_obj = json.loads(fn.get("arguments") or "{}")
-                except (TypeError, ValueError):
-                    args_obj = {}
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"Gemini 工具参数不是有效 JSON（{fn_name}）") from exc
                 if not isinstance(args_obj, dict):
-                    args_obj = {"value": args_obj}
+                    raise ValueError(f"Gemini 工具参数必须是 JSON 对象（{fn_name}）")
                 fc_obj: Dict[str, Any] = {"name": fn_name, "args": args_obj}
                 if call_id:
                     fc_obj["id"] = call_id
                 fc_part: Dict[str, Any] = {"functionCall": fc_obj}
-                thought_sig = tc.get("thought_signature")
+                thought_sig = tc.get("thought_signature") or (
+                    (tc.get("extra_content") or {}).get("google") or {}
+                ).get("thought_signature")
                 if thought_sig:
                     fc_part["thoughtSignature"] = str(thought_sig)
                 parts.append(fc_part)
@@ -1874,14 +1913,29 @@ class GeminiStreamNormalizer:
             return "tool_calls" if self._saw_tool_calls else "stop"
         if upper == "MAX_TOKENS":
             return "length"
-        return "stop"
+        if upper in {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY"}:
+            raise ContentFilteredError(f"Gemini 已拦截输出（{upper}），请检查请求内容。")
+        if upper in {"MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS"}:
+            raise APIError(f"Gemini 工具调用异常（{upper}），本次调用未执行。")
+        raise APIError(f"Gemini 生成异常结束（{upper}）。")
+
+    @staticmethod
+    def _check_response(raw):
+        if isinstance(raw.get("error"), dict):
+            raise _gemini_map_stream_error(raw["error"])
+        blocked = (raw.get("promptFeedback") or {}).get("blockReason")
+        if blocked and blocked != "BLOCK_REASON_UNSPECIFIED":
+            raise ContentFilteredError(f"Gemini 已拦截输入（{blocked}），请检查请求内容。")
+
+    @staticmethod
+    def _call_id(fc):
+        # 历史按整个会话的 ID 配对，响应内的 index 在下一个 Step 从零开始。
+        return str(fc.get("id") or f"call_{uuid.uuid4().hex}")
 
     def normalize(self, raw: Any) -> Optional[StreamChunk]:
         if not isinstance(raw, dict):
             return None
-        if isinstance(raw.get("error"), dict):
-            raise _gemini_map_stream_error(raw["error"])
-
+        self._check_response(raw)
         usage_obj = _gemini_usage_to_chunk_usage(raw.get("usageMetadata"))
         content_parts: List[str] = []
         reasoning_parts: List[str] = []
@@ -1898,7 +1952,7 @@ class GeminiStreamNormalizer:
                 if "functionCall" in part and isinstance(part["functionCall"], dict):
                     fc = part["functionCall"]
                     self._saw_tool_calls = True
-                    call_id = str(fc.get("id") or f"call_{self._tool_index}")
+                    call_id = self._call_id(fc)
                     args_str = json.dumps(fc.get("args") or {}, ensure_ascii=False)
                     thought_sig = part.get("thoughtSignature")
                     tool_calls_list.append(
@@ -1949,8 +2003,7 @@ class GeminiStreamNormalizer:
         )
 
     def finalize_sync(self, raw: dict) -> NativeSyncResponse:
-        if isinstance(raw, dict) and isinstance(raw.get("error"), dict):
-            raise _gemini_map_stream_error(raw["error"])
+        self._check_response(raw)
         content_parts: List[str] = []
         reasoning_parts: List[str] = []
         tool_calls_raw: List[Dict[str, Any]] = []
@@ -1966,7 +2019,7 @@ class GeminiStreamNormalizer:
                     self._saw_tool_calls = True
                     tc_dict: Dict[str, Any] = {
                         "index": len(tool_calls_raw),
-                        "id": str(fc.get("id") or f"call_{len(tool_calls_raw)}"),
+                        "id": self._call_id(fc),
                         "type": "function",
                         "function": {
                             "name": str(fc.get("name") or ""),
@@ -2017,6 +2070,157 @@ class GeminiStreamNormalizer:
         )
 
 
+def _gemini_response_format(config, fmt):
+    kind = fmt.get("type") if isinstance(fmt, dict) else None
+    if kind == "text":
+        config["responseMimeType"] = "text/plain"
+        return
+    if kind not in ("json_object", "json_schema"):
+        raise ValueError(f"Gemini 不支持 response_format 类型 {kind!r}")
+    config["responseMimeType"] = "application/json"
+    if kind == "json_schema":
+        spec = fmt.get("json_schema")
+        if not isinstance(spec, dict) or not isinstance(spec.get("schema"), dict):
+            raise ValueError("Gemini 要求 json_schema.schema 为 JSON 对象")
+        config["responseJsonSchema"] = spec["schema"]
+
+
+def _gemini_thinking_config(model, effort):
+    from core.reasoning_capabilities import get_reasoning_capability
+
+    choice = "off" if effort == "none" else effort
+    if choice not in get_reasoning_capability(model).options:
+        raise ValueError(f"{model} 不支持思考档位 {choice!r}")
+    if choice == "off":
+        return {"thinkingBudget": 0}
+    if model.lower().split("/")[-1].startswith("gemini-2.5-"):
+        if choice in _GEMINI_25_BUDGET:
+            return {"thinkingBudget": _GEMINI_25_BUDGET[choice], "includeThoughts": True}
+    elif choice in _GEMINI_THINKING_LEVEL_MAP:
+        return {"thinkingLevel": _GEMINI_THINKING_LEVEL_MAP[choice], "includeThoughts": True}
+    raise ValueError(f"{model} 不支持思考档位 {choice!r}")
+
+
+class _GeminiHops:
+    """同一次生成的各段共享原始请求，仅追加服务端最新的续传令牌。"""
+
+    def __init__(self, payload):
+        self.payload = payload
+        self.token = None
+        self._seen = set()
+        self._usage = {}
+        self._hop_usage = {}
+        self.window_usage = None
+
+    def next_payload(self):
+        if not self.token:
+            raise APIError("Gemini 缺少续传令牌")
+        self._usage = self._hop_usage
+        token = self.token
+        self.token = None
+        return {**self.payload, "continuationToken": token}
+
+    def consume(self, raw):
+        GeminiStreamNormalizer._check_response(raw)
+        usage = raw.get("usageMetadata")
+        if usage:
+            self.window_usage = _gemini_usage_to_chunk_usage(usage)
+            # 每段内的流式用量是累计值，只有上一段的最终值可以相加。
+            self._hop_usage = {
+                key: self._usage.get(key, 0) + int(usage.get(key) or 0)
+                for key in ("promptTokenCount", "candidatesTokenCount", "thoughtsTokenCount",
+                            "totalTokenCount", "cachedContentTokenCount")
+                if key in self._usage or key in usage
+            }
+            raw["usageMetadata"] = self._hop_usage
+        candidates = raw.get("candidates")
+        if not candidates or candidates[0].get("finishReason") != "CONTINUATION":
+            return
+        candidate = candidates[0]
+        token = candidate.pop("continuationToken", None)
+        if not isinstance(token, str) or not token:
+            raise APIError("Gemini 缺少续传令牌")
+        if token in self._seen or self.token is not None:
+            raise APIError("Gemini 返回重复的续传令牌")
+        # 1M 窗口最多 32 个 32K 段，禁止上游用不断变化的令牌无限续传。
+        if len(self._seen) >= 31:
+            raise APIError("Gemini 续传超过上下文窗口允许的段数")
+        self._seen.add(token)
+        self.token = token
+        candidate.pop("finishReason")
+
+
+class GeminiLongStream:
+    """Harness 按段消费并登记 Step，独立传输调用方可以直接迭代整个响应。"""
+
+    def __init__(self, send, payload, normalizer):
+        self.hops = _GeminiHops(payload)
+        self._send = send
+        self._normalizer = normalizer
+        self._response = send(payload)
+        self._closed = threading.Event()
+
+    def close(self):
+        self._closed.set()
+        self._response.close()
+
+    def iter_hop(self):
+        if self._closed.is_set():
+            return
+        if self.hops.token:
+            self._response = self._send(self.hops.next_payload())
+        try:
+            if self._closed.is_set():
+                return
+            finished = False
+            for raw in SSEDecoder.iter_events(self._response.iter_lines()):
+                if self._closed.is_set():
+                    return
+                candidates = raw.get("candidates")
+                if candidates and candidates[0].get("finishReason"):
+                    finished = True
+                self.hops.consume(raw)
+                chunk = self._normalizer.normalize(raw)
+                if chunk is not None:
+                    if chunk.usage is not None:
+                        chunk.usage.window_usage = self.hops.window_usage
+                    yield chunk
+            if not finished and not self._closed.is_set():
+                raise APIError("Gemini 长输出缺少结束标记，响应不完整。")
+        finally:
+            self._response.close()
+
+    def __iter__(self):
+        while not self._closed.is_set():
+            yield from self.iter_hop()
+            if not self.hops.token:
+                return
+
+
+def _gemini_long_sync(send, payload, normalizer):
+    hops = _GeminiHops(payload)
+    parts = []
+    while True:
+        response = send(payload)
+        try:
+            raw = response.json()
+        finally:
+            response.close()
+        hops.consume(raw)
+        candidates = raw.get("candidates")
+        if not candidates:
+            raise APIError("Gemini 长输出缺少候选结果")
+        candidate = candidates[0]
+        parts.extend((candidate.get("content") or {}).get("parts") or [])
+        if not hops.token:
+            candidate["content"] = {"role": "model", "parts": parts}
+            result = normalizer.finalize_sync(raw)
+            if result.usage is not None:
+                result.usage.window_usage = hops.window_usage
+            return result
+        payload = hops.next_payload()
+
+
 def _gemini_completion(**kwargs):
     model = str(kwargs.get("model") or "")
     clean_model = model
@@ -2024,6 +2228,7 @@ def _gemini_completion(**kwargs):
         if clean_model.lower().startswith(prefix):
             clean_model = clean_model[len(prefix):]
             break
+    clean_model = clean_model.removeprefix("models/")
 
     is_stream = bool(kwargs.get("stream", False))
     url, headers = _gemini_resolve_endpoint(
@@ -2049,7 +2254,10 @@ def _gemini_completion(**kwargs):
     if system_instruction is not None:
         payload["systemInstruction"] = system_instruction
 
-    gemini_tools = _gemini_translate_tools(kwargs.get("tools"))
+    # Google 支持原始 JSON Schema，兼容中转沿用其 OpenAPI 子集契约。
+    gemini_tools = _gemini_translate_tools(
+        kwargs.get("tools"), json_schema=urlsplit(url).hostname == "generativelanguage.googleapis.com"
+    )
     if gemini_tools:
         payload["tools"] = gemini_tools
         tool_cfg = _gemini_translate_tool_choice(kwargs.get("tool_choice"))
@@ -2062,8 +2270,15 @@ def _gemini_completion(**kwargs):
         or kwargs.get("max_tokens")
         or kwargs.get("max_output_tokens")
     )
+    long_decode = (
+        urlsplit(url).hostname == "generativelanguage.googleapis.com"
+        and clean_model.lower() in {"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"}
+        and max_tok is not None and int(max_tok) > 65536
+    )
     if max_tok is not None:
-        gen_cfg["maxOutputTokens"] = min(int(max_tok), 65536)
+        if long_decode and int(max_tok) > 1048576:
+            raise ValueError("Gemini 4 最大输出不可超过 1048576")
+        gen_cfg["maxOutputTokens"] = int(max_tok) if long_decode else min(int(max_tok), 65536)
     if kwargs.get("temperature") is not None:
         gen_cfg["temperature"] = kwargs["temperature"]
     if kwargs.get("top_p") is not None:
@@ -2076,14 +2291,13 @@ def _gemini_completion(**kwargs):
     if stop:
         gen_cfg["stopSequences"] = [stop] if isinstance(stop, str) else list(stop)
 
+    fmt = kwargs.get("response_format")
+    if fmt is not None:
+        _gemini_response_format(gen_cfg, fmt)
+
     effort = str(kwargs.get("reasoning_effort") or "").strip().lower()
-    if effort in ("none", "off"):
-        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-    elif effort in _GEMINI_THINKING_LEVEL_MAP:
-        gen_cfg["thinkingConfig"] = {
-            "thinkingLevel": _GEMINI_THINKING_LEVEL_MAP[effort],
-            "includeThoughts": True,
-        }
+    if effort and effort != "default":
+        gen_cfg["thinkingConfig"] = _gemini_thinking_config(clean_model, effort)
     elif max_tok is None or int(max_tok) > 16:
         gen_cfg["thinkingConfig"] = {"includeThoughts": True}
 
@@ -2108,9 +2322,15 @@ def _gemini_completion(**kwargs):
             pool=10.0,
         )
 
-    return _dispatch_request(
-        url, headers, payload, is_stream, timeout_arg, GeminiStreamNormalizer(clean_model)
-    )
+    normalizer = GeminiStreamNormalizer(clean_model)
+    if long_decode:
+        def send(body):
+            return _send_request(url, headers, body, is_stream, timeout_arg)
+
+        if is_stream:
+            return GeminiLongStream(send, payload, normalizer)
+        return _gemini_long_sync(send, payload, normalizer)
+    return _dispatch_request(url, headers, payload, is_stream, timeout_arg, normalizer)
 
 
 _RESPONSES_PASSTHROUGH_KEYS = (

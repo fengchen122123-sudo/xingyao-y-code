@@ -331,6 +331,18 @@ def _fake_fetch(models):
     return fake
 
 
+def test_manual_gemini_suggests_context_window(monkeypatch):
+    from prompt_toolkit.keys import Keys
+
+    monkeypatch.setattr(model_selector, "load_config", _one_provider_config)
+    captured = _run_selector_headless(monkeypatch)
+    assert _press_last(captured, Keys.Enter)
+    buf = _find_input_buffer(captured["layout"].container)
+    buf.text = "gemini-4-neon"
+    assert _press_last(captured, Keys.Enter)
+    assert buf.text == "1048576"
+
+
 def test_empty_model_name_enter_lists_fetched_models(monkeypatch):
     from prompt_toolkit.keys import Keys
 

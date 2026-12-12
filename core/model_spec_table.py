@@ -59,9 +59,25 @@ MODEL_SPECS = {
     "claude-sonnet-4-5": (200000, 64000),
     "claude-opus-4-6": (1000000, 128000),
     "claude-haiku-4-5": (200000, 64000),
-    "gemini-3.1-pro": (1048576, 65536),
-    "gemini-3-flash": (1048576, 65536),
 }
+
+# 常规前台调用预算。长输出需用户显式提高上限。
+GEMINI_CHAT_MODELS = (
+    "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-4-neon",
+    "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
+    "gemini-3.1-pro", "gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools",
+    "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-preview",
+    "gemini-3-flash", "gemini-3-flash-preview", "gemini-3-pro-preview",
+    "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite",
+)
+MODEL_SPECS.update(dict.fromkeys(GEMINI_CHAT_MODELS, (1048576, 65536)))
+
+
+def model_defaults(model_id: str) -> dict:
+    name = model_id.strip().lower().rsplit("/", 1)[-1]
+    if name in GEMINI_CHAT_MODELS:
+        return {"context_window": MODEL_SPECS[name][0], "supports_vision": True}
+    return {}
 
 
 def lookup_model_spec(model_id) -> tuple:

@@ -821,6 +821,7 @@ export const useAppStore = defineStore('app', {
     models: [] as ModelInfo[],
     providers: [] as ProviderInfo[],
     modelProtocols: [] as ApiProtocolInfo[],
+    modelDefaults: {} as NonNullable<ModelSettingsSnapshot['model_defaults']>,
     modelPresets: [] as PresetProviderInfo[],
     activeModelId: '',
     activeModelName: '',
@@ -8378,6 +8379,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
 
     applyModelSettings(snapshot: ModelSettingsSnapshot) {
       this.modelProtocols = snapshot.protocols || [];
+      this.modelDefaults = snapshot.model_defaults || {};
       this.modelPresets = snapshot.presets || [];
       this.providers = snapshot.providers || [];
       this.models = snapshot.models || [];

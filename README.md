@@ -117,6 +117,10 @@ python -m pip install -e .
 
 推荐方式：启动后在 GUI 模型页「添加厂商」（或 CLI `/models`）从预置厂商目录选择厂商并填写 API Key，无需手动编辑文件。
 
+使用 Google 官方接口时，选择 **Google Gemini**，填入 API Key 后拉取模型列表。手动添加时可直接输入 `gemini-4-neon` 等模型 ID。已登记的 Gemini 代码和对话模型默认开启图片输入，并建议使用 1,048,576 Token 上下文。已有配置保持原值。旧配置若选了该模型不支持的思考档位，请在思考菜单改为「默认」或执行 `/effort default`。
+
+Gemini 4 Neon、Hydrogen、Carbon 和 Argon 使用官方原生协议时，可在桌面端将「最大输出」设为大于 65,536 的值来启用[长输出续传](https://aistudio.google.com/docs/long-decode?generate-content=true)。续传会产生额外请求并重复计算部分输入费用。第三方中转请使用其声明的协议和独立密钥。
+
 也可把 [config.example.json](config.example.json) 复制到用户数据目录并命名为 `config.json`，再填写模型配置。数据目录默认是 `~/.ycode/`，设置了 `YCODE_DATA_DIR` 时使用该目录。下面是一个模型配置片段。
 
 ```json

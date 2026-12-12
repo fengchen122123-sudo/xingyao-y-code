@@ -8,6 +8,7 @@ def test_catalog_exposes_all_real_api_protocols():
         ("openai", "/chat/completions"),
         ("responses", "/responses"),
         ("gemini", "/v1beta/models/{model}:streamGenerateContent"),
+        ("mmsp", "/stream"),
     ]
 
 
@@ -47,8 +48,22 @@ def test_explicit_transport_prefix_is_not_duplicated():
 
 
 def test_preset_providers_carry_no_models():
+    assert any(p["id"] == "gemini" for p in get_preset_providers())
     for provider in get_preset_providers():
         assert "models" not in provider
         assert provider["name"]
         assert provider["base_url"].startswith("https://")
-        assert provider["protocol"] == "openai"
+        if provider["id"] == "penguin-go":
+            assert provider["protocol"] == "mmsp"
+            assert provider["base_url"] == "https://go.penguin.ooo/api/v1"
+        elif provider["id"] == "gemini":
+            assert provider["protocol"] == "gemini"
+            assert provider["base_url"] == "https://generativelanguage.googleapis.com/v1beta"
+        else:
+            assert provider["protocol"] == "openai"
+
+
+def test_mmsp_preserves_upstream_model_namespace():
+    assert provider_route_name("mmsp", "gemini-4-hydrogen") == "mmsp/gemini-4-hydrogen"
+    assert provider_route_name("mmsp", "openai/gpt-6") == "mmsp/openai/gpt-6"
+    assert provider_route_name("mmsp", "mmsp/vendor/model") == "mmsp/vendor/model"

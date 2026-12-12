@@ -747,7 +747,7 @@
       <form data-test="model-modal" class="model-modal" @submit.prevent="saveModel">
         <div class="modal-head"><h3>{{ modelModal.model_id ? '编辑模型' : '添加模型' }}</h3><button type="button" @click="closeModelModal">×</button></div>
         <label class="field-label">模型 ID</label>
-        <input v-model="modelModal.name" class="text-field mono" placeholder="模型 ID" />
+        <input v-model="modelModal.name" class="text-field mono" placeholder="模型 ID" @input="applyManualDefaults" />
         <button type="button" class="secondary-button" data-test="fetch-models" :disabled="fetchingModels" @click="fetchRemoteModels">
           {{ fetchingModels ? '获取中…' : (remoteModels && remoteModels.length ? `重新获取（${remoteModels.length} 个）` : '获取模型列表') }}
         </button>
@@ -764,7 +764,7 @@
         <div class="modal-field-row">
           <div class="modal-field">
             <label class="field-label">上下文窗口</label>
-            <input v-model.number="modelModal.context_window" class="text-field" type="number" min="1" />
+            <input v-model.number="modelModal.context_window" class="text-field" type="number" min="1" @input="editedContext = true" />
           </div>
           <div class="modal-field">
             <label class="field-label">最大输出</label>
@@ -773,7 +773,7 @@
         </div>
         <p class="modal-field-hint">留空使用模型家族默认输出上限。</p>
         <label class="vision-choice">
-          <input v-model="modelModal.supports_vision" data-test="model-supports-vision" type="checkbox" />
+          <input v-model="modelModal.supports_vision" data-test="model-supports-vision" type="checkbox" @change="editedVision = true" />
           <span><b>是否支持多模态</b><small>启用后允许向该模型发送图片内容</small></span>
         </label>
         <label class="vision-choice">
@@ -1336,7 +1336,20 @@ async function saveProvider() {
   saving.value = false;
 }
 
+const editedContext = ref(false);
+const editedVision = ref(false);
+
+function applyManualDefaults(event: Event) {
+  if (modelModal.model_id) return;
+  const name = (event.target as HTMLInputElement).value.trim().toLowerCase().split('/').pop() || '';
+  const defaults = store.modelDefaults[name];
+  if (!editedContext.value) modelModal.context_window = defaults?.context_window ?? 128000;
+  if (!editedVision.value) modelModal.supports_vision = defaults?.supports_vision ?? false;
+}
+
 function openModelModal(model?: ModelInfo) {
+  editedContext.value = false;
+  editedVision.value = false;
   modelModal.show = true;
   modelModal.model_id = model?.id || '';
   modelModal.name = model?.name || '';
