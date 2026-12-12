@@ -11,11 +11,11 @@
 <meta property="og:description" content="能执行任务、理解项目并长期记忆的本地 AI 编程伙伴">
 <meta property="og:image" content="https://xingyaocode.cn/assets/xingyao-portrait.png">
 <meta property="og:locale" content="zh_CN">
-<link rel="icon" type="image/png" href="assets/xingyao-mark.png">
+<link rel="icon" type="image/png" href="assets/xingyao-icon.png">
 <script>
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 </script>
-<link rel="apple-touch-icon" href="assets/xingyao-mark.png">
+<link rel="apple-touch-icon" href="assets/xingyao-icon.png">
 <link rel="preload" as="image" href="assets/xingyao-portrait.webp" imagesrcset="assets/xingyao-portrait-512.webp 512w, assets/xingyao-portrait.webp 1024w" imagesizes="(max-width: 720px) min(100vw - 40px, 560px), min(100vw - 48px, 680px)" fetchpriority="high">
 <link rel="preload" as="font" type="font/woff2" href="assets/fonts/noto-serif-sc-700.woff2" crossorigin>
 <style>
@@ -148,17 +148,35 @@ html { scrollbar-color: var(--ink) var(--paper); }
 }
 .brand {
   display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  color: var(--blue);
+  align-items: center;
+  gap: 11px;
+  color: var(--ink);
   text-decoration: none;
 }
-.brand img { height: 54px; width: auto; }
+.brand img {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  display: block;
+}
+.brand-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  font-family: var(--serif);
+  font-weight: 700;
+  font-size: 20px;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  line-height: 1;
+}
 .brand-code {
-  font-weight: 500;
-  font-size: 15px;
-  letter-spacing: 0.08em;
-  padding-bottom: 11px;
+  font-family: var(--sans);
+  font-weight: 600;
+  font-size: 16px;
+  letter-spacing: 0.04em;
+  color: var(--blue);
 }
 
 .btn {
@@ -2077,20 +2095,21 @@ dialog#work-lightbox::backdrop {
 }
 .footer-brand {
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
   color: var(--ink);
   text-decoration: none;
   font-weight: 600;
 }
-.footer-brand img { height: 42px; width: auto; }
-.footer-brand span {
-  font-weight: 500;
-  font-size: 14px;
-  letter-spacing: 0.12em;
-  color: var(--blue);
-  padding-bottom: 8px;
+.footer-brand img {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: block;
 }
+.footer-brand .brand-title { font-size: 17px; }
+.footer-brand .brand-code { font-size: 14px; }
 .footer-links { display: flex; flex-wrap: wrap; gap: 8px 22px; }
 .footer-links a,
 .footer-links span {
@@ -2183,8 +2202,9 @@ dialog#demo-modal .btn { min-width: 120px; }
     padding: 10px 0;
     gap: 8px 16px;
   }
-  .brand img { height: 44px; }
-  .brand-code { padding-bottom: 8px; }
+  .brand img { width: 36px; height: 36px; border-radius: 9px; }
+  .brand-title { font-size: 18px; }
+  .brand-code { font-size: 14.5px; }
   .xy-app { height: 560px; border-radius: 14px; }
   .xy-topbar .xy-mobile-menu-btn { display: inline-flex; }
   .xy-win-controls { display: none; }
@@ -2297,8 +2317,8 @@ dialog#demo-modal .btn { min-width: 120px; }
 <nav class="nav" aria-label="主导航">
   <div class="nav-inner">
     <a class="brand" href="#top" aria-label="星瑶Code 首页">
-      <img src="assets/xingyao-lockup.webp" width="400" height="164" alt="星瑶">
-      <span class="brand-code">Code</span>
+      <img src="assets/xingyao-icon.webp" width="160" height="160" alt="">
+      <span class="brand-title">星瑶<span class="brand-code">Code</span></span>
     </a>
     <div class="nav-actions">
       <a class="nav-link" href="/xy/video">视频介绍</a>
@@ -2338,7 +2358,7 @@ dialog#demo-modal .btn { min-width: 120px; }
           </button>
           <div class="xy-logo">
             <button type="button" class="xy-logo-mark" id="xy-toggle-sidebar" title="收起 / 展开侧栏" aria-label="收起或展开侧栏">
-              <img src="assets/xingyao-portrait-512.webp" width="24" height="24" alt="星瑶Code">
+              <img src="assets/xingyao-icon.webp" width="24" height="24" alt="星瑶Code">
             </button>
             <span class="xy-logo-name">星瑶Code</span>
           </div>
@@ -2728,8 +2748,8 @@ dialog#demo-modal .btn { min-width: 120px; }
   <div class="wrap">
     <div class="footer-row">
       <a class="footer-brand" href="#top" aria-label="星瑶Code 首页">
-        <img src="assets/xingyao-lockup.webp" width="400" height="164" alt="星瑶">
-        <span>Code</span>
+        <img src="assets/xingyao-icon.webp" width="160" height="160" alt="">
+        <span class="brand-title">星瑶<span class="brand-code">Code</span></span>
       </a>
       <div class="footer-links">
         <a href="#features">能力</a>

@@ -6,7 +6,7 @@
 <title>视频介绍 — 星瑶Code</title>
 <meta name="description" content="星瑶Code 5 分钟全景讲解视频：双形态交互、常驻统一网关、A2A 跨机协同、可控 Harness 内核、/undo 原子回滚与多子代理。">
 <meta name="theme-color" content="#faf5f1">
-<link rel="icon" type="image/png" href="/assets/xingyao-mark.png">
+<link rel="icon" type="image/png" href="/assets/xingyao-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet">
@@ -64,13 +64,18 @@ button { font: inherit; }
   gap: 28px;
 }
 .brand {
-  display: flex; align-items: flex-end; gap: 10px;
-  color: var(--blue); text-decoration: none;
+  display: flex; align-items: center; gap: 11px;
+  color: var(--ink); text-decoration: none;
 }
-.brand img { height: 54px; width: auto; }
+.brand img { width: 42px; height: 42px; border-radius: 10px; flex-shrink: 0; display: block; }
+.brand-title {
+  display: inline-flex; align-items: baseline; gap: 3px;
+  font-family: var(--serif); font-weight: 700; font-size: 20px;
+  letter-spacing: 0.04em; color: var(--ink); line-height: 1;
+}
 .brand-code {
-  font-weight: 500; font-size: 15px;
-  letter-spacing: 0.08em; padding-bottom: 11px;
+  font-family: var(--sans); font-weight: 600; font-size: 16px;
+  letter-spacing: 0.04em; color: var(--blue);
 }
 .nav-actions {
   margin-left: auto;
@@ -365,11 +370,12 @@ button { font: inherit; }
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 28px;
 }
 .footer-brand {
-  display: flex; align-items: flex-end; gap: 8px;
+  display: flex; align-items: center; gap: 10px;
   color: var(--ink); text-decoration: none; font-weight: 600;
 }
-.footer-brand img { height: 42px; width: auto; }
-.footer-brand span { font-weight: 500; font-size: 14px; letter-spacing: 0.12em; color: var(--blue); padding-bottom: 8px; }
+.footer-brand img { width: 34px; height: 34px; border-radius: 8px; flex-shrink: 0; display: block; }
+.footer-brand .brand-title { font-size: 17px; }
+.footer-brand .brand-code { font-size: 14px; }
 .legal {
   width: min(1120px, calc(100% - 48px));
   margin: 22px auto 0;
@@ -385,8 +391,9 @@ button { font: inherit; }
 }
 @media (max-width: 720px) {
   .wrap { width: min(1120px, calc(100% - 32px)); }
-  .brand img { height: 44px; }
-  .brand-code { padding-bottom: 8px; }
+  .brand img { width: 36px; height: 36px; border-radius: 9px; }
+  .brand-title { font-size: 18px; }
+  .brand-code { font-size: 14.5px; }
   .nav-actions { gap: 10px; }
   .main { padding: 26px 0 64px; }
   .player-card { padding: 10px; border-radius: 16px; }
@@ -403,8 +410,8 @@ button { font: inherit; }
 <nav class="nav" aria-label="主导航">
   <div class="nav-inner">
     <a class="brand" href="/" aria-label="星瑶Code 首页">
-      <img src="/assets/xingyao-lockup.webp" width="400" height="164" alt="星瑶">
-      <span class="brand-code">Code</span>
+      <img src="/assets/xingyao-icon.webp" width="160" height="160" alt="">
+      <span class="brand-title">星瑶<span class="brand-code">Code</span></span>
     </a>
     <div class="nav-actions">
       <a class="nav-link" href="/xy/video" aria-current="page">视频介绍</a>
@@ -467,8 +474,8 @@ button { font: inherit; }
 <footer class="footer">
   <div class="footer-row">
     <a class="footer-brand" href="/" aria-label="星瑶Code 首页">
-      <img src="/assets/xingyao-lockup.png" width="400" height="164" alt="星瑶">
-      <span>Code</span>
+      <img src="/assets/xingyao-icon.webp" width="160" height="160" alt="">
+      <span class="brand-title">星瑶<span class="brand-code">Code</span></span>
     </a>
     <a href="/">回到首页</a>
   </div>

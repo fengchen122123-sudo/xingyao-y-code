@@ -35,7 +35,6 @@ MAX_WORK_IMAGES = 12
 LOGIN_LIMIT = 8
 LOGIN_LOCK_SECONDS = 60
 DEFAULT_USERNAME = "mou"
-DEFAULT_PASSWORD = "REDACTED_PASSWORD"
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 DEFAULT_DOWNLOAD = {
@@ -397,6 +396,7 @@ class SiteAdmin:
         self.sessions: dict[str, dict] = {}
         self.login_failures: dict[str, tuple[int, float]] = {}
         self.lock = threading.Lock()
+        self.generated_initial_password: str | None = None
         self._ensure_accounts(username, password)
         self._ensure_store()
 
@@ -431,7 +431,11 @@ class SiteAdmin:
             if count:
                 return
             name = (username or DEFAULT_USERNAME).strip()
-            secret = password if password else DEFAULT_PASSWORD
+            if password:
+                secret = password
+            else:
+                secret = secrets.token_urlsafe(16)
+                self.generated_initial_password = secret
             self._insert_user(conn, name, secret)
 
     def _insert_user(self, conn: sqlite3.Connection, username: str, password: str) -> None:
@@ -871,6 +875,12 @@ def main() -> None:
     print(f"星瑶站点后台已启动：http://{HOST}:{PORT}/admin", flush=True)
     print(f"本地预览首页：http://{HOST}:{PORT}/", flush=True)
     print("使用账号和密码登录。密码保存在 site_admin/admin.db，可在后台修改。", flush=True)
+    if admin.generated_initial_password:
+        init_user = username or DEFAULT_USERNAME
+        print(
+            f"[首次初始化] 未设置 SITE_ADMIN_PASSWORD，已为 {init_user} 生成一次性随机密码：{admin.generated_initial_password}",
+            flush=True,
+        )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

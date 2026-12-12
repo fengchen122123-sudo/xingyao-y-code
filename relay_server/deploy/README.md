@@ -17,7 +17,7 @@ npx vite build                                                  # base 已是 /m
 若用户通过安装包部署（仅含 `_internal/frontend/dist`、无 Node 环境），也可直接上传
 `frontend/dist` 到 `/srv/relay/static/desktop`，`relay_server` 会自动同时挂载 `/assets/`。
 
-## 2. 上传（服务器 203.0.113.10，ubuntu，免密 sudo）
+## 2. 上传（目标 Linux 服务器，具备 sudo 权限）
 
 /srv 归 root：先 `sudo mkdir -p /srv/relay/{static,data} && sudo chown -R ubuntu:ubuntu /srv/relay`。
 
