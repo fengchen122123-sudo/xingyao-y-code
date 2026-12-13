@@ -571,6 +571,10 @@ function registerIpc() {
   });
   ipcMain.on("renderer-error", (_e, payload) => {
     gateLog(`[gate] G1 FAIL ${JSON.stringify(payload)}`);
+    const reason = (payload && typeof payload.reason === "string" && payload.reason.trim())
+      ? payload.reason.trim()
+      : "renderer-error";
+    writeHealth("failed", { reason, detail: payload || null });
   });
   ipcMain.on("window:moveBy", (_e, dx, dy) => {
     gateLog(`[gate] MOVE-BY dx=${dx} dy=${dy} lockedSize=${lockedSize.width}x${lockedSize.height}`);

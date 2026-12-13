@@ -142,3 +142,46 @@ def test_pet_manager_push_and_clear_bubble_stdin_json(monkeypatch):
     }
     p2 = json.loads(lines[1])
     assert p2 == {"clear": True, "kinds": ["question", "permission"]}
+
+
+def test_pet_manager_collect_failure_detail_falls_back_to_stdout(tmp_path):
+    (tmp_path / "pet-stderr.log").write_text("", encoding="utf-8")
+    (tmp_path / "pet-stdout.log").write_text(
+        "[gate] HEALTH starting\n"
+        "[gate] CONFIG builtin=D:\\app\\config.json baseKeys=\n"
+        '[gate] G1 FAIL {"reason":"skin config unavailable"}\n'
+        "[gate] G3 PASS {}\n",
+        encoding="utf-8",
+    )
+    detail, log_name = pet_manager._collect_failure_detail(tmp_path)
+    assert log_name == "pet-stdout.log"
+    assert "skin config unavailable" in detail
+
+    (tmp_path / "pet-stderr.log").write_text("FATAL: sandbox acl error\n", encoding="utf-8")
+    detail2, log_name2 = pet_manager._collect_failure_detail(tmp_path)
+    assert log_name2 == "pet-stderr.log"
+    assert "sandbox acl error" in detail2
+
+
+def test_pet_manager_await_ready_returns_immediately_on_failed_health(monkeypatch, tmp_path):
+    import time
+
+    fake_proc = _FakeProc()
+    health_file = tmp_path / "pet-health.json"
+    health_file.write_text(
+        json.dumps({
+            "state": "failed",
+            "pid": fake_proc.pid,
+            "ts": time.time() * 1000.0,
+            "reason": "skin config unavailable",
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pet_manager, "_pet_data_dir", lambda: tmp_path)
+
+    t0 = time.monotonic()
+    ready, reason = pet_manager._await_pet_ready(fake_proc)
+    elapsed = time.monotonic() - t0
+    assert ready is False
+    assert "skin config unavailable" in reason
+    assert elapsed < 2.0

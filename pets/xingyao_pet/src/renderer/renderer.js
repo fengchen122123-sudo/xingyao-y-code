@@ -45,8 +45,9 @@
       try {
         const url = assetUrl(`pet/${st}/frame_${String(i).padStart(3, "0")}.png`, base);
         const img = await loadImage(url);
-        if (!img.naturalWidth || img.naturalWidth <= 0) throw new Error("naturalWidth=0");
-        if (img.naturalWidth !== config.canvas.width) throw new Error(`size ${img.naturalWidth}!=${config.canvas.width}`);
+        if (!img.naturalWidth || img.naturalWidth <= 0 || !img.naturalHeight || img.naturalHeight <= 0) {
+          throw new Error("naturalWidth=0");
+        }
         list.push(img);
       } catch {
         break;
