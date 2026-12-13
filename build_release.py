@@ -864,6 +864,36 @@ def _clean_old_setups(dist_dir, mode):
                 pass
 
 
+INNO_REQUIRED_BUNDLE_FILES = (
+    "_internal/pets/xingyao_pet/src/main.js",
+    "_internal/pets/xingyao_pet/src/renderer/config.json",
+)
+
+
+def _verify_inno_included_files(iscc_stdout, required_relpaths=INNO_REQUIRED_BUNDLE_FILES):
+    """确认 Inno Setup 编译器确实打包了关键子目录文件，防止 Excludes 规则误杀。"""
+    packed = []
+    for raw_line in (iscc_stdout or "").splitlines():
+        line = raw_line.strip()
+        lower = line.lower()
+        for prefix in ("compressing:", "storing:"):
+            if lower.startswith(prefix):
+                path_part = line[len(prefix):].strip().replace("\\", "/").lower()
+                if path_part:
+                    packed.append(path_part)
+                break
+    missing = []
+    for rel in required_relpaths:
+        norm_rel = "/" + rel.replace("\\", "/").lstrip("/").lower()
+        if not any(p.endswith(norm_rel) or p == norm_rel.lstrip("/") for p in packed):
+            missing.append(rel)
+    if missing:
+        raise RuntimeError(
+            "Inno Setup 安装包缺少必需文件（请检查 packaging/ycode_inno.iss 的 Excludes 规则）："
+            + ", ".join(missing)
+        )
+
+
 def step_build_inno_setup(project_dir, version, *, mode="full"):
     """使用 Inno Setup 6 编译正式安装包（XingYaoCode-{version}.exe / Y-code-cli-{version}.exe）。"""
     step_label = "步骤 2/4" if mode == "cli" else "步骤 3/4"
@@ -912,6 +942,8 @@ def step_build_inno_setup(project_dir, version, *, mode="full"):
         print(f"❌ Inno Setup 编译失败（退出码 {result.returncode}），错误日志尾部：")
         print(output_tail or "（编译器未输出错误日志）")
         raise RuntimeError(f"Inno Setup 编译失败，退出码 {result.returncode}")
+
+    _verify_inno_included_files(result.stdout)
 
     output_path = os.path.join(dist_dir, f"{out_base}.exe")
     if not os.path.isfile(output_path):

@@ -227,3 +227,48 @@ def test_component_build_repacks_when_existing_zip_has_wrong_abi(tmp_path):
     assert pw_manifest["abi"] == expected_abi
     assert search_manifest["abi"] == expected_abi
     assert search_manifest["python_version"] == f"{sys.version_info.major}.{sys.version_info.minor}"
+
+
+def test_inno_iss_excludes_anchor_to_root():
+    import os
+    import re
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    iss_path = os.path.join(repo_root, "packaging", "ycode_inno.iss")
+    iss_text = open(iss_path, encoding="utf-8-sig").read()
+
+    exclude_lines = [
+        line.strip()
+        for line in iss_text.splitlines()
+        if "recursesubdirs" in line.lower() and "excludes:" in line.lower()
+    ]
+    assert exclude_lines, "expected recursesubdirs entries with Excludes in ycode_inno.iss"
+    for line in exclude_lines:
+        m = re.search(r'Excludes:\s*"([^"]+)"', line, re.IGNORECASE)
+        assert m, f"failed to parse Excludes in line: {line}"
+        patterns = [p.strip() for p in m.group(1).split(",") if p.strip()]
+        assert patterns
+        for pat in patterns:
+            assert pat.startswith("\\"), (
+                f"Inno Setup recursesubdirs Excludes pattern {pat!r} must start with '\\\\' "
+                "so nested files like _internal\\pets\\xingyao_pet\\src\\renderer\\config.json "
+                "are not accidentally excluded"
+            )
+
+
+def test_verify_inno_included_files_catches_missing_pet_config():
+    import pytest
+
+    ok_stdout = "\n".join([
+        r"   Compressing: E:\fch\Y-code_tui\dist\ycode\Y-code.exe",
+        r"   Compressing: E:\fch\Y-code_tui\dist\ycode\_internal\pets\xingyao_pet\src\main.js",
+        r"   Compressing: E:\fch\Y-code_tui\dist\ycode\_internal\pets\xingyao_pet\src\renderer\config.json",
+    ])
+    build_release._verify_inno_included_files(ok_stdout)
+
+    missing_cfg_stdout = "\n".join([
+        r"   Compressing: E:\fch\Y-code_tui\dist\ycode\Y-code.exe",
+        r"   Compressing: E:\fch\Y-code_tui\dist\ycode\_internal\pets\xingyao_pet\src\main.js",
+    ])
+    with pytest.raises(RuntimeError, match="config.json"):
+        build_release._verify_inno_included_files(missing_cfg_stdout)

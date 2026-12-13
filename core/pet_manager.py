@@ -329,14 +329,51 @@ def _gate_log_has_ready_since(offset: int) -> bool:
     return b"G1 PASS" in chunk
 
 
+def _collect_failure_detail(log_dir: Path, limit: int = 400) -> tuple[str, str]:
+    """收集桌宠启动失败的底层日志线索，返回 (detail, log_filename)。
+
+    先查 pet-stderr.log（Electron 原生 FATAL / 沙箱 / ACL 报错）；若为空，
+    再回退查 pet-stdout.log（优先取渲染器 G1 FAIL / ERROR 行，避免配置缺失等
+    渲染侧失败时 detail 为空、用户只能看到通用超时提示）。
+    """
+    stderr_detail = _tail_text(log_dir / "pet-stderr.log", limit=limit)
+    if stderr_detail:
+        return stderr_detail, "pet-stderr.log"
+
+    stdout_path = log_dir / "pet-stdout.log"
+    try:
+        size = stdout_path.stat().st_size
+        if size > 0:
+            with stdout_path.open("rb") as fh:
+                fh.seek(max(0, size - 8192))
+                raw = fh.read()
+            lines = [
+                ln.strip()
+                for ln in raw.decode("utf-8", "replace").splitlines()
+                if ln.strip()
+            ]
+            priority = [
+                ln for ln in lines
+                if ("G1 FAIL" in ln or "[gate] ERROR" in ln or "FAIL" in ln)
+            ]
+            if priority:
+                return " | ".join(priority[-2:])[-limit:], "pet-stdout.log"
+            if lines:
+                return " | ".join(lines[-2:])[-limit:], "pet-stdout.log"
+    except Exception:
+        pass
+    return "", "pet-stderr.log"
+
+
 def _await_pet_ready(proc: subprocess.Popen) -> tuple:
     """确认桌宠真的把窗口画出来了，而不是「进程还活着」。
 
     返回 (是否就绪, 依据/失败原因)。判定顺序：
       1) 进程退出 → 失败（stderr 里有 Electron 的 FATAL 线索）
       2) pet-health.json 出现 state=ready、pid 匹配、时间戳不早于本次启动 → 成功
-      3) 旧版桌宠不写 health 时，回退看 .gate.log 本次是否新增 G1 PASS → 成功
-      4) 超时仍无证据 → 失败
+      3) pet-health.json 出现 state=failed、pid 匹配、时间戳不早于本次启动 → 立即失败
+      4) 旧版桌宠不写 health 时，回退看 .gate.log 本次是否新增 G1 PASS → 成功
+      5) 超时仍无证据 → 失败
     """
     pid = int(getattr(proc, "pid", 0) or 0)
     started = time.time()
@@ -363,12 +400,13 @@ def _await_pet_ready(proc: subprocess.Popen) -> tuple:
                 ts = float(health.get("ts") or 0) / 1000.0
             except (TypeError, ValueError):
                 ts = 0.0
-            if (
-                health_pid == pid
-                and str(health.get("state") or "") == "ready"
-                and ts >= started - 1.0
-            ):
-                return True, "health"
+            if health_pid == pid and ts >= started - 1.0:
+                state = str(health.get("state") or "")
+                if state == "ready":
+                    return True, "health"
+                if state == "failed":
+                    fail_reason = str(health.get("reason") or "renderer-error").strip()
+                    return False, f"窗口自检失败（{fail_reason}）"
 
         if _gate_log_has_ready_since(gate_offset):
             return True, "gate-log"
@@ -580,17 +618,17 @@ def _start_locked(electron_path: str) -> dict:
     except Exception:
         logger.debug("清理启动失败的桌宠进程失败 pid=%s", proc.pid, exc_info=True)
 
-    detail = _tail_text(_pet_log_dir() / "pet-stderr.log")
-    logger.warning("桌宠未能就绪 pid=%s reason=%s detail=%s", proc.pid, reason, detail)
+    detail, detail_log = _collect_failure_detail(_pet_log_dir())
+    logger.warning("桌宠未能就绪 pid=%s reason=%s log=%s detail=%s", proc.pid, reason, detail_log, detail)
 
-    if reason.startswith("启动后立即退出"):
+    if reason.startswith(("启动后立即退出", "窗口自检失败")):
         head = f"桌宠{reason}"
     else:
         head = (
             f"桌宠进程已启动但 {_READY_WAIT:.0f} 秒内没有完成窗口自检，"
             f"已自动结束（pid {proc.pid}）"
         )
-    msg = head + "。详情见 ~/.ycode/logs/pet-stderr.log"
+    msg = head + f"。详情见 ~/.ycode/logs/{detail_log}"
     if "install_dir_access" in detail or "ALL APPLICATION PACKAGES" in detail:
         msg += (
             "；Electron 安装目录的 ACL 缺少 ALL APPLICATION PACKAGES，可执行："

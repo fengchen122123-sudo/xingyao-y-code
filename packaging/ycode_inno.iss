@@ -2,10 +2,10 @@
 ; 从 packaging 目录解析相对路径；编译前需要先生成 ..\dist\ycode 与向导位图。
 
 #ifndef AppVersion
-  #define AppVersion "1.4.9"
+  #define AppVersion "1.4.10"
 #endif
 #ifndef VersionInfoVersion
-  #define VersionInfoVersion "1.4.9.0"
+  #define VersionInfoVersion "1.4.10.0"
 #endif
 #ifndef InstallMode
   #define InstallMode "full"
@@ -78,12 +78,15 @@ Name: "cli"; Description: "安装命令行版（ycode 命令）"; GroupDescripti
 #endif
 
 [Files]
+; 注意：Inno Setup 配合 recursesubdirs 使用时，Excludes 条目必须加前导反斜杠 "\"
+; 才能锚定到源根目录；裸写 "config.json" 会递归误杀所有子目录同名文件
+; （例如 _internal\pets\xingyao_pet\src\renderer\config.json）。
 #if InstallMode == "cli"
-; CLI 独立安装模式：包含 ycode.exe 及共享运行库，排除旧自写卸载器与配置文件。
-Source: "..\dist\ycode\*"; DestDir: "{app}"; Excludes: "Y-code-uninstall.exe,config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+; CLI 独立安装模式：包含 ycode.exe 及共享运行库，仅排除根目录旧自写卸载器与配置文件。
+Source: "..\dist\ycode\*"; DestDir: "{app}"; Excludes: "\Y-code-uninstall.exe,\config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 #else
 ; GUI 及 onedir 运行库；命令行 EXE 由下面的独立条目按任务选择安装。
-Source: "..\dist\ycode\*"; DestDir: "{app}"; Excludes: "Y-code-uninstall.exe,ycode.exe,config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\ycode\*"; DestDir: "{app}"; Excludes: "\Y-code-uninstall.exe,\ycode.exe,\config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\dist\ycode\ycode.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: IsTaskSelected('cli')
 #endif
 

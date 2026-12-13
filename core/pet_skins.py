@@ -17,7 +17,7 @@ USER_SKIN_DIR: Path = Path.home() / ".ycode" / "pets"
 # 内置星瑶的展示信息写死在代码里：它是产品的一部分，不该由配置文件决定
 # （否则用户改坏 config.json 会把"星瑶"这个名字也一起弄丢）。
 BUILTIN_SKIN_NAME = "星瑶"
-BUILTIN_SKIN_DESCRIPTION = "星瑶的默认形象：白裙长发、会呼吸也会走动的少女，随对话做出拖拽与互动的动作。"
+BUILTIN_SKIN_DESCRIPTION = "星瑶的默认形象：戴着羽翼耳机、身穿白色羽绒服与浅灰阔腿裤的丸子头少女，会呼吸、走动并随对话互动。"
 BUILTIN_SKIN_AUTHOR = "星瑶"
 
 _STATE_ROOT = "pet"

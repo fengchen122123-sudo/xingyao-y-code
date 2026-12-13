@@ -2,9 +2,9 @@
   "version": 3,
   "language": "zh",
   "canvas": {
-    "width": 256,
-    "height": 256,
-    "scale": 0.5
+    "width": 512,
+    "height": 512,
+    "scale": 0.25
   },
   "anchor": "feet-center",
   "animations": {
