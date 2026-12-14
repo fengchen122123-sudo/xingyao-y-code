@@ -26,7 +26,7 @@
           <span class="plugin-badge" :class="'tone-' + badgeTone(p)">{{ badgeText(p) }}</span>
         </button>
         <div v-if="!store.plugins.length" class="provider-empty">
-          暂无插件：把插件目录放入 ~/.ycode/plugins/ 后点右上角刷新
+          暂无插件：把插件目录放入 ~/.xingyaocode/plugins/ 后点右上角刷新
         </div>
       </aside>
 

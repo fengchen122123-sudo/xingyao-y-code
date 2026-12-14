@@ -9,8 +9,8 @@
       <div class="about">
         <img class="about-logo" :src="logoUrl" alt="星瑶" />
         <div class="about-txt">
-          <div class="about-name">星瑶<span class="mono ver">v{{ store.version || '—' }}</span></div>
-          <div class="about-sub">Y-code 移动端 · 与客户端功能全量对齐</div>
+          <div class="about-name">星瑶Code<span class="mono ver">v{{ store.version || '—' }}</span></div>
+          <div class="about-sub">XingYaoCode 移动端 · 与客户端功能全量对齐</div>
         </div>
       </div>
 

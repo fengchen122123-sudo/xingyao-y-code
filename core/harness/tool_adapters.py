@@ -148,10 +148,13 @@ def _show_file_diff(
 
 def _get_imom_active_publish_root():
     try:
+        from core.data_paths import get_data_dir_str, get_explicit_data_dir
+
         candidates = []
-        env_dir = os.environ.get("YCODE_DATA_DIR")
-        if env_dir and str(env_dir).strip():
-            candidates.append(os.path.join(env_dir, "imom_projects.json"))
+        explicit = get_explicit_data_dir()
+        if explicit is not None:
+            candidates.append(os.path.join(os.fspath(explicit[0]), "imom_projects.json"))
+        candidates.append(os.path.join(get_data_dir_str(), "imom_projects.json"))
         candidates.append(os.path.join(os.path.expanduser("~"), ".ycode", "imom_projects.json"))
         data = None
         for store_file in candidates:
@@ -403,22 +406,56 @@ def _sandbox_outside_guard(
         return None, None
 
     try:
-        approved = permission_checker(
-            "sandbox_outside_access",
-            {"path": str(path_value), "operation": function_name},
+        import inspect
+
+        checker_kwargs = dict(
             event_callback=event_callback,
             permission_owner=permission_owner,
             parent_turn_id=parent_turn_id,
             permission_source=permission_source,
             cancel_event=cancel_event,
         )
+        try:
+            params = inspect.signature(permission_checker).parameters
+            if "structured" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            ):
+                checker_kwargs["structured"] = True
+        except (TypeError, ValueError):
+            pass
+        authorization = permission_checker(
+            "sandbox_outside_access",
+            {"path": str(path_value), "operation": function_name},
+            **checker_kwargs,
+        )
     except permission_error_type:
         return None, PERMISSION_SYSTEM_ERROR_MESSAGE
-    if approved:
+    if isinstance(authorization, bool):
+        if authorization:
+            return sandbox_bypass(), None
+        if cancel_event is not None and cancel_event.is_set():
+            return None, PERMISSION_CANCELLED_MESSAGE
+        from core.permission_feedback import format_denial_message
+
+        return None, format_denial_message(
+            "permission_denied_unknown",
+            function_name=function_name,
+            is_sandbox_outside=True,
+        )
+    if getattr(authorization, "allowed", False):
         return sandbox_bypass(), None
+    if getattr(authorization, "cancelled", False) or getattr(authorization, "reason", "") == "cancelled":
+        return None, PERMISSION_CANCELLED_MESSAGE
     if cancel_event is not None and cancel_event.is_set():
         return None, PERMISSION_CANCELLED_MESSAGE
-    return None, "🚨 用户拒绝了访问沙盒外路径的请求。工作区外路径访问需要确认（可切换为「完全访问」模式，或在确认时选择本任务内放行）。"
+    from core.permission_feedback import format_denial_message
+
+    return None, format_denial_message(
+        getattr(authorization, "reason", None),
+        function_name=function_name,
+        permission_mode=getattr(authorization, "permission_mode", ""),
+        is_sandbox_outside=True,
+    )
 
 
 class ToolAdapterSet:
@@ -602,11 +639,17 @@ class ToolAdapterSet:
             if self._uses_override(self.write_file, _write_file):
                 call_arguments = dict(arguments)
                 call_arguments["file_path"] = str(resolved_path)
-            write_result = self._execute_builtin(
+            write_res_obj = self._execute_builtin(
                 resolved_tool, self.write_file, _write_file, call_arguments
-            ).to_message_content()
+            )
+            write_result = write_res_obj.to_message_content()
+            explicit_mutated = (
+                write_res_obj.metadata.get("mutated")
+                if isinstance(getattr(write_res_obj, "metadata", None), dict)
+                else None
+            )
         if isinstance(write_result, str) and write_result.startswith(TOOL_ERROR_PREFIX):
-            return ToolResult(write_result, is_error=True)
+            return ToolResult(write_result, is_error=True, metadata={"mutated": False})
 
         self.show_file_diff(
             str(resolved_path),
@@ -620,8 +663,14 @@ class ToolAdapterSet:
         diag_suffix = ""
         if isinstance(write_result, str) and "\n⚠ " in write_result:
             diag_suffix = write_result[write_result.find("\n⚠ ") :]
+        mutated = (
+            explicit_mutated
+            if isinstance(explicit_mutated, bool)
+            else ((not existed_before) or (old_content != new_content))
+        )
         return ToolResult(
-            f"已成功将内容写入文件：{file_path}，并已向用户展示 Diff。{diag_suffix}"
+            f"已成功将内容写入文件：{file_path}，并已向用户展示 Diff。{diag_suffix}",
+            metadata={"mutated": mutated},
         )
 
     def _execute_edit_like_tool(
@@ -670,7 +719,9 @@ class ToolAdapterSet:
                     resolved_tool, handler, builtin_handler, call_arguments
                 ).to_message_content()
 
-            if not result.startswith(TOOL_ERROR_PREFIX):
+            is_err = result.startswith(TOOL_ERROR_PREFIX)
+            mutated = False
+            if not is_err:
                 if use_capture and "old" in diff_slot and "new" in diff_slot:
                     old_content = diff_slot["old"]
                     new_content = diff_slot["new"]
@@ -682,6 +733,7 @@ class ToolAdapterSet:
                     except OSError as read_error:
                         logger.warning("读取新文件内容失败 (%s): %s", file_path, read_error)
                         new_content = ""
+                mutated = old_content != new_content
                 self.show_file_diff(
                     str(resolved_path),
                     old_content,
@@ -691,7 +743,7 @@ class ToolAdapterSet:
                     truncated_note=truncated_note,
                     tool_call_id=self.tool_call_id,
                 )
-        return ToolResult(result, is_error=result.startswith(TOOL_ERROR_PREFIX))
+        return ToolResult(result, is_error=is_err, metadata={"mutated": mutated})
 
     def execute_edit_file(self, resolved_tool, arguments, context) -> ToolResult:
         file_path = arguments.get("file_path")
@@ -930,6 +982,14 @@ class ToolAdapterSet:
         }:
             call_arguments["cancel_event"] = context.cancel_event
         with bypass if bypass is not None else nullcontext():
+            exec_result_slot = None
+            prev_slot = None
+            if name == "execute_command":
+                from core import tools as _tools_mod
+
+                exec_result_slot = _tools_mod._CommandExecutionResult()
+                prev_slot = getattr(_tools_mod._execution_result_tls, "current", None)
+                _tools_mod._execution_result_tls.current = exec_result_slot
             try:
                 if self.registry_execute_override is not None:
                     result = _as_tool_result(
@@ -942,6 +1002,49 @@ class ToolAdapterSet:
                     f"{TOOL_ERROR_PREFIX} 调用工具 {name} 时发生系统内部错误：{error}",
                     is_error=True,
                 )
+            finally:
+                if name == "execute_command":
+                    from core import tools as _tools_mod
+
+                    _tools_mod._execution_result_tls.current = prev_slot
+
+        if name == "execute_command":
+            meta = dict(result.metadata or {})
+            content_text = result.to_message_content()
+            is_err = bool(result.is_error)
+            if "execution" not in meta:
+                if "exit_code" in meta and isinstance(meta.get("exit_code"), int) and not isinstance(meta.get("exit_code"), bool):
+                    meta["execution"] = "finished"
+                    if meta["exit_code"] != 0:
+                        is_err = True
+                elif bool(arguments.get("run_in_background")):
+                    meta["execution"] = "running"
+                    meta["exit_code"] = None
+                    meta["run_in_background"] = True
+                elif exec_result_slot is not None and exec_result_slot.returncode is not None:
+                    meta["execution"] = "finished"
+                    meta["exit_code"] = int(exec_result_slot.returncode)
+                    if exec_result_slot.returncode != 0:
+                        is_err = True
+                elif "命令已被用户强行中断" in content_text or "操作已取消" in content_text:
+                    meta["execution"] = "cancelled"
+                    meta["exit_code"] = None
+                    is_err = True
+                elif "命令执行超时" in content_text:
+                    meta["execution"] = "timed_out"
+                    meta["exit_code"] = None
+                    is_err = True
+                else:
+                    meta["execution"] = "unknown"
+                    meta["exit_code"] = None
+            result = ToolResult(
+                content=result.content,
+                is_error=is_err,
+                changed_files=list(result.changed_files),
+                diff=result.diff,
+                metadata=meta,
+                followup_messages=result.followup_messages,
+            )
 
         if name in {"plan_write", "plan_update"}:
             if name == "plan_write" and result.to_message_content().strip() == "计划已更新。":

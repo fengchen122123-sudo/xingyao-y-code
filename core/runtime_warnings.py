@@ -5,9 +5,9 @@ import os
 from pathlib import Path
 
 
-DEFAULT_WARNING_LOG = Path(
-    os.environ.get("YCODE_DATA_DIR") or (Path.home() / ".ycode")
-) / "runtime-warnings.log"
+from core.data_paths import get_data_dir
+
+DEFAULT_WARNING_LOG = get_data_dir() / "runtime-warnings.log"
 _HANDLER_MARKER = "_ycode_runtime_warning_handler"
 
 

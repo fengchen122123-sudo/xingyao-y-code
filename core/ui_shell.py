@@ -26,7 +26,9 @@ _DEFAULT_WEBVIEW2_ARGS = (
 
 
 def _data_dir() -> Path:
-    return Path(os.environ.get("YCODE_DATA_DIR") or (Path.home() / ".ycode"))
+    from core.data_paths import get_data_dir
+
+    return get_data_dir()
 
 
 def _base_dir() -> str:

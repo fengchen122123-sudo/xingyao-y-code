@@ -12,7 +12,7 @@
 #endif
 #ifndef OutputBaseFilename
   #if InstallMode == "cli"
-    #define OutputBaseFilename "Y-code-cli-" + AppVersion
+    #define OutputBaseFilename "XingYaoCode-CLI-" + AppVersion
   #else
     #define OutputBaseFilename "XingYaoCode-" + AppVersion
   #endif
@@ -43,7 +43,7 @@ VersionInfoCompany=星瑶
 ; {autopf} 会按安装范围映射到 Program Files 或 %LOCALAPPDATA%\Programs。
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-DefaultDirName={autopf}\Y-code
+DefaultDirName={autopf}\XingYaoCode
 DefaultGroupName=星瑶Code
 
 ; 安装包输出与压缩设置（对齐星渊：lzma2/max 固实压缩 + 64 位架构）。
@@ -59,7 +59,7 @@ RestartApplications=no
 
 ; 安装器、卸载入口及向导侧栏使用星瑶品牌资源（向导位图由 build_release.py 现场绘制）。
 SetupIconFile=..\assets\ycode.ico
-UninstallDisplayIcon={app}\Y-code.exe
+UninstallDisplayIcon={app}\XingYaoCode-Desktop.exe
 WizardImageFile=wizard_banner.bmp
 WizardSmallImageFile=wizard_small.bmp
 WizardImageStretch=yes
@@ -74,7 +74,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 ; 桌面入口和命令行入口相互独立，开始菜单入口始终安装。
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："
-Name: "cli"; Description: "安装命令行版（ycode 命令）"; GroupDescription: "附加任务："
+Name: "cli"; Description: "安装命令行版（xingyaocode / ycode 命令）"; GroupDescription: "附加任务："
 #endif
 
 [Files]
@@ -82,32 +82,34 @@ Name: "cli"; Description: "安装命令行版（ycode 命令）"; GroupDescripti
 ; 才能锚定到源根目录；裸写 "config.json" 会递归误杀所有子目录同名文件
 ; （例如 _internal\pets\xingyao_pet\src\renderer\config.json）。
 #if InstallMode == "cli"
-; CLI 独立安装模式：包含 ycode.exe 及共享运行库，仅排除根目录旧自写卸载器与配置文件。
+; CLI 独立安装模式：包含 xingyaocode.exe / ycode.exe 及共享运行库，仅排除根目录旧自写卸载器与配置文件。
 Source: "..\dist\ycode\*"; DestDir: "{app}"; Excludes: "\Y-code-uninstall.exe,\config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 #else
 ; GUI 及 onedir 运行库；命令行 EXE 由下面的独立条目按任务选择安装。
-Source: "..\dist\ycode\*"; DestDir: "{app}"; Excludes: "\Y-code-uninstall.exe,\ycode.exe,\config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\ycode\*"; DestDir: "{app}"; Excludes: "\Y-code-uninstall.exe,\xingyaocode.exe,\ycode.exe,\config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\ycode\xingyaocode.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: IsTaskSelected('cli')
 Source: "..\dist\ycode\ycode.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: IsTaskSelected('cli')
 #endif
 
 [InstallDelete]
-; 旧版自写卸载器不能混入 Inno 管理的安装目录。
+; 旧版自写卸载器与旧版主程序文件名不能残留在新版本安装目录中。
 Type: files; Name: "{app}\Y-code-uninstall.exe"
+Type: files; Name: "{app}\Y-code.exe"
 
 #if InstallMode != "cli"
 [Icons]
 ; 标准程序组入口，由 {group} 自动适配用户级或机器级开始菜单。
-Name: "{group}\星瑶code"; Filename: "{app}\Y-code.exe"; WorkingDir: "{app}"
+Name: "{group}\星瑶Code"; Filename: "{app}\XingYaoCode-Desktop.exe"; WorkingDir: "{app}"
 Name: "{group}\卸载 星瑶Code"; Filename: "{uninstallexe}"
 ; 按需求在开始菜单 Programs 根目录创建对应范围的入口。
-Name: "{userprograms}\星瑶code"; Filename: "{app}\Y-code.exe"; WorkingDir: "{app}"; Check: not IsAdminInstallMode
-Name: "{commonprograms}\星瑶code"; Filename: "{app}\Y-code.exe"; WorkingDir: "{app}"; Check: IsAdminInstallMode
+Name: "{userprograms}\星瑶Code"; Filename: "{app}\XingYaoCode-Desktop.exe"; WorkingDir: "{app}"; Check: not IsAdminInstallMode
+Name: "{commonprograms}\星瑶Code"; Filename: "{app}\XingYaoCode-Desktop.exe"; WorkingDir: "{app}"; Check: IsAdminInstallMode
 ; {autodesktop} 自动选择当前用户桌面或公共桌面。
-Name: "{autodesktop}\星瑶code"; Filename: "{app}\Y-code.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\星瑶Code"; Filename: "{app}\XingYaoCode-Desktop.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-; 仅在交互式安装完成页提供启动选项，不等待应用退出。
-Filename: "{app}\Y-code.exe"; Description: "立即运行 星瑶Code"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+; 仅在交互式安装完成页提供启动选项，不等待应用退出，并以原普通用户身份启动。
+Filename: "{app}\XingYaoCode-Desktop.exe"; Description: "立即运行 星瑶Code"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 #endif
 
 [Code]
@@ -474,55 +476,6 @@ begin
   SaveCliPathState(InstallDir);
 end;
 
-procedure SeedUserConfig;
-var
-  UserDir, ConfigPath: String;
-  Content: AnsiString;
-  FileHandle, BytesWritten: LongWord;
-begin
-  // 与原 seed_user_config 一致：仅在配置不存在时播种，不覆盖用户设置。
-  UserDir := GetEnv('USERPROFILE');
-  if UserDir = '' then
-  begin
-    Log('无法确定用户主目录，跳过初始配置播种。');
-    Exit;
-  end;
-  UserDir := AddBackslash(UserDir) + '.ycode';
-  ConfigPath := UserDir + '\config.json';
-  if not ForceDirectories(UserDir) then
-  begin
-    Log('无法创建用户配置目录，跳过初始配置播种。');
-    Exit;
-  end;
-
-  FileHandle := CreateFileW(ConfigPath, GENERIC_WRITE, 0, 0,
-    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
-  if FileHandle = INVALID_HANDLE_VALUE then
-  begin
-    // 已存在（含已存在的重解析点）属于正常升级情形，直接保留。
-    Log('用户配置已存在或无法新建，未覆盖 config.json。');
-    Exit;
-  end;
-  try
-    // 干净配置只含 ASCII，因此 AnsiString 字节序列同时也是合法 UTF-8。
-    Content := '{"active_model_id": null, "providers": []}';
-    BytesWritten := 0;
-    if (WriteFile(FileHandle, Content, Length(Content), BytesWritten, 0) = 0) or
-       (BytesWritten <> LongWord(Length(Content))) then
-    begin
-      CloseHandle(FileHandle);
-      FileHandle := INVALID_HANDLE_VALUE;
-      DeleteFile(ConfigPath);
-      Log('写入初始配置失败，已移除不完整文件。');
-      Exit;
-    end;
-    Log('已创建干净的星瑶用户配置。');
-  finally
-    if FileHandle <> INVALID_HANDLE_VALUE then
-      CloseHandle(FileHandle);
-  end;
-end;
-
 procedure DeleteLegacyLink(const LinkPath: String);
 begin
   if FileExists(LinkPath) then
@@ -559,17 +512,17 @@ end;
 procedure RefreshIconCache;
 begin
   // 通知 Windows Explorer 刷新图标缓存，避免同路径覆盖升级后仍显示旧图标。
-  NotifyShellItemUpdated(ExpandConstant('{app}\Y-code.exe'));
-  NotifyShellItemUpdated(ExpandConstant('{userdesktop}\星瑶code.lnk'));
-  NotifyShellItemUpdated(ExpandConstant('{userprograms}\星瑶code.lnk'));
+  NotifyShellItemUpdated(ExpandConstant('{app}\XingYaoCode-Desktop.exe'));
+  NotifyShellItemUpdated(ExpandConstant('{userdesktop}\星瑶Code.lnk'));
+  NotifyShellItemUpdated(ExpandConstant('{userprograms}\星瑶Code.lnk'));
   if IsAdminInstallMode then
   begin
-    NotifyShellItemUpdated(ExpandConstant('{commondesktop}\星瑶code.lnk'));
-    NotifyShellItemUpdated(ExpandConstant('{commonprograms}\星瑶code.lnk'));
+    NotifyShellItemUpdated(ExpandConstant('{commondesktop}\星瑶Code.lnk'));
+    NotifyShellItemUpdated(ExpandConstant('{commonprograms}\星瑶Code.lnk'));
   end;
 #if InstallMode != "cli"
   try
-    NotifyShellItemUpdated(ExpandConstant('{group}\星瑶code.lnk'));
+    NotifyShellItemUpdated(ExpandConstant('{group}\星瑶Code.lnk'));
   except
     // 未创建程序组时跳过
   end;
@@ -584,17 +537,17 @@ var
   PSCmd: String;
 begin
   PSCmd := '-NoProfile -NonInteractive -WindowStyle Hidden -Command "' +
-    'foreach ($name in @(''Y-code'', ''ycode'')) { ' +
+    'foreach ($name in @(''XingYaoCode-Desktop'', ''xingyaocode'', ''Y-code'', ''ycode'')) { ' +
     '  Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object { ' +
     '    try { $_.CloseMainWindow() | Out-Null } catch {} ' +
     '  } ' +
     '}; ' +
     'for ($i = 0; $i -lt 15; $i++) { ' +
-    '  $alive = Get-Process -Name ''Y-code'',''ycode'' -ErrorAction SilentlyContinue; ' +
+    '  $alive = Get-Process -Name ''XingYaoCode-Desktop'',''xingyaocode'',''Y-code'',''ycode'' -ErrorAction SilentlyContinue; ' +
     '  if (-not $alive) { break }; ' +
     '  Start-Sleep -Milliseconds 100 ' +
     '}; ' +
-    'Get-Process -Name ''Y-code'',''ycode'' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
+    'Get-Process -Name ''XingYaoCode-Desktop'',''xingyaocode'',''Y-code'',''ycode'' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
     'Start-Sleep -Milliseconds 300"';
   Exec('powershell.exe', PSCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
@@ -643,12 +596,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
-    // 初始化失败不撤销已完成的文件安装，只记录日志供后续排查。
-    try
-      SeedUserConfig;
-    except
-      Log('初始化用户配置失败：' + GetExceptionMessage);
-    end;
+    // 用户目录 ~/.xingyaocode 与旧 ~/.ycode 迁移由当前用户首次启动主程序时自动完成；
+    // 安装器绝不在安装阶段创建 ~/.ycode 或 ~/.xingyaocode（避免管理员上下文写错目录或权限）。
     try
       DeleteLegacyShortcuts;
     except

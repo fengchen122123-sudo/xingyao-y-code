@@ -34,7 +34,8 @@ namespace YCodeLauncher
         private const int StartfUseStdHandles = 0x00000100;
         private const uint Infinite = 0xFFFFFFFF;
 
-        private const string TargetExeName = "Y-code.exe";
+        private const string TargetExeName = "XingYaoCode-Desktop.exe";
+        private const string LegacyTargetExeName = "Y-code.exe";
         private const string CliFlag = "--cli";
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -179,15 +180,23 @@ namespace YCodeLauncher
                 baseDir = AppDomain.CurrentDomain.BaseDirectory;
             }
             string target;
+            string legacyTarget;
             try
             {
                 baseDir = Path.GetFullPath(baseDir);
                 target = Path.Combine(baseDir, TargetExeName);
+                legacyTarget = Path.Combine(baseDir, LegacyTargetExeName);
             }
             catch (Exception)
             {
                 baseDir = AppDomain.CurrentDomain.BaseDirectory;
                 target = Path.Combine(baseDir, TargetExeName);
+                legacyTarget = Path.Combine(baseDir, LegacyTargetExeName);
+            }
+
+            if (!File.Exists(target) && File.Exists(legacyTarget))
+            {
+                target = legacyTarget;
             }
 
             if (!File.Exists(target))

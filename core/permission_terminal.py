@@ -32,18 +32,19 @@ from core.permission_policy import (
     is_sandbox_restricted,
 )
 from core.permission_auto_decision import apply_auto_decision_to_permission
+from core.permission_feedback import (
+    DANGEROUS_COMMAND_DENIED_MESSAGE,
+    PERMISSION_CANCELLED_MESSAGE,
+    PERMISSION_DENIED_MESSAGE,
+    PERMISSION_UNKNOWN_DENIED_MESSAGE,
+    PLAN_MODE_DENIED_MESSAGE,
+    TOOL_ERROR_PREFIX,
+    denial_reason,
+)
 from core.permission_safety_gate import apply_decision_to_permission
 
-TOOL_ERROR_PREFIX = "🚨"
 ASK_USER_ERROR_PREFIX = "无法提问："
 TOOL_INTERNAL_ERROR_PREFIX = "Tool execution error:"
-PERMISSION_DENIED_MESSAGE = f"{TOOL_ERROR_PREFIX} 用户拒绝了执行该操作。"
-PERMISSION_CANCELLED_MESSAGE = f"{TOOL_ERROR_PREFIX} 操作已取消。"
-PLAN_MODE_DENIED_MESSAGE = (
-    f"{TOOL_ERROR_PREFIX} 当前处于计划模式：只允许读取信息、执行明确的只读查询和制定计划，"
-    "不允许执行修改或删除操作。请改用 plan_write 把操作步骤写入计划，"
-    "并提示用户切换到「变更前确认」「自动编辑」「自动决策」或「完全访问」模式后再执行。"
-)
 PERMISSION_SYSTEM_ERROR_MESSAGE = (
     f"{TOOL_ERROR_PREFIX} 权限询问系统异常，操作未能完成。"
     f"这不是用户拒绝，请稍后重试或检查权限组件状态。"
@@ -58,12 +59,25 @@ class PermissionSystemError(Exception):
     pass
 
 
+class PermissionOptionSelection(str):
+    """String-compatible option selection carrying internal decision source."""
+
+    decision_source: str | None
+
+    def __new__(cls, value: str, *, decision_source: str | None = None):
+        obj = super().__new__(cls, str(value))
+        obj.decision_source = decision_source
+        return obj
+
+
 @dataclass(frozen=True)
 class AuthorizationResult:
     allowed: bool
     reason: str
     sandbox_bypass: bool = False
     cancelled: bool = False
+    decision_source: str | None = None
+    permission_mode: str = ""
 
 
 def _notify_event(event_callback, kind, payload):
@@ -536,19 +550,21 @@ def _wait_permission_option(
     if not broker.has_prompt_handlers():
         gui_callback = app_context.get_permission_callback()
         if gui_callback is not None:
-            return (
+            selected_key = (
                 PermissionOptionKey.ALLOW_ONCE.value
                 if gui_callback(function_name, arguments)
                 else PermissionOptionKey.DENY.value
             )
+            return PermissionOptionSelection(selected_key, decision_source="human")
         app = app_context.get_app_instance()
         if (not app or not app.loop) and app_context.get_ui_flavor() != "gui":
             with _raw_permission_lock:
-                return (
+                selected_key = (
                     PermissionOptionKey.ALLOW_ONCE.value
                     if ask_in_raw_terminal(function_name, arguments, options=options)
                     else PermissionOptionKey.DENY.value
                 )
+                return PermissionOptionSelection(selected_key, decision_source="human")
 
     owner_id = str(permission_owner or parent_turn_id or threading.current_thread().name)
     turn_id = str(parent_turn_id or owner_id)
@@ -577,9 +593,10 @@ def _wait_permission_option(
         if choice_index == CANCELLED_RESULT:
             return "cancelled"
         try:
-            return request.option_keys[int(choice_index)]
+            key = request.option_keys[int(choice_index)]
         except (IndexError, TypeError, ValueError) as exc:
             raise PermissionSystemError("权限响应选项无效") from exc
+        return PermissionOptionSelection(key, decision_source=request.decision_source)
     finally:
         if not request.future.done():
             broker.cancel_owner(owner_id)
@@ -724,7 +741,12 @@ def authorize_tool_call(
             "automatic": True,
             "reason": decision.reason,
         })
-        return AuthorizationResult(True, decision.reason, sandbox_bypass=outside)
+        return AuthorizationResult(
+            True,
+            decision.reason,
+            sandbox_bypass=outside,
+            permission_mode=mode,
+        )
     if decision.action is PermissionAction.DENY:
         if decision.reason == "jev_auto_deny":
             _notify_event(event_callback, "permission_resolved", {
@@ -732,7 +754,7 @@ def authorize_tool_call(
                 "automatic": True,
                 "reason": decision.reason,
             })
-        return AuthorizationResult(False, decision.reason)
+        return AuthorizationResult(False, decision.reason, permission_mode=mode)
 
     sandbox_request = decision.reason in {
         "sandbox_boundary_requires_confirmation",
@@ -769,11 +791,33 @@ def authorize_tool_call(
             _notify_event(event_callback, "permission_resolved", {
                 "approved": False,
                 "cancelled": True,
+                "reason": "cancelled",
             })
-            return AuthorizationResult(False, "cancelled", cancelled=True)
+            return AuthorizationResult(
+                False,
+                "cancelled",
+                cancelled=True,
+                permission_mode=mode,
+            )
         if option_key == PermissionOptionKey.DENY.value:
-            _notify_event(event_callback, "permission_resolved", {"approved": False})
-            return AuthorizationResult(False, "user_denied")
+            source = (
+                option_key.decision_source
+                if isinstance(option_key, PermissionOptionSelection)
+                else None
+            )
+            reason = denial_reason(source)
+            _notify_event(event_callback, "permission_resolved", {
+                "approved": False,
+                "automatic": source in {"automation", "headless"},
+                "reason": reason,
+                "decision_source": source,
+            })
+            return AuthorizationResult(
+                False,
+                reason,
+                decision_source=source,
+                permission_mode=mode,
+            )
         if option_key == PermissionOptionKey.ALLOW_TASK.value:
             if task_grant is None:
                 raise PermissionSystemError("当前操作不支持任务级授权")
@@ -807,11 +851,23 @@ def authorize_tool_call(
     except Exception as exc:
         raise PermissionSystemError(str(exc)) from exc
 
+    decision_source = (
+        option_key.decision_source
+        if isinstance(option_key, PermissionOptionSelection)
+        else None
+    )
     _notify_event(event_callback, "permission_resolved", {
         "approved": True,
-        "option_key": option_key,
+        "option_key": str(option_key),
+        "decision_source": decision_source,
     })
-    return AuthorizationResult(True, option_key, sandbox_bypass=outside)
+    return AuthorizationResult(
+        True,
+        str(option_key),
+        sandbox_bypass=outside,
+        decision_source=decision_source,
+        permission_mode=mode,
+    )
 
 
 def check_permission_and_ask(

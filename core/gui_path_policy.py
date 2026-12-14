@@ -21,7 +21,9 @@ def _ycode_data_dir() -> str:
     try:
         return str(CONFIG_YCODE_DIR)
     except Exception:
-        return str(Path.home() / ".ycode")
+        from core.data_paths import get_data_dir_str
+
+        return get_data_dir_str()
 
 
 def _outside_workspace_allowed_for_gui(

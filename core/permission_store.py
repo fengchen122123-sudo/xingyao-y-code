@@ -34,7 +34,9 @@ def _store_path() -> Path:
 
         return Path(config.YCODE_DIR) / "permissions.json"
     except Exception:
-        return Path.home() / ".ycode" / "permissions.json"
+        from core.data_paths import get_data_dir
+
+        return get_data_dir() / "permissions.json"
 
 
 def canonical_workdir(workdir=None) -> str:

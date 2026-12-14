@@ -197,7 +197,7 @@ def test_start_download_rejects_truncated_download():
     import threading
 
     cache_dir = get_update_cache_dir()
-    dest_path = os.path.join(cache_dir, "Y-CODE-Setup-v9.9.9.exe")
+    dest_path = os.path.join(cache_dir, "XingYaoCode-Setup-v9.9.9.exe")
     if os.path.exists(dest_path):
         os.remove(dest_path)
 
@@ -299,10 +299,12 @@ def test_pick_main_installer_group_prefers_gui_installer():
     base2, _ = _pick_main_installer_group(complete2, "9.9.9")
     assert base2 == "Y-code-setup.exe"
 
-    base3, _ = _pick_main_installer_group(
+    assert _pick_main_installer_group(
         {"Y-code-cli-1.2.6.exe": [{"name": "c1"}]}, "1.2.6"
-    )
-    assert base3 == "Y-code-cli-1.2.6.exe"
+    ) is None
+    assert _pick_main_installer_group(
+        {"XingYaoCode-CLI-1.2.6.exe": [{"name": "c1"}]}, "1.2.6"
+    ) is None
 
     assert _pick_main_installer_group({}, "1.2.6") is None
 
@@ -312,13 +314,14 @@ def test_pick_main_installer_exe_prefers_gui_installer():
 
     assets = [
         {"name": "Y-code-cli-1.2.6.exe", "url": "cli"},
+        {"name": "XingYaoCode-CLI-1.2.6.exe", "url": "cli2"},
         {"name": "Y-code-1.2.6.exe", "url": "main"},
     ]
     assert _pick_main_installer_exe(assets, "1.2.6")["url"] == "main"
 
     assert _pick_main_installer_exe(list(reversed(assets)), "1.2.6")["url"] == "main"
 
-    assert _pick_main_installer_exe(assets[:1], "1.2.6")["url"] == "cli"
+    assert _pick_main_installer_exe(assets[:2], "1.2.6") is None
     assert _pick_main_installer_exe([], "1.2.6") is None
 
 
@@ -576,7 +579,7 @@ def test_download_rejects_html_error_page():
     from core.updater import UpdateDownloader
     import threading
 
-    dest = os.path.join(get_update_cache_dir(), "Y-CODE-Setup-v9.9.9.exe")
+    dest = os.path.join(get_update_cache_dir(), "XingYaoCode-Setup-v9.9.9.exe")
     if os.path.exists(dest):
         os.remove(dest)
 
@@ -600,7 +603,7 @@ def test_download_rejects_html_error_page():
 
     assert "err" in result
     assert "html" in result["err"].lower() or "登录" in result["err"] or "限流" in result["err"]
-    dest = os.path.join(get_update_cache_dir(), "Y-CODE-Setup-v9.9.9.exe")
+    dest = os.path.join(get_update_cache_dir(), "XingYaoCode-Setup-v9.9.9.exe")
     assert not os.path.exists(dest)
 
 
@@ -608,7 +611,7 @@ def test_download_recovers_after_transient_html_with_retry():
     from core.updater import UpdateDownloader
     import threading
 
-    dest = os.path.join(get_update_cache_dir(), "Y-CODE-Setup-v9.9.7.exe")
+    dest = os.path.join(get_update_cache_dir(), "XingYaoCode-Setup-v9.9.7.exe")
     if os.path.exists(dest):
         os.remove(dest)
 
@@ -651,7 +654,7 @@ def test_download_rejects_suspiciously_small_file():
     from core.updater import UpdateDownloader
     import threading
 
-    dest = os.path.join(get_update_cache_dir(), "Y-CODE-Setup-v9.9.8.exe")
+    dest = os.path.join(get_update_cache_dir(), "XingYaoCode-Setup-v9.9.8.exe")
     if os.path.exists(dest):
         os.remove(dest)
 
@@ -675,7 +678,7 @@ def test_download_rejects_suspiciously_small_file():
 
     assert "err" in result
     assert "过小" in result["err"] or "异常" in result["err"] or "invalid" in result["err"].lower()
-    dest = os.path.join(get_update_cache_dir(), "Y-CODE-Setup-v9.9.8.exe")
+    dest = os.path.join(get_update_cache_dir(), "XingYaoCode-Setup-v9.9.8.exe")
     assert not os.path.exists(dest)
 
 
@@ -702,7 +705,7 @@ def test_split_download_concatenates_and_verifies():
     good_sha = hashlib.sha256(full).hexdigest()
 
     cache_dir = get_update_cache_dir()
-    dest_path = os.path.join(cache_dir, "Y-CODE-Setup-v8.8.8.exe")
+    dest_path = os.path.join(cache_dir, "XingYaoCode-Setup-v8.8.8.exe")
     if os.path.exists(dest_path):
         os.remove(dest_path)
 
@@ -739,8 +742,8 @@ def test_split_download_rejects_sha256_mismatch():
     part2 = b"B" * (1024 * 1024 + 50)
 
     cache_dir = get_update_cache_dir()
-    dest_path = os.path.join(cache_dir, "Y-CODE-Setup-v7.7.7.exe")
-    tmp_path = os.path.join(cache_dir, "Y-CODE-Setup-v7.7.7.exe.downloading")
+    dest_path = os.path.join(cache_dir, "XingYaoCode-Setup-v7.7.7.exe")
+    tmp_path = os.path.join(cache_dir, "XingYaoCode-Setup-v7.7.7.exe.downloading")
     for p in (dest_path, tmp_path):
         if os.path.exists(p):
             os.remove(p)
@@ -800,8 +803,8 @@ def test_split_download_survives_missing_content_length():
     good_sha = hashlib.sha256(full).hexdigest()
 
     cache_dir = get_update_cache_dir()
-    dest_path = os.path.join(cache_dir, "Y-CODE-Setup-v4.4.4.exe")
-    tmp_path = os.path.join(cache_dir, "Y-CODE-Setup-v4.4.4.exe.downloading")
+    dest_path = os.path.join(cache_dir, "XingYaoCode-Setup-v4.4.4.exe")
+    tmp_path = os.path.join(cache_dir, "XingYaoCode-Setup-v4.4.4.exe.downloading")
     for p in (dest_path, tmp_path):
         if os.path.exists(p):
             os.remove(p)
@@ -865,7 +868,7 @@ def test_split_download_reports_part_progress():
     assert last["percent"] == 100
     assert last["downloaded"] == len(part1) + len(part2)
     assert any(e["part_index"] == 2 for e in progress_events)
-    dest = os.path.join(get_update_cache_dir(), "Y-CODE-Setup-v6.6.6.exe")
+    dest = os.path.join(get_update_cache_dir(), "XingYaoCode-Setup-v6.6.6.exe")
     if os.path.exists(dest):
         os.remove(dest)
 
@@ -924,7 +927,7 @@ def test_retry_progress_never_exceeds_total():
         assert started is True
         assert done.wait(timeout=15)
 
-    dest = os.path.join(get_update_cache_dir(), "Y-CODE-Setup-v8.8.8.exe")
+    dest = os.path.join(get_update_cache_dir(), "XingYaoCode-Setup-v8.8.8.exe")
     try:
         assert "err" not in result, result
         assert progress_events

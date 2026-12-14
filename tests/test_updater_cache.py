@@ -130,3 +130,14 @@ def test_find_cached_installer_rejects_path_traversal(cache_dir):
 
     assert find_cached_installer("../../evil") == ""
     assert outside.exists()
+
+
+def test_find_cached_installer_and_cleanup_support_new_brand_name(cache_dir):
+    old = _touch(cache_dir, "XingYaoCode-Setup-v1.0.0.exe")
+    newer = _touch(cache_dir, "XingYaoCode-Setup-v2.0.0.exe", _pe_payload())
+
+    assert find_cached_installer("2.0.0") == str(newer)
+    cleaned = cleanup_old_installers(current_version="1.5.0", keep_days=7)
+    assert cleaned == 1
+    assert not old.exists()
+    assert newer.exists()

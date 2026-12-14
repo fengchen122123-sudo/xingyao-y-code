@@ -234,6 +234,7 @@ from core.permission_terminal import (
     PERMISSION_CANCELLED_MESSAGE,
     PERMISSION_DENIED_MESSAGE,
     PERMISSION_SYSTEM_ERROR_MESSAGE,
+    PERMISSION_UNKNOWN_DENIED_MESSAGE,
     PLAN_MODE_DENIED_MESSAGE,
     TOOL_ERROR_PREFIX,
     TOOL_INTERNAL_ERROR_PREFIX,
@@ -1284,9 +1285,11 @@ from core.llm_execution import (
     SLOW_STEP_ABORT_SECONDS,
     SLOW_STEP_MAX_NUDGES,
     TOOL_RESULT_EVENT_MAX_CHARS,
+    VERIFY_BLOCKED_NUDGE_TEXT,
     VERIFY_CLAIM_MARKERS,
     VERIFY_CLAIM_MAX_NUDGES,
     VERIFY_CLAIM_NUDGE_TEXT,
+    VERIFY_FAILURE_NUDGE_TEXT,
     _PLAN_STATE_RESULT_TOOLS,
     _RepeatCallGuard,
     _TOOL_RESULT_EXEMPT,
@@ -1561,11 +1564,20 @@ def _chat_with_model_generator(
     used_write_tools = False
     used_command_tools = False
     from core.harness.tool_pipeline import RepeatCallGuard
+    from core.harness.verification import TurnVerificationTracker
 
     repeat_call_guard = RepeatCallGuard()
-    from core.harness.progress_guard import TurnProgressGuard
+    verification_tracker = TurnVerificationTracker()
+    from core.harness.progress_guard import (
+        FailureWindow,
+        TurnProgressGuard,
+        extract_failure_set,
+        normalize_failure_signature,
+    )
 
     progress_guard = TurnProgressGuard(max_unique_reads=progress_read_budget)
+    failure_window = FailureWindow()
+    tried_cycle_strategies: list[str] = []
     consecutive_error_steps = 0
     last_loop_guard_turn = -10
     loop_guard_count = 0
@@ -1922,6 +1934,20 @@ def _chat_with_model_generator(
     request_tools = _select_request_tools_for_route(
         model_name, api_base, request_tools
     )
+    try:
+        from core.harness.experiments import is_experiment_enabled
+
+        if is_experiment_enabled("tool_discovery"):
+            from core.harness.tool_discovery import select_discovered_tool_schemas
+
+            request_tools = select_discovered_tool_schemas(
+                request_tools,
+                requested_names=None,
+                model_name=model_name,
+                api_base=api_base,
+            )
+    except Exception:
+        pass
     telemetry_session_id = _resolve_cache_session_identity(cache_session_id)
     # 【纯旁路】工具定义字符量快照（设计规格 §3.3；2026-09-23 拆分系统/MCP）：
     # 仅主对话作用域按当前会话写入，避免子代理/压缩/保活请求覆盖主会话面板占比。
@@ -2950,7 +2976,7 @@ def _chat_with_model_generator(
                     pending_persistence.append(("user", slow_step_nudge))
                     flush_persistence()
                     progress_guard.observe(
-                        _step_progress_observation(None, session_id=parent_session)
+                        _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
                     )
                     if current_step is not None:
                         current_step.mark_assistant_ready()
@@ -3079,33 +3105,60 @@ def _chat_with_model_generator(
                     pending_persistence.append(("user", summary_request))
                     flush_persistence()
                     progress_guard.observe(
-                        _step_progress_observation(None, session_id=parent_session)
+                        _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
                     )
                     if current_step is not None and turn + 1 < max_turns:
                         current_step.complete()
                     # 内部兜底重试静默进行：底部状态栏已显示"正在干活..."，
                     # 这里不再发 status 通知暴露"模型未生成结论"的内部细节。
                     continue
+                effective_writes = used_write_tools or verification_tracker.has_mutations
+                has_tracker_activity = (
+                    verification_tracker.has_mutations or bool(verification_tracker.checks)
+                )
+                effective_verified = (
+                    verification_tracker.has_sufficient_evidence(public_content)
+                    if has_tracker_activity
+                    else used_command_tools
+                )
+                needs_verify_nudge = _claims_verification_without_evidence(
+                    public_content, effective_writes, effective_verified
+                )
+                if (
+                    not needs_verify_nudge
+                    and verification_tracker.has_current_failure()
+                    and _claims_verification_without_evidence(public_content, True, False)
+                ):
+                    needs_verify_nudge = True
                 if (
                     verify_claim_nudge_count < VERIFY_CLAIM_MAX_NUDGES
-                    and _claims_verification_without_evidence(
-                        public_content, used_write_tools, used_command_tools
-                    )
+                    and turn + 1 < max_turns
+                    and not (cancel_event is not None and cancel_event.is_set())
+                    and needs_verify_nudge
                 ):
                     verify_claim_nudge_count += 1
+                    if verification_tracker.has_blocked_check():
+                        nudge_text = VERIFY_BLOCKED_NUDGE_TEXT
+                        notice_text = "检测到验证声明但当前检查未获批准执行，已要求模型如实说明。"
+                    elif verification_tracker.has_current_failure():
+                        nudge_text = VERIFY_FAILURE_NUDGE_TEXT
+                        notice_text = "检测到验证声明但当前版本检查未通过或缺少有效退出码，已要求模型修复或如实说明。"
+                    else:
+                        nudge_text = VERIFY_CLAIM_NUDGE_TEXT
+                        notice_text = "检测到验证声明但本回合未执行任何命令，已要求模型补充真实运行输出。"
                     _notify_event(event_callback, "notice", {
-                        "message": "检测到验证声明但本回合未执行任何命令，已要求模型补充真实运行输出。",
+                        "message": notice_text,
                     })
                     claim_nudge = {
                         "role": "user",
-                        "content": VERIFY_CLAIM_NUDGE_TEXT,
+                        "content": nudge_text,
                     }
                     messages.append(claim_nudge)
                     # 催促消息同样需要持久化，否则下一轮重建历史时上下文会缺失
                     pending_persistence.append(("user", claim_nudge))
                     flush_persistence()
                     progress_guard.observe(
-                        _step_progress_observation(None, session_id=parent_session)
+                        _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
                     )
                     if current_step is not None and turn + 1 < max_turns:
                         current_step.complete()
@@ -3182,7 +3235,7 @@ def _chat_with_model_generator(
                         pending_persistence.append(("user", _stop_msg))
                     flush_persistence()
                     progress_guard.observe(
-                        _step_progress_observation(None, session_id=parent_session)
+                        _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
                     )
                     if current_step is not None and turn + 1 < max_turns:
                         current_step.complete()
@@ -3280,18 +3333,16 @@ def _chat_with_model_generator(
                         "message": "模型输出被长度限制截断，已拦截本批工具调用并要求模型拆小参数重试。",
                     })
                     progress_guard.observe(
-                        _step_progress_observation(None, session_id=parent_session)
+                        _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
                     )
                     continue
                 length_partial_calls = True
 
             tool_activity_seen = True
             turn_tool_call_count += len(tool_calls_list)
-            step_used_write_tools, step_used_command_tools = _tool_call_activity_kinds(
+            step_used_write_tools, _step_used_command_tools = _tool_call_activity_kinds(
                 tool_calls_list
             )
-            used_write_tools = used_write_tools or step_used_write_tools
-            used_command_tools = used_command_tools or step_used_command_tools
             if event_callback is None:
                 app_context.set_task_status('executing')
                 app_context.invalidate_ui()
@@ -3441,6 +3492,21 @@ def _chat_with_model_generator(
                     )
                 return tool_pipeline.execute_decoded(decoded, context)
 
+            def _on_tool_call_finished(decoded, message, meta_dict, ok, start_rev):
+                verification_tracker.record_tool_execution(
+                    decoded.name,
+                    decoded.arguments,
+                    started_revision=(
+                        start_rev
+                        if start_rev is not None
+                        else verification_tracker.current_revision()
+                    ),
+                    ok=ok,
+                    content=str((message or {}).get("content") or ""),
+                    metadata=meta_dict,
+                    is_error=not ok,
+                )
+
             batch_executor = ToolBatchExecutor(
                 tool_pipeline,
                 repeat_guard=repeat_call_guard,
@@ -3448,6 +3514,12 @@ def _chat_with_model_generator(
                 event_payload=_tool_event_payload,
                 finished_event_payload=_tool_finished_event_payload,
                 result_ok=_tool_result_ok,
+                verification_revision_getter=lambda decoded: (
+                    verification_tracker.check_revision_for_call(
+                        decoded.name, decoded.arguments
+                    )
+                ),
+                on_call_finished=_on_tool_call_finished,
             )
             records = []
             notify_tool_event = (
@@ -3521,34 +3593,6 @@ def _chat_with_model_generator(
 
             substantive_op_count += _count_substantive_ops(tool_calls_list)
 
-            # 已成功完成（status == "completed"）的 test/operate 子代理等同真实命令
-            # 验证证据，避免主代理把测试或取证派发出去后仍触发验证声明误报。
-            if not used_command_tools:
-                _tc_by_id = {
-                    tc.get("id"): tc for tc in tool_calls_list if isinstance(tc, dict) and tc.get("id")
-                }
-                for _rec in records:
-                    _msg = _rec.message
-                    if _msg.get("name") != "run_subagent" or not _tool_result_ok("run_subagent", _msg):
-                        continue
-                    _tc = _tc_by_id.get(_msg.get("tool_call_id")) or {}
-                    try:
-                        _sub_args = json.loads((_tc.get("function") or {}).get("arguments") or "{}")
-                    except (TypeError, ValueError):
-                        _sub_args = {}
-                    _sub_type = str((_sub_args or {}).get("subagent_type") or "").strip().lower()
-                    _sub_content = str(_msg.get("content") or "")
-                    _is_foreground_completed = (
-                        _sub_type in _SUBAGENT_COMMAND_EVIDENCE_TYPES
-                        and not bool((_sub_args or {}).get("run_in_background"))
-                        and not _sub_content.lstrip().startswith("{")
-                    )
-                    if _is_foreground_completed or _subagent_counts_as_command_evidence(
-                        _sub_type, _sub_content
-                    ):
-                        used_command_tools = True
-                        break
-
             results = [record.message for record in records]
             followup_messages = [
                 message
@@ -3594,21 +3638,78 @@ def _chat_with_model_generator(
 
             from core.harness.tool_pipeline import REPEAT_CALL_BLOCKED_TEXT
 
+            step_obs = _step_progress_observation(
+                records, tool_calls_by_id, session_id=parent_session, turn_id=parent_turn_id
+            )
             step_repeat_blocked = any(
                 REPEAT_CALL_BLOCKED_TEXT in str(record.message.get("content", "") or "")
                 for record in records
             )
+            non_perm_failures = [
+                record for record in records
+                if (
+                    (not _tool_result_ok(record.message.get("name", ""), record.message) or record.is_error)
+                    and dict(getattr(record, "metadata", {}) or {}).get("execution") != "denied"
+                )
+            ]
             step_failed_samples = [
                 f"{record.message.get('name', 'tool')}: {str(record.message.get('content', '') or '')[:100]}"
-                for record in records
-                if not _tool_result_ok(record.message.get("name", ""), record.message)
+                for record in non_perm_failures
             ]
-            if records and len(step_failed_samples) == len(records):
+            if records and len(non_perm_failures) == len(records):
                 consecutive_error_steps += 1
             elif step_repeat_blocked:
                 consecutive_error_steps += 1
             else:
                 consecutive_error_steps = 0
+
+            cycle_action = "continue"
+            if non_perm_failures:
+                first_fail = non_perm_failures[0]
+                fail_tc = tool_calls_by_id.get(first_fail.message.get("tool_call_id")) or {}
+                fail_args = str((fail_tc.get("function") or {}).get("arguments") or "")
+                fail_content = str(first_fail.message.get("content") or "")
+                sig = normalize_failure_signature(
+                    str(first_fail.message.get("name") or ""),
+                    fail_args,
+                    fail_content,
+                )
+                strategy_label = f"{sig[0]}:{sig[1][:60]}"
+                if strategy_label not in tried_cycle_strategies:
+                    tried_cycle_strategies.append(strategy_label)
+                cycle_action = failure_window.observe(
+                    sig,
+                    revision=verification_tracker.current_revision(),
+                    failure_set=extract_failure_set(fail_content) or None,
+                    new_read=bool(step_obs.read_signatures),
+                )
+            elif step_obs.mutation_committed or step_obs.read_signatures:
+                failure_window.reset()
+
+            if cycle_action == "stop":
+                tried_summary = "；".join(tried_cycle_strategies[-3:]) or "同一失败模式重复"
+                stop_msg = (
+                    f"🚨 检测到持续循环失败且无有效进展（已尝试：{tried_summary}），"
+                    "已停止本轮无效重试。请检查根本阻塞原因后重新发起请求。"
+                )
+                assistant_stop = {"role": "assistant", "content": stop_msg}
+                messages.append(assistant_stop)
+                if stream:
+                    persisted_stop = deepcopy(assistant_stop)
+                    persisted_stop.update(_model_display_snapshot())
+                    pending_persistence.append(("assistant", persisted_stop))
+                flush_persistence()
+                if current_step is not None:
+                    current_step.mark_tools_committed()
+                    current_step.complete()
+                if harness_runtime is not None:
+                    try:
+                        harness_runtime.fail("FailureCycleError")
+                    except Exception:
+                        pass
+                _notify_event(event_callback, "error", {"message": stop_msg})
+                _notify_event(event_callback, "turn_error", {"message": stop_msg})
+                return
 
             if (
                 not orchestration_injected_this_step
@@ -3616,11 +3717,13 @@ def _chat_with_model_generator(
                 and loop_guard_count < 2
                 and (turn - last_loop_guard_turn) >= 2
                 and (
-                    consecutive_error_steps >= 2
+                    cycle_action == "pivot"
+                    or consecutive_error_steps >= 2
                     or step_repeat_blocked
                     or progress_guard.stalled_steps >= max(2, progress_guard.MAX_STALLED_STEPS - 2)
                 )
             ):
+                guidance_text = None
                 try:
                     from core.task_decision_hooks import (
                         build_loop_intervention_message,
@@ -3638,6 +3741,12 @@ def _chat_with_model_generator(
                     guidance_text = build_loop_intervention_message(loop_decision)
                 except Exception:
                     guidance_text = None
+                if not guidance_text and cycle_action == "pivot":
+                    guidance_text = (
+                        "【循环纠偏建议】检测到短周期重复或交替失败且尚未取得新进展，"
+                        "请立即暂停沿当前方法试错：先归纳前几步失败的根本原因，"
+                        "改用只读检索确认前置条件或切换不同的修复方案。"
+                    )
                 if guidance_text:
                     last_loop_guard_turn = turn
                     loop_guard_count += 1
@@ -3646,7 +3755,7 @@ def _chat_with_model_generator(
                     pending_persistence.append(("user", guidance_msg))
                     logger.info(
                         "loop_guard 采纳决策 [%s]（session=%s turn=%s）",
-                        loop_decision,
+                        "deterministic_pivot" if cycle_action == "pivot" else loop_decision,
                         parent_session,
                         turn + 1,
                     )
@@ -3665,11 +3774,7 @@ def _chat_with_model_generator(
 
             # 工具提交完成后的进展观察：后台任务指纹/计划快照/非观察类结果哈希/
             # 修改类提交标记任一变化即算真实进展，否则停滞计数 +1
-            progress_guard.observe(
-                _step_progress_observation(
-                    records, tool_calls_by_id, session_id=parent_session
-                )
-            )
+            progress_guard.observe(step_obs)
 
         # 达到轮次上限但模型尚未正常文本收尾：提示消息写入历史并在当前 Step 上
         # 原子提交，最后一个已完整提交的 Step 保持 completed，Turn 显式失败为

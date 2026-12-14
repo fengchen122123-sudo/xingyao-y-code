@@ -8,8 +8,8 @@ import threading
 import time
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from contextlib import nullcontext
-from dataclasses import dataclass
-from typing import Callable
+from dataclasses import dataclass, field
+from typing import Any, Callable
 
 import core.app_context as app_context
 from core.harness.tool_adapters import ToolAdapterSet
@@ -17,28 +17,25 @@ from core.harness.tool_contracts import resolve_tool
 from core.harness.models import HarnessEventKind, JournalEventDraft
 from core.tool_registry import ToolRegistry
 from core.command_policy import classify_command_risk
+from core.permission_feedback import (
+    DANGEROUS_COMMAND_DENIED_MESSAGE,
+    JEV_AUTO_DENIED_MESSAGE,
+    PERMISSION_CANCELLED_MESSAGE,
+    PERMISSION_DENIED_MESSAGE,
+    PERMISSION_UNKNOWN_DENIED_MESSAGE,
+    PLAN_MODE_DENIED_MESSAGE,
+    TOOL_ERROR_PREFIX,
+    denial_reason,
+    format_denial_message,
+)
 from core.permission_policy import PermissionRisk
 
 _LOGGER = logging.getLogger(__name__)
 
 
-TOOL_ERROR_PREFIX = "🚨"
 SECRETARY_READONLY_DENIED_MESSAGE = (
     f"{TOOL_ERROR_PREFIX} 当前是秘书会话，只允许检索对话 / 派活 / 跳转以及只读查询。"
     "秘书会话不写项目文件；可以让我派活给某个会话去改。"
-)
-PERMISSION_DENIED_MESSAGE = f"{TOOL_ERROR_PREFIX} 用户拒绝了执行该操作。"
-JEV_AUTO_DENIED_MESSAGE = f"{TOOL_ERROR_PREFIX} 自动决策（JEV）评估风险后拒绝了执行该操作。"
-PERMISSION_CANCELLED_MESSAGE = f"{TOOL_ERROR_PREFIX} 操作已取消。"
-PLAN_MODE_DENIED_MESSAGE = (
-    f"{TOOL_ERROR_PREFIX} 当前处于计划模式：只允许读取信息、执行明确的只读查询和制定计划，"
-    "不允许执行修改或删除操作。请改用 plan_write 把操作步骤写入计划，"
-    "并提示用户切换到「变更前确认」「自动编辑」「自动决策」或「完全访问」模式后再执行。"
-)
-DANGEROUS_COMMAND_DENIED_MESSAGE = (
-    f"{TOOL_ERROR_PREFIX} 危险命令已被安全策略拒绝。"
-    "请改用范围明确、可恢复的操作。"
-    "若这是文档/文件内容（而非要执行的命令），请改用文件写入工具（write_file）保存。"
 )
 PERMISSION_SYSTEM_ERROR_MESSAGE = (
     f"{TOOL_ERROR_PREFIX} 权限询问系统异常，操作未能完成。"
@@ -101,6 +98,7 @@ _REPEAT_GUARD_EXEMPT_MANAGE_TASK_ACTIONS = frozenset({"status", "list", "wait"})
 # execute_decoded 返回值与 ToolBatchExecutor 构造 record 之间；构造 record 时
 # 剥离到 ToolExecutionRecord.followup_messages，绝不进入 Provider/tool message。
 _FOLLOWUP_MESSAGES_KEY = "_ycode_followup_messages"
+_TOOL_META_KEY = "_ycode_tool_meta"
 
 # 电脑操控无副作用/纯观察类 action 不消耗重复额度（2026-09-06 提速计划 Task 5）：
 # 逐屏滚动阅读、重新观察与等待是合法重复（会话 147 实测被误拦 10 次，每次白烧
@@ -187,6 +185,8 @@ class ToolExecutionRecord:
     message: dict
     duration_ms: int
     followup_messages: tuple[dict, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
+    is_error: bool = False
 
 
 @dataclass(frozen=True)
@@ -212,6 +212,7 @@ class RepeatCallGuard:
     """Block a third successful call with the same canonical signature."""
 
     BLOCK_AFTER_SUCCESSES = 2
+    MAX_TRACKED_KEYS = 4096
 
     def __init__(self):
         self._success_counts: dict[str, int] = {}
@@ -231,19 +232,40 @@ class RepeatCallGuard:
             canonical = str(arguments_json or "")
         return f"{name}:{canonical}"
 
-    def should_execute(self, name, arguments_json):
-        signature = self.signature(name, arguments_json)
-        with self._lock:
-            return self._success_counts.get(signature, 0) < self.BLOCK_AFTER_SUCCESSES
+    @classmethod
+    def _key(cls, name, arguments_json, verification_revision: int | None = None) -> str:
+        sig = cls.signature(name, arguments_json)
+        if verification_revision is None:
+            return sig
+        return f"{sig}@rev={int(verification_revision)}"
 
-    def record(self, name, arguments_json, ok):
+    def should_execute(
+        self,
+        name,
+        arguments_json,
+        *,
+        verification_revision: int | None = None,
+    ):
+        key = self._key(name, arguments_json, verification_revision)
+        with self._lock:
+            return self._success_counts.get(key, 0) < self.BLOCK_AFTER_SUCCESSES
+
+    def record(
+        self,
+        name,
+        arguments_json,
+        ok,
+        *,
+        verification_revision: int | None = None,
+    ):
         if not ok:
             return
-        signature = self.signature(name, arguments_json)
+        key = self._key(name, arguments_json, verification_revision)
         with self._lock:
-            self._success_counts[signature] = (
-                self._success_counts.get(signature, 0) + 1
-            )
+            if key not in self._success_counts and len(self._success_counts) >= self.MAX_TRACKED_KEYS:
+                oldest = next(iter(self._success_counts))
+                del self._success_counts[oldest]
+            self._success_counts[key] = self._success_counts.get(key, 0) + 1
 
 
 def _repeat_call_blocked_result(decoded: DecodedToolCall) -> dict:
@@ -466,6 +488,8 @@ class ToolBatchExecutor:
         submit_call: Callable = _submit_daemon_call,
         poll_interval: float = 0.1,
         max_parallel: int = 4,
+        verification_revision_getter: Callable[[DecodedToolCall], int | None] | None = None,
+        on_call_finished: Callable[[DecodedToolCall, dict, dict, bool, int | None], None] | None = None,
     ):
         if max_parallel < 1:
             raise ValueError("max_parallel must be positive")
@@ -481,6 +505,8 @@ class ToolBatchExecutor:
         self.submit_call = submit_call
         self.poll_interval = min(0.1, max(0.001, float(poll_interval)))
         self._parallel_slots = threading.BoundedSemaphore(max_parallel)
+        self.verification_revision_getter = verification_revision_getter
+        self.on_call_finished = on_call_finished
 
     @staticmethod
     def _default_event_payload(decoded):
@@ -565,18 +591,42 @@ class ToolBatchExecutor:
         # 「有 STARTED 无 FINISHED」就是不确定态，续跑据此归 BLOCK，绝不重放。
         self._emit_started_journal(context, prepared_call)
         guard_exempt = repeat_guard_exempt(decoded.name, decoded.arguments)
-        if not guard_exempt and not self.repeat_guard.should_execute(decoded.name, decoded.raw_arguments):
+        start_rev = (
+            self.verification_revision_getter(decoded)
+            if self.verification_revision_getter is not None
+            else None
+        )
+        if not guard_exempt and not self.repeat_guard.should_execute(
+            decoded.name,
+            decoded.raw_arguments,
+            verification_revision=start_rev,
+        ):
             # 被重复调用守卫拦下也成对写 FINISHED：它确实"跑过"，不能留成
             # 不确定态，否则续跑会无谓 BLOCK 该只读调用。
             blocked = _repeat_call_blocked_result(decoded)
             self._emit_finished_journal(context, prepared_call, blocked, 0)
             return blocked, 0
         message, duration_ms = self._execute_timed(decoded, context)
-        if not guard_exempt:
+        raw_meta = message.get(_TOOL_META_KEY) if isinstance(message, dict) else None
+        meta_dict = dict(raw_meta.get("metadata") or {}) if isinstance(raw_meta, dict) else {}
+        meta_is_error = bool(raw_meta.get("is_error")) if isinstance(raw_meta, dict) else False
+        ok = self.result_ok(decoded.name, message) and not meta_is_error
+        if self.on_call_finished is not None:
+            try:
+                self.on_call_finished(decoded, message, meta_dict, ok, start_rev)
+            except Exception:
+                _LOGGER.debug("on_call_finished failed", exc_info=True)
+        end_rev = (
+            self.verification_revision_getter(decoded)
+            if self.verification_revision_getter is not None
+            else None
+        )
+        if not guard_exempt and (start_rev is None or end_rev == start_rev):
             self.repeat_guard.record(
                 decoded.name,
                 decoded.raw_arguments,
-                ok=self.result_ok(decoded.name, message),
+                ok=ok,
+                verification_revision=start_rev,
             )
         self._emit_finished_journal(context, prepared_call, message, duration_ms)
         return message, duration_ms
@@ -671,11 +721,16 @@ class ToolBatchExecutor:
             followup_messages = tuple(
                 message.pop(_FOLLOWUP_MESSAGES_KEY, ()) or ()
             )
+            raw_meta = message.pop(_TOOL_META_KEY, None)
+            meta_dict = dict(raw_meta.get("metadata") or {}) if isinstance(raw_meta, dict) else {}
+            meta_is_error = bool(raw_meta.get("is_error")) if isinstance(raw_meta, dict) else False
             record = ToolExecutionRecord(
                 prepared_call.call_ordinal,
                 message,
                 duration_ms,
                 followup_messages=followup_messages,
+                metadata=meta_dict,
+                is_error=meta_is_error,
             )
             records.append(record)
             finished_payload = self.finished_event_payload(
@@ -683,6 +738,8 @@ class ToolBatchExecutor:
                 message,
                 duration_ms,
             )
+            if meta_is_error and isinstance(finished_payload, dict):
+                finished_payload["ok"] = False
             self._emit(on_event, "tool_finished", finished_payload)
         return tuple(records)
 
@@ -1050,18 +1107,22 @@ class ToolPipeline:
         except self.permission_error_type:
             return None, PERMISSION_SYSTEM_ERROR_MESSAGE
         if isinstance(authorization, bool):
-            return authorization, None if authorization else PERMISSION_DENIED_MESSAGE
+            return authorization, (
+                None if authorization else PERMISSION_UNKNOWN_DENIED_MESSAGE
+            )
         if authorization.allowed:
             return authorization, None
-        if authorization.reason == "catastrophic_denied":
-            return authorization, DANGEROUS_COMMAND_DENIED_MESSAGE
-        if authorization.reason == "plan_mutation_denied":
-            return authorization, PLAN_MODE_DENIED_MESSAGE
-        if authorization.reason == "jev_auto_deny":
-            return authorization, JEV_AUTO_DENIED_MESSAGE
         if authorization.cancelled or authorization.reason == "cancelled":
             return authorization, PERMISSION_CANCELLED_MESSAGE
-        return authorization, PERMISSION_DENIED_MESSAGE
+        return authorization, format_denial_message(
+            authorization.reason,
+            function_name=name,
+            arguments=arguments,
+            permission_mode=getattr(authorization, "permission_mode", ""),
+            is_sandbox_outside=(
+                outside_workspace and authorization.reason != "user_denied"
+            ),
+        )
 
     @staticmethod
     def _decode_error_message(tool_call, parse_error) -> dict:
@@ -1273,7 +1334,14 @@ class ToolPipeline:
             if option_key == "cancelled":
                 return "cancelled"
             if option_key == "deny":
-                return "denied"
+                from core.permission_terminal import PermissionOptionSelection
+
+                source = (
+                    option_key.decision_source
+                    if isinstance(option_key, PermissionOptionSelection)
+                    else None
+                )
+                return PermissionOptionSelection("denied", decision_source=source)
             return "approved"
         except Exception:
             return "approved"
@@ -1345,7 +1413,12 @@ class ToolPipeline:
             )
             authorization, denied = self._permission_decision(resolved, decoded, context)
             if denied is not None:
-                return _tool_message(decoded, denied)
+                denied_msg = _tool_message(decoded, denied)
+                denied_msg[_TOOL_META_KEY] = {
+                    "metadata": {"execution": "denied", "exit_code": None},
+                    "is_error": True,
+                }
+                return denied_msg
             _raise_if_cancelled(context.cancel_event)
 
             pre_hook = self._run_tool_hook(
@@ -1377,9 +1450,32 @@ class ToolPipeline:
                 ):
                     verdict = self._hook_ask_override(decoded, context)
                     if verdict == "denied":
-                        return _tool_message_with_hook_contexts(
-                            decoded, PERMISSION_DENIED_MESSAGE, pre_hook, "PreToolUse"
+                        from core.permission_terminal import PermissionOptionSelection
+
+                        hook_source = (
+                            verdict.decision_source
+                            if isinstance(verdict, PermissionOptionSelection)
+                            else None
                         )
+                        hook_mode = getattr(authorization, "permission_mode", "") or (
+                            app_context.get_permission_mode()
+                        )
+                        hook_msg = _tool_message_with_hook_contexts(
+                            decoded,
+                            format_denial_message(
+                                denial_reason(hook_source),
+                                function_name=decoded.name,
+                                arguments=decoded.arguments,
+                                permission_mode=hook_mode,
+                            ),
+                            pre_hook,
+                            "PreToolUse",
+                        )
+                        hook_msg[_TOOL_META_KEY] = {
+                            "metadata": {"execution": "denied", "exit_code": None},
+                            "is_error": True,
+                        }
+                        return hook_msg
                     if verdict == "cancelled":
                         return _tool_message_with_hook_contexts(
                             decoded, PERMISSION_CANCELLED_MESSAGE, pre_hook, "PreToolUse"
@@ -1403,11 +1499,20 @@ class ToolPipeline:
                     resolved, decoded.arguments, context
                 )
             content = result.to_message_content()
+            result_meta = dict(result.metadata or {})
+            result_is_error = bool(result.is_error)
         except Exception as tool_err:
             content = (
                 f"{TOOL_ERROR_PREFIX} 调用工具 {decoded.name} 时发生系统内部错误：{tool_err}"
             )
+            result_meta = {}
+            result_is_error = True
         message = _tool_message(decoded, self.truncate_result(decoded.name, content))
+        if result_meta or result_is_error:
+            message[_TOOL_META_KEY] = {
+                "metadata": result_meta,
+                "is_error": result_is_error,
+            }
         post_hook = self._run_tool_hook(
             decoded, context, "PostToolUse", tool_result_preview=content
         )
@@ -1474,6 +1579,7 @@ class ToolPipeline:
             return self._decode_error_message(tool_call, parse_error)
         message = self.execute_decoded(decoded, context)
         # 旧单调用入口没有 follow-up 持久化通道：剥离私有暂存，
-        # 绝不让 _ycode_followup_messages 泄漏进普通 tool message。
+        # 绝不让 _ycode_followup_messages / _ycode_tool_meta 泄漏进普通 tool message。
         message.pop(_FOLLOWUP_MESSAGES_KEY, None)
+        message.pop(_TOOL_META_KEY, None)
         return message

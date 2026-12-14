@@ -4,7 +4,7 @@ import threading
 import uuid
 from collections import deque
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Mapping
 
@@ -26,6 +26,16 @@ class PermissionOption:
     label: str
 
 
+@dataclass
+class _DecisionReceipt:
+    """Internal per-request resolution receipt shared across broker and waiters."""
+
+    source: str | None = None
+    option_key: str | None = None
+    cancelled: bool = False
+    resolved: bool = False
+
+
 @dataclass(frozen=True)
 class PermissionRequest:
     request_id: str
@@ -37,12 +47,21 @@ class PermissionRequest:
     options: tuple[str, ...]
     future: Future
     permission_options: tuple[PermissionOption, ...] = ()
+    _receipt: _DecisionReceipt = field(
+        default_factory=_DecisionReceipt,
+        repr=False,
+        compare=False,
+    )
 
     @property
     def option_keys(self) -> tuple[str, ...]:
         if self.permission_options:
             return tuple(option.key for option in self.permission_options)
         return tuple(f"choice_{index}" for index in range(len(self.options)))
+
+    @property
+    def decision_source(self) -> str | None:
+        return self._receipt.source
 
 
 class PermissionBroker:
@@ -140,47 +159,110 @@ class PermissionBroker:
                 return None
             return request.function_name
 
-    def resolve(self, request_id: str, choice_index: int, custom_answer: str | None = None) -> bool:
+    @staticmethod
+    def _normalize_decision_source(decision_source: str | None) -> str | None:
+        if decision_source is None:
+            return None
+        cleaned = str(decision_source).strip()
+        return cleaned or None
+
+    def _finalize_active_locked(
+        self,
+        request: PermissionRequest,
+        choice_index: int,
+        custom_answer: str | None,
+        decision_source: str | None,
+    ) -> tuple[int | str, PermissionRequest | None]:
+        custom: str | None = None
+        if custom_answer is not None and str(custom_answer).strip():
+            # 自由文本回答仅对 ask_user 开放：其余权限请求的选项语义是
+            # 允许/拒绝/任务放行等选项无法由自由文本可靠映射，按取消处理
+            if request.function_name == "ask_user":
+                custom = str(custom_answer).strip()
+            else:
+                choice_index = CANCELLED_RESULT
+        else:
+            # choice_index 可能是 UI 层透传的任意值：无法解析为整数时与越界索引
+            # 一样按取消处理，绝不让 int() 的 ValueError 击穿持锁路径
+            try:
+                choice_index = int(choice_index)
+            except (TypeError, ValueError):
+                choice_index = CANCELLED_RESULT
+            # 越界索引统一按取消处理，避免调用方 KeyError / 语义不一致
+            if not 0 <= choice_index < len(request.options):
+                choice_index = CANCELLED_RESULT
+
+        receipt = request._receipt
+        if custom is None and choice_index == CANCELLED_RESULT:
+            receipt.cancelled = True
+            receipt.source = None
+            receipt.option_key = None
+        else:
+            receipt.cancelled = False
+            receipt.source = self._normalize_decision_source(decision_source)
+            receipt.option_key = (
+                request.option_keys[choice_index]
+                if custom is None and 0 <= choice_index < len(request.option_keys)
+                else None
+            )
+        receipt.resolved = True
+        self._active = self._queued.popleft() if self._queued else None
+        return (custom if custom is not None else choice_index), self._active
+
+    def resolve(
+        self,
+        request_id: str,
+        choice_index: int,
+        custom_answer: str | None = None,
+        *,
+        decision_source: str | None = None,
+    ) -> bool:
         with self._lock:
             request = self._active
-            if request is None or request.request_id != request_id:
+            if (
+                request is None
+                or request.request_id != request_id
+                or request._receipt.resolved
+                or request.future.done()
+            ):
                 return False
-            custom: str | None = None
-            if custom_answer is not None and str(custom_answer).strip():
-                # 自由文本回答仅对 ask_user 开放：其余权限请求的选项语义是
-                # 允许/拒绝/任务放行等选项无法由自由文本可靠映射，按取消处理
-                if request.function_name == "ask_user":
-                    custom = str(custom_answer).strip()
-                else:
-                    choice_index = CANCELLED_RESULT
-            else:
-                # choice_index 可能是 UI 层透传的任意值：无法解析为整数时与越界索引
-                # 一样按取消处理，绝不让 int() 的 ValueError 击穿持锁路径
-                try:
-                    choice_index = int(choice_index)
-                except (TypeError, ValueError):
-                    choice_index = CANCELLED_RESULT
-                # 越界索引统一按取消处理，避免调用方 KeyError / 语义不一致
-                if not 0 <= choice_index < len(request.options):
-                    choice_index = CANCELLED_RESULT
-            self._active = self._queued.popleft() if self._queued else None
-            next_request = self._active
+            result, next_request = self._finalize_active_locked(
+                request, choice_index, custom_answer, decision_source
+            )
 
         if not request.future.done():
-            request.future.set_result(custom if custom is not None else choice_index)
+            request.future.set_result(result)
         self._show_next(next_request)
         return True
 
-    def resolve_by_key(self, request_id: str, option_key: str) -> bool:
+    def resolve_by_key(
+        self,
+        request_id: str,
+        option_key: str,
+        *,
+        decision_source: str | None = None,
+    ) -> bool:
         with self._lock:
             request = self._active
-            if request is None or request.request_id != request_id:
+            if (
+                request is None
+                or request.request_id != request_id
+                or request._receipt.resolved
+                or request.future.done()
+            ):
                 return False
             try:
                 choice_index = request.option_keys.index(str(option_key))
             except ValueError:
                 return False
-        return self.resolve(request_id, choice_index)
+            result, next_request = self._finalize_active_locked(
+                request, choice_index, None, decision_source
+            )
+
+        if not request.future.done():
+            request.future.set_result(result)
+        self._show_next(next_request)
+        return True
 
     def cancel_turn(self, parent_turn_id: str) -> int:
         return self._cancel(lambda request: request.parent_turn_id == parent_turn_id)
@@ -228,6 +310,12 @@ class PermissionBroker:
             if self._active is None and self._queued:
                 self._active = self._queued.popleft()
             next_request = self._active
+            for request in cancelled:
+                if not request._receipt.resolved:
+                    request._receipt.cancelled = True
+                    request._receipt.source = None
+                    request._receipt.option_key = None
+                    request._receipt.resolved = True
 
         for request in cancelled:
             if not request.future.done():

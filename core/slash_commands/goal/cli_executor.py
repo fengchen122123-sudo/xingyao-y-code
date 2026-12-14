@@ -205,29 +205,29 @@ class CliGoalExecutor:
             reply = self._last_assistant_text(boundary)
         return RoundOutcome(status="completed", reply_text=reply)
 
-    def run_check(self, command: str) -> int:
-        """执行验证命令并返回退出码；任何异常一律返回 1（视为未达成）。
+    def run_check_result(
+        self,
+        command: str,
+        *,
+        cancel_event=None,
+        previous_failures=(),
+    ):
+        from core.slash_commands.goal.checks import run_check_command
 
-        为什么 shell=True：check 是用户写的一整条命令（`pytest -q`），不走 shell
-        就没法带参数与管道；为什么 cwd 用当前工作目录：CLI 的项目目录就是进程
-        cwd，相对路径的验证命令必须在那儿跑，否则结论恒为"未达成"。
-        """
         workdir = self._workdir or os.getcwd()
-        try:
-            completed = subprocess.run(
-                command,
-                shell=True,
-                cwd=workdir,
-                timeout=CHECK_TIMEOUT_SECONDS,
-                capture_output=True,
-            )
-        except Exception:
-            logger.warning("目标验证命令执行失败: %s", command, exc_info=True)
-            return 1
-        try:
-            return int(completed.returncode)
-        except (TypeError, ValueError):
-            return 1
+        return run_check_command(
+            command,
+            cwd=workdir,
+            timeout_seconds=CHECK_TIMEOUT_SECONDS,
+            cancel_event=cancel_event,
+            previous_failures=previous_failures,
+            runner=subprocess.run,
+        )
+
+    def run_check(self, command: str) -> int:
+        """执行验证命令并返回退出码；任何异常一律返回 1（视为未达成）。"""
+        res = self.run_check_result(command)
+        return 0 if res.status == "passed" else (res.exit_code if res.exit_code is not None else 1)
 
 
 # 任务书里写作 `_CliGoalExecutor`；真实类名与 GuiGoalExecutor 对齐（不带前导下划线，

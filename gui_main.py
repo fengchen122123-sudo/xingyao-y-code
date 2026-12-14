@@ -91,7 +91,7 @@ def _run_cli_entry(cli_main) -> int:
         sys.argv.pop(1)
 
     parser = argparse.ArgumentParser(
-        prog="ycode",
+        prog="xingyaocode",
         description="星瑶Code 终端 AI 编程助手",
         add_help=False,
     )
@@ -286,6 +286,12 @@ def _dispatch_ui_shell_argv() -> None:
 # 拉起的转换子进程，即使外层启动器（ycode.exe）再注入 --cli，也要先接住转换标志。
 _dispatch_office_convert_argv()
 _dispatch_ui_shell_argv()
+try:
+    from core.data_migration import bootstrap_user_data_dir as _bootstrap_user_data_dir
+
+    _bootstrap_user_data_dir()
+except Exception:
+    pass
 _dispatch_relay_config_argv()
 _dispatch_daemon_argv()
 _dispatch_cli_argv()
@@ -331,7 +337,9 @@ _CRASH_LOG_STREAM = None
 
 
 def _data_dir() -> Path:
-    return Path(os.environ.get("YCODE_DATA_DIR") or (Path.home() / ".ycode"))
+    from core.data_paths import get_data_dir
+
+    return get_data_dir()
 
 
 _HTTP_PORT_FROZEN = 42001
@@ -393,9 +401,7 @@ def _configure_runtime_logging():
         import logging
         from logging.handlers import RotatingFileHandler
 
-        log_dir = Path(
-            os.environ.get("YCODE_DATA_DIR") or (Path.home() / ".ycode")
-        ) / "logs"
+        log_dir = _data_dir() / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         target = log_dir / "gui-runtime.log"
 
@@ -631,8 +637,11 @@ def _is_ycode_vite_dev_server(url: str = "http://127.0.0.1:5173", timeout: float
         with urlopen(url, timeout=timeout) as resp:
             # 只读取前 8KB，避免大响应拖慢启动
             body = resp.read(8192).decode("utf-8", errors="ignore").lower()
-        # 使用应用专属标记；通用的 /@vite/client 不能证明页面属于 Y-CODE。
-        return '<meta name="application-name" content="y-code"' in body
+        # 使用应用专属标记；通用的 /@vite/client 不能证明页面属于星瑶Code。
+        return (
+            '<meta name="application-name" content="xingyaocode"' in body
+            or '<meta name="application-name" content="y-code"' in body
+        )
     except Exception:
         return False
 
@@ -1100,6 +1109,22 @@ def _audit_config_keys() -> None:
 
 
 def main():
+    try:
+        from core.data_migration import bootstrap_user_data_dir
+
+        migration_outcome = bootstrap_user_data_dir()
+    except Exception:
+        migration_outcome = None
+    if migration_outcome is not None and migration_outcome.block_writes:
+        msg = migration_outcome.notice or migration_outcome.detail or "用户数据目录需要人工处理，启动已暂停。"
+        try:
+            if sys.platform == "win32":
+                import ctypes
+
+                ctypes.windll.user32.MessageBoxW(None, msg, "星瑶Code · 数据迁移提示", 0x30 | 0x00040000)
+        except Exception:
+            pass
+        sys.exit(2)
     _configure_runtime_logging()
     if sys.platform == "win32":
         try:

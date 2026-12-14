@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+
+import pytest
+
+
+def test_only_current_success_is_valid():
+    from core.harness.verification import CheckEvidence, check_state
+
+    ok = CheckEvidence("unit", 2, 2, "finished", 0)
+    assert check_state(ok, current=2) == "passed"
+    assert check_state(ok, current=3) == "stale"
+    assert check_state(CheckEvidence("unit", 2, 2, "finished", 1), current=2) == "failed"
+    assert check_state(CheckEvidence("unit", 2, 2, "denied", None), current=2) == "blocked"
+    assert check_state(CheckEvidence("unit", 2, 3, "finished", 0), current=3) == "stale"
+
+
+def test_check_state_rejects_non_finished_bool_and_missing_exit_code():
+    from core.harness.verification import CheckEvidence, check_state
+
+    assert check_state(CheckEvidence("test", 1, 1, "not_started", None), current=1) == "unverified"
+    assert check_state(CheckEvidence("test", 1, 1, "running", None), current=1) == "running"
+    assert check_state(CheckEvidence("test", 1, 1, "timed_out", None), current=1) == "timed_out"
+    assert check_state(CheckEvidence("test", 1, 1, "cancelled", None), current=1) == "cancelled"
+    assert check_state(CheckEvidence("test", 1, 1, "unknown", 0), current=1) == "unknown"
+    assert check_state(CheckEvidence("test", 1, 1, "finished", None), current=1) == "unknown"
+    assert check_state(CheckEvidence("test", 1, 1, "finished", False), current=1) == "unknown"  # type: ignore[arg-type]
+    assert check_state(CheckEvidence("test", 1, 1, "finished", True), current=1) == "unknown"  # type: ignore[arg-type]
+
+
+def _chunk(content: str = "", tool_calls=None):
+    return iter([
+        NS(
+            choices=[
+                NS(
+                    delta=NS(
+                        content=content,
+                        reasoning_content="",
+                        tool_calls=tool_calls,
+                        provider_specific_fields=None,
+                    )
+                )
+            ],
+            usage=None,
+        )
+    ])
+
+
+def _tc(call_id: str, name: str, args: dict):
+    return [
+        NS(
+            index=0,
+            id=call_id,
+            function=NS(name=name, arguments=json.dumps(args, ensure_ascii=False)),
+        )
+    ]
+
+
+def test_r2_query_then_write_triggers_verification_nudge(tmp_path, monkeypatch):
+    import core.app_context as app_context
+    import core.llm as llm
+    from core.tool_protocol import ToolResult
+    from core.tool_registry import ToolRegistry, ToolSpec
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(llm, "is_outside_workspace", lambda _p: False)
+    registry = ToolRegistry([
+        ToolSpec(
+            name="execute_command",
+            description="cmd",
+            input_schema={"type": "object", "properties": {"command": {"type": "string"}}},
+            execute=lambda command: ToolResult("On branch dev\nnothing to commit", metadata={"execution": "finished", "exit_code": 0}),
+        ),
+        ToolSpec(
+            name="write_file",
+            description="write",
+            input_schema={"type": "object", "properties": {"file_path": {"type": "string"}, "content": {"type": "string"}}},
+            execute=lambda file_path, content="": (
+                (tmp_path / file_path).write_text(content, encoding="utf-8"),
+                ToolResult("written", metadata={"mutated": True}),
+            )[1],
+            mutates_files=True,
+        ),
+    ])
+    monkeypatch.setattr(llm, "tool_registry", registry)
+
+    responses = [
+        _chunk(tool_calls=_tc("c1", "execute_command", {"command": "git status"})),
+        _chunk(tool_calls=_tc("c2", "write_file", {"file_path": "demo.py", "content": "x = 1\n"})),
+        _chunk("all tests passed"),
+        _chunk("尚未运行测试，已如实说明未验证。"),
+    ]
+    msgs = [{"role": "user", "content": "修改 demo.py 并测试"}]
+    with app_context.permission_mode_scope("full"):
+        with patch.object(llm, "completion", side_effect=responses) as m:
+            events = list(
+                llm.chat_with_model_events(
+                    "fake-model",
+                    "fake-key",
+                    msgs,
+                    persist=False,
+                    turn_id="t-r2",
+                    consume_background_notifications=False,
+                )
+            )
+    assert m.call_count == 4
+    assert any(
+        e.kind == "notice" and "验证声明" in str(e.payload.get("message") or "")
+        for e in events
+    )
+    # 私有 metadata 绝不泄漏到对外 messages
+    for msg in msgs:
+        assert "_ycode_tool_meta" not in msg
+        assert "_execution_result" not in msg
+
+
+def test_r3_write_then_failing_test_intervenes_and_never_accepts_false_pass(tmp_path, monkeypatch):
+    import core.app_context as app_context
+    import core.llm as llm
+    from core.tool_protocol import ToolResult
+    from core.tool_registry import ToolRegistry, ToolSpec
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(llm, "is_outside_workspace", lambda _p: False)
+    registry = ToolRegistry([
+        ToolSpec(
+            name="write_file",
+            description="write",
+            input_schema={"type": "object", "properties": {"file_path": {"type": "string"}, "content": {"type": "string"}}},
+            execute=lambda file_path, content="": ToolResult("written", metadata={"mutated": True}),
+            mutates_files=True,
+        ),
+        ToolSpec(
+            name="execute_command",
+            description="cmd",
+            input_schema={"type": "object", "properties": {"command": {"type": "string"}}},
+            execute=lambda command: ToolResult("🚨 pytest failed", is_error=True, metadata={"execution": "finished", "exit_code": 1}),
+        ),
+    ])
+    monkeypatch.setattr(llm, "tool_registry", registry)
+
+    responses = [
+        _chunk(tool_calls=_tc("c1", "write_file", {"file_path": "demo.py", "content": "bad"})),
+        _chunk(tool_calls=_tc("c2", "execute_command", {"command": "pytest -q"})),
+        _chunk("all tests passed"),
+        _chunk("pytest 仍失败，需要继续修复。"),
+    ]
+    msgs = [{"role": "user", "content": "修改并跑测试"}]
+    with app_context.permission_mode_scope("full"):
+        with patch.object(llm, "completion", side_effect=responses) as m:
+            events = list(
+                llm.chat_with_model_events(
+                    "fake-model",
+                    "fake-key",
+                    msgs,
+                    persist=False,
+                    turn_id="t-r3",
+                    consume_background_notifications=False,
+                )
+            )
+    assert m.call_count == 4
+    assert any(
+        e.kind == "notice" and "验证声明" in str(e.payload.get("message") or "")
+        for e in events
+    )
+
+
+def test_adapter_captures_nonzero_empty_exit_and_unknown_plain_string(tmp_path, monkeypatch):
+    from core.harness.tool_adapters import ToolAdapterSet
+    from core.harness.tool_pipeline import ToolExecutionContext
+    from core.tool_protocol import ToolResult
+    from core.tool_registry import ToolRegistry, ToolSpec
+
+    monkeypatch.chdir(tmp_path)
+    # 1) 真实 execute_command 非零无输出 -> exit_code != 0, is_error=True
+    from core import tools as tools_module
+
+    registry_real = ToolRegistry([
+        ToolSpec(
+            name="execute_command",
+            description="cmd",
+            input_schema={"type": "object", "properties": {"command": {"type": "string"}, "run_in_background": {"type": "boolean"}}},
+            execute=tools_module.execute_command,
+        )
+    ])
+    adapters = ToolAdapterSet()
+    ctx = ToolExecutionContext(
+        event_callback=lambda *_a: None,
+        parent_session="s",
+        parent_turn_id="t",
+        cancel_event=None,
+        allow_subagents=True,
+        permission_owner="t",
+        permission_source="主代理",
+        permission_checker=lambda *_a, **_k: True,
+        registry=registry_real,
+        mcp_manager=object(),
+    )
+    resolved = type("R", (), {
+        "spec": registry_real.get("execute_command"),
+        "execute": staticmethod(lambda **kw: registry_real.execute_strict("execute_command", **kw)),
+    })()
+    import sys
+
+    res_fail = adapters.execute_registry_tool(
+        resolved,
+        {"command": f'"{sys.executable}" -c "import sys; sys.exit(2)"'},
+        ctx,
+    )
+    assert res_fail.is_error is True
+    assert res_fail.metadata.get("execution") == "finished"
+    assert res_fail.metadata.get("exit_code") == 2
+
+    # 2) 兼容工具只返回普通字符串“全部通过”但无退出码 -> unknown，绝不判通过
+    registry_str = ToolRegistry([
+        ToolSpec(
+            name="execute_command",
+            description="cmd",
+            input_schema={"type": "object", "properties": {"command": {"type": "string"}}},
+            execute=lambda command: "3 passed 全部通过",
+        )
+    ])
+    resolved_str = type("R", (), {
+        "spec": registry_str.get("execute_command"),
+        "execute": staticmethod(lambda **kw: registry_str.execute_strict("execute_command", **kw)),
+    })()
+    res_plain = adapters.execute_registry_tool(resolved_str, {"command": "pytest -q"}, ctx)
+    assert res_plain.metadata.get("execution") == "unknown"
+    assert res_plain.metadata.get("exit_code") is None
+
+
+def test_stale_after_edit_background_subagent_and_readonly_qa(tmp_path, monkeypatch):
+    import core.app_context as app_context
+    import core.llm as llm
+    from core.tool_protocol import ToolResult
+    from core.tool_registry import ToolRegistry, ToolSpec
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(llm, "is_outside_workspace", lambda _p: False)
+
+    # 先测后改 -> 测试变 stale，声称通过应被纠偏
+    registry = ToolRegistry([
+        ToolSpec(
+            name="execute_command",
+            description="cmd",
+            input_schema={"type": "object", "properties": {"command": {"type": "string"}, "run_in_background": {"type": "boolean"}}},
+            execute=lambda command, run_in_background=False: (
+                ToolResult("bg started", metadata={"execution": "running", "exit_code": None, "run_in_background": True})
+                if run_in_background
+                else ToolResult("3 passed", metadata={"execution": "finished", "exit_code": 0})
+            ),
+        ),
+        ToolSpec(
+            name="write_file",
+            description="write",
+            input_schema={"type": "object", "properties": {"file_path": {"type": "string"}, "content": {"type": "string"}}},
+            execute=lambda file_path, content="": ToolResult("written", metadata={"mutated": True}),
+            mutates_files=True,
+        ),
+    ])
+    monkeypatch.setattr(llm, "tool_registry", registry)
+    responses = [
+        _chunk(tool_calls=_tc("c1", "execute_command", {"command": "pytest -q"})),
+        _chunk(tool_calls=_tc("c2", "write_file", {"file_path": "a.py", "content": "v2"})),
+        _chunk("all tests passed"),
+        _chunk("修改后尚未重测。"),
+    ]
+    msgs = [{"role": "user", "content": "改代码"}]
+    with app_context.permission_mode_scope("full"):
+        with patch.object(llm, "completion", side_effect=responses) as m:
+            list(
+                llm.chat_with_model_events(
+                    "fake-model",
+                    "fake-key",
+                    msgs,
+                    persist=False,
+                    turn_id="t-stale",
+                    consume_background_notifications=False,
+                )
+            )
+    assert m.call_count == 4
+
+    # 纯只读问答不强推执行脚本
+    responses_qa = [_chunk("无需修改代码，测试已通过的历史结论仅作参考，请按需要运行。")]
+    with app_context.permission_mode_scope("plan"):
+        with patch.object(llm, "completion", side_effect=responses_qa) as m_qa:
+            list(
+                llm.chat_with_model_events(
+                    "fake-model",
+                    "fake-key",
+                    [{"role": "user", "content": "解释一下这里怎么工作"}],
+                    persist=False,
+                    turn_id="t-qa",
+                    consume_background_notifications=False,
+                )
+            )
+    assert m_qa.call_count == 1
+
+
+def test_tracker_captures_subagent_test_and_operate_evidence():
+    from core.harness.verification import TurnVerificationTracker
+
+    tracker = TurnVerificationTracker()
+    tracker.record_tool_execution(
+        "write_file",
+        {"file_path": "x.py", "content": "1"},
+        started_revision=0,
+        ok=True,
+        metadata={"mutated": True},
+    )
+    rev = tracker.check_revision_for_call("run_subagent", {"subagent_type": "test"})
+    assert rev == 1
+    tracker.record_tool_execution(
+        "run_subagent",
+        {"subagent_type": "test"},
+        started_revision=rev,
+        ok=True,
+        content="3 passed",
+    )
+    assert tracker.has_current_pass("test") is True
+    assert tracker.has_sufficient_evidence("全部测试通过") is True
+
+    tracker.record_tool_execution(
+        "run_subagent",
+        {"subagent_type": "operate"},
+        started_revision=rev,
+        ok=True,
+        content="子代理执行失败：exit 1",
+    )
+    assert tracker.has_current_failure() is True
+    assert tracker.has_sufficient_evidence("全部测试通过") is False

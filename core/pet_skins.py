@@ -10,9 +10,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+from core.data_paths import get_data_dir
+
 BUILTIN_SKIN_ID = "xingyao"
 
-USER_SKIN_DIR: Path = Path.home() / ".ycode" / "pets"
+USER_SKIN_DIR: Path = get_data_dir() / "pets"
 
 # 内置星瑶的展示信息写死在代码里：它是产品的一部分，不该由配置文件决定
 # （否则用户改坏 config.json 会把"星瑶"这个名字也一起弄丢）。

@@ -27,10 +27,9 @@ def _store_path():
         )
     except Exception:
         import os
-        from pathlib import Path
+        from core.data_paths import get_data_dir_str
 
-        data_dir = os.environ.get("YCODE_DATA_DIR") or os.path.join(str(Path.home()), ".ycode")
-        return os.path.join(data_dir, "disclaimer_consent.json")
+        return os.path.join(get_data_dir_str(), "disclaimer_consent.json")
 
 
 def is_disclaimer_version_accepted(

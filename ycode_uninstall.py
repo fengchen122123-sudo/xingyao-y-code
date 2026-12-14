@@ -14,10 +14,11 @@ from installer_common import (
 )
 
 
+from core.data_paths import get_data_dir_str
+
+
 def _resolve_ycode_data_dir():
-    return os.environ.get("YCODE_DATA_DIR") or os.path.join(
-        os.path.expanduser("~"), ".ycode"
-    )
+    return get_data_dir_str()
 
 
 def _has_reparse_component(path):
@@ -32,8 +33,10 @@ def _has_reparse_component(path):
 
 
 def _verify_ycode_install_dir(install_dir):
-    exe_path = os.path.join(install_dir, "Y-code.exe")
-    if not os.path.isfile(exe_path):
+    if not any(
+        os.path.isfile(os.path.join(install_dir, exe_name))
+        for exe_name in ("XingYaoCode-Desktop.exe", "Y-code.exe")
+    ):
         return False
     if _registry_marker_matches(install_dir):
         return True
@@ -46,10 +49,10 @@ def _verify_ycode_install_dir(install_dir):
     if not content:
         return False
     lowered = content.lower()
-    if "y-code" in lowered or "ycode" in lowered:
+    if "xingyaocode" in lowered or "y-code" in lowered or "ycode" in lowered:
         return True
     # 宽松兜底：构建流程 build_release.py 生成的 version.txt 是纯版本号
-    # （无 "Y-code" 字样，如 "1.1.52"），存在且非空即视为合法 Y-code 版本标识。
+    # （无品牌字样，如 "1.1.52"），存在且非空即视为合法版本标识。
     return True
 
 def _registry_marker_matches(install_dir):
@@ -72,9 +75,8 @@ def _registry_marker_matches(install_dir):
 # 卸载注册表项（完整版入口 + 独立 CLI 入口 + 旧版 TUI 命名兼容清理，都尝试移除；
 # "Y-code-TUI" 是兼容旧版安装的历史数据，不属于代码中的界面命名）
 UNINSTALL_KEY_NAMES = ("Y-code", "Y-code-CLI", "Y-code-TUI")
-# 桌面快捷方式（新品牌名「星瑶code」+ GUI 版旧命名 + CLI 版 + 旧版 TUI 命名兼容清理，
-# 老用户桌面上遗留的旧命名快捷方式仍要能一并清掉）
-SHORTCUT_NAMES = ("星瑶code.lnk", "Y-code.lnk", "Y-code CLI.lnk", "Y-code TUI.lnk")
+# 桌面快捷方式（新品牌名「星瑶Code」+ 历史大小写「星瑶code」+ GUI/CLI/TUI 旧命名兼容清理）
+SHORTCUT_NAMES = ("星瑶Code.lnk", "星瑶code.lnk", "Y-code.lnk", "Y-code CLI.lnk", "Y-code TUI.lnk")
 
 
 def detect_scope_for_install(install_dir, log=print):
@@ -118,7 +120,7 @@ def _remove_path_entry(hive, key_path, value_name, install_dir, log):
         try:
             current_path, reg_type = winreg.QueryValueEx(key, value_name)
         except FileNotFoundError:
-            log("ℹ 环境变量 PATH 中未找到 Y-code 路径。")
+            log("ℹ 环境变量 PATH 中未找到 星瑶Code 路径。")
             return
 
         # 修复 M48：比对前双方都做规范化（展开 %VAR%、解析符号链接、
@@ -137,13 +139,13 @@ def _remove_path_entry(hive, key_path, value_name, install_dir, log):
         parts = [p for p in current_path.split(";") if p]
         new_parts = [p for p in parts if _normalize_entry(p) != target]
         if len(new_parts) == len(parts):
-            log("ℹ 环境变量 PATH 中未找到 Y-code 路径。")
+            log("ℹ 环境变量 PATH 中未找到 星瑶Code 路径。")
             return
 
         winreg.SetValueEx(key, value_name, 0, reg_type, ";".join(new_parts))
 
     broadcast_environment_change()
-    log("✔ 已从环境变量 PATH 中移除 Y-code 路径。")
+    log("✔ 已从环境变量 PATH 中移除 星瑶Code 路径。")
 
 
 def remove_from_user_path(install_dir, log=print):
@@ -262,25 +264,25 @@ def run_uninstall(install_dir, scope="user", delete_config=False,
         else:
             log(f"ℹ 未找到用户配置文件夹（{ycode_user_dir}），跳过。")
     else:
-        log("ℹ 保留用户配置与历史会话（~/.ycode）。")
+        log("ℹ 保留用户配置与历史会话（~/.xingyaocode）。")
     progress(70.0)
 
-    # 5. 清理程序文件：顶层 Y-code.exe / ycode.exe 与 _internal / CLI 子目录
+    # 5. 清理程序文件：顶层 XingYaoCode-Desktop.exe / xingyaocode.exe / Y-code.exe / ycode.exe 与 _internal / CLI 子目录
     #    （ycode_uninstall.exe 自身在向导退出后由自销毁流程删除）
-    #    修复 #1：rmtree _internal/cli 前强制验证该目录确为 Y-code 安装目录
-    #    （Y-code.exe + _internal/version.txt 含 Y-code 标识），验证失败即中止，
+    #    修复 #1：rmtree _internal/cli 前强制验证该目录确为 星瑶Code 安装目录
+    #    （主程序 EXE + _internal/version.txt），验证失败即中止，
     #    绝不执行 rmtree——防止卸载器被误复制/误指向其他目录时递归删除无关数据。
     log("🧹 正在清理程序文件...")
     if not _verify_ycode_install_dir(install_dir):
-        log(f"🚨 安全校验失败：{install_dir} 不是有效的 Y-code 安装目录"
-            "（缺少 Y-code.exe 或 _internal/version.txt 中无 Y-code 版本标识），"
+        log(f"🚨 安全校验失败：{install_dir} 不是有效的 星瑶Code 安装目录"
+            "（缺少 XingYaoCode-Desktop.exe / Y-code.exe 或 _internal/version.txt 版本标识），"
             "已中止程序文件清理，不会删除任何目录。")
         return {
             "install_dir": install_dir,
             "scope": scope,
             "deleted_config": deleted_config,
         }
-    for rel_file in ("Y-code.exe", "ycode.exe"):
+    for rel_file in ("XingYaoCode-Desktop.exe", "xingyaocode.exe", "Y-code.exe", "ycode.exe"):
         target = os.path.join(install_dir, rel_file)
         if os.path.exists(target):
             try:
@@ -392,7 +394,7 @@ class UninstallWizard(tk.Tk):
         self._ui_queue = queue.Queue()
         self.uninstall_done = False
 
-        self.title("Y-code 卸载")
+        self.title("星瑶Code 卸载")
         self.resizable(False, False)
         self.configure(bg=COLOR_CONTENT)
         self._center_window()
@@ -474,7 +476,7 @@ class UninstallWizard(tk.Tk):
         bottom.pack(side="bottom", fill="x")
         bottom.pack_propagate(False)
         tk.Frame(bottom, bg=COLOR_SEP, height=1).pack(fill="x")
-        tk.Label(bottom, text=f"Y-code {self.version}", font=FONT_VERSION,
+        tk.Label(bottom, text=f"星瑶Code {self.version}", font=FONT_VERSION,
                  fg=COLOR_TEXT_DIM, bg=COLOR_CONTENT).pack(side="left", padx=14)
         self._btn_cancel = ttk.Button(bottom, text="取消(C)", command=self.destroy, width=10)
         self._btn_next = ttk.Button(bottom, text="下一步(N) >", command=self._go_next, width=13)
@@ -495,10 +497,10 @@ class UninstallWizard(tk.Tk):
         self._build_finish_page()
 
     _BANNERS = {
-        "welcome": ("欢迎使用 Y-code 卸载向导", "本向导将引导您完成 Y-code 的卸载"),
+        "welcome": ("欢迎使用 星瑶Code 卸载向导", "本向导将引导您完成 星瑶Code 的卸载"),
         "options": ("卸载选项", "选择是否同时删除用户配置与历史会话"),
-        "uninstalling": ("正在卸载", "Y-code 正在卸载，请等候。"),
-        "finish": ("卸载完成", "Y-code 卸载向导已结束"),
+        "uninstalling": ("正在卸载", "星瑶Code 正在卸载，请等候。"),
+        "finish": ("卸载完成", "星瑶Code 卸载向导已结束"),
     }
 
     def show_page(self, name):
@@ -555,12 +557,12 @@ class UninstallWizard(tk.Tk):
 
     def _build_welcome_page(self):
         page = self._page("welcome")
-        self._label(page, "Y-code 星瑶", FONT_TITLE).place(relx=0.5, y=110, anchor="center")
+        self._label(page, "星瑶Code (XingYaoCode)", FONT_TITLE).place(relx=0.5, y=110, anchor="center")
         self._label(page, f"AI 编程助手   v{self.version}", FONT_PAGE_SUB,
                     COLOR_TEXT_DIM).place(relx=0.5, y=142, anchor="center")
         self._label(
             page,
-            "本向导将从您的电脑上卸载 Y-code（含图形界面版与命令行版），\n"
+            "本向导将从您的电脑上卸载 星瑶Code（含图形界面版与命令行版），\n"
             "删除桌面快捷方式、环境变量与“应用和功能”注册信息。",
             FONT_TEXT, justify="center",
         ).place(relx=0.5, y=215, anchor="center")
@@ -662,11 +664,11 @@ class UninstallWizard(tk.Tk):
     def _show_finish(self, result):
         self.uninstall_done = True
         self._set_progress(100.0)
-        detail = f"已从 {result['install_dir']} 卸载 Y-code。"
+        detail = f"已从 {result['install_dir']} 卸载 星瑶Code。"
         if result["deleted_config"]:
             detail += "\n用户配置与历史会话已一并删除。"
         else:
-            detail += "\n用户配置与历史会话已保留（~/.ycode）。"
+            detail += "\n用户配置与历史会话已保留（~/.xingyaocode）。"
         self._finish_detail.configure(text=detail)
         self._finish_hint.configure(
             text="单击“完成(F)”退出卸载向导，\n向导退出后将自动清理卸载程序自身与安装目录残留。")
@@ -706,7 +708,7 @@ def main():
         _root = _tk.Tk()
         _root.withdraw()
         _mb.showwarning(
-            "Y-code 卸载",
+            "星瑶Code 卸载",
             "卸载该安装需要管理员权限。\n您可以在 UAC 弹窗中选择“是”重试。",
         )
         _root.destroy()

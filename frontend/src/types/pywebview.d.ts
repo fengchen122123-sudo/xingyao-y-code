@@ -597,6 +597,13 @@ export interface HookInfo {
   disabled?: boolean;
 }
 
+export interface AutomationArchivePolicy {
+  kind: 'archive_expired_sessions';
+  days: number;
+  scope: 'visible_page' | 'all';
+  confirmed: boolean;
+}
+
 export interface AutomationTaskInfo {
   id: string;
   name: string;
@@ -620,6 +627,7 @@ export interface AutomationTaskInfo {
   scheduled_run_count?: number;
   status?: 'active' | 'completed';
   remaining_runs?: number | null;
+  archive_policy?: AutomationArchivePolicy | null;
 }
 
 export interface AutomationRunInfo {
@@ -634,6 +642,8 @@ export interface AutomationRunInfo {
   queued_at: string;
   started_at?: string | null;
   finished_at?: string | null;
+  outcome?: 'verified' | 'partial' | 'blocked' | 'failed' | 'unverified' | string | null;
+  outcome_summary?: string | null;
 }
 
 export interface WorkflowArgDecl {

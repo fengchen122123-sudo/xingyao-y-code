@@ -168,8 +168,9 @@ def test_long_text_is_clipped_to_200(ycode_dir):
         "lessons": [{"slug": "long-lesson", "scene": long_text, "how": long_text}],
         "self_notes": [long_text],
     }
+    assert store.get_growth_settings()["rules_enabled"] is True
     counts = learning.apply_learning(result, uid="alice")
-    assert counts == {"user_facts": 3, "lessons": 1, "self_notes": 1}
+    assert counts == {"user_facts": 3, "lessons": 1, "self_notes": 1, "rules": 0}
 
     profile = store.get_user_profile("alice")
     assert len(profile["title"]) == 200
@@ -183,6 +184,33 @@ def test_long_text_is_clipped_to_200(ycode_dir):
     growth_log = store.get_self_model()["growth_log"]
     assert growth_log
     assert all(len(entry["note"]) <= 200 for entry in growth_log)
+
+
+def test_apply_learning_respects_rules_enabled_toggle_and_clipping(ycode_dir):
+    long_text = "超" * 300
+    result = {
+        "user_facts": [{"kind": "preference", "text": long_text}],
+        "lessons": [{"slug": "clip-toggle", "scene": long_text, "how": long_text}],
+        "self_notes": [long_text],
+        "rules": [{"kind": "prompt", "scope": "global", "must": "先跑测试", "why": "防回归"}],
+    }
+
+    store.save_growth_settings(rules_enabled=False)
+    counts_off = learning.apply_learning(result, uid="bob")
+    assert counts_off == {"user_facts": 1, "lessons": 1, "self_notes": 1}
+    assert "rules" not in counts_off
+
+    profile = store.get_user_profile("bob")
+    assert all(len(item) <= 200 for item in profile["preferences"])
+    lesson = store.iter_lessons()[0]
+    assert len(lesson["scene"]) <= 200
+    assert len(lesson["how"]) <= 200
+
+    store.save_growth_settings(rules_enabled=True)
+    counts_on = learning.apply_learning(
+        {"user_facts": [], "lessons": [], "self_notes": []}, uid="bob"
+    )
+    assert counts_on == {"user_facts": 0, "lessons": 0, "self_notes": 0, "rules": 0}
 
 
 def test_apply_learning_keeps_new_note_when_growth_log_full(ycode_dir):

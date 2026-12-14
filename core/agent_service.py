@@ -529,6 +529,12 @@ def strip_context_suffix(content):
             text = text[:idx]
             changed = True
             continue
+        marker = "\n\n【跨压缩交接上下文】"
+        idx = text.rfind(marker)
+        if idx != -1:
+            text = text[:idx]
+            changed = True
+            continue
     return text
 
 
@@ -1237,6 +1243,22 @@ def prepare_turn_messages(
     except Exception:
         logger.warning("引用对话块构建失败，已跳过", exc_info=True)
         ref_block = ""
+    try:
+        from core.harness.experiments import is_experiment_enabled
+
+        if not is_secretary_turn and is_experiment_enabled("handoff"):
+            from core.harness.handoff import build_handoff_note_for_session
+
+            handoff_note = build_handoff_note_for_session(
+                manager,
+                session_name,
+                workspace=runtime.working_dir,
+                permission_mode=permission_mode,
+            )
+            if handoff_note:
+                summary_msg = f"{summary_msg}\n\n{handoff_note}".strip() if summary_msg else handoff_note
+    except Exception:
+        logger.debug("跨压缩交接上下文注入失败（已忽略）", exc_info=True)
     suffix_injected = _append_context_suffix_to_last_user(
         history, dynamic_prompt, summary_msg, time_note, manager, session_name,
         ref_block=ref_block,

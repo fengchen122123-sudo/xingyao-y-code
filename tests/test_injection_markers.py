@@ -125,6 +125,7 @@ def test_system_injected_prefixes_frozen():
         "本回合已连续执行多步操作，仍未建立任务计划。",
         "请汇总所有后台子代理任务的结果并告诉我",
         "有一个后台命令任务执行完毕",
+        "远程节点任务已返回结果",
     )
 
 
@@ -132,6 +133,7 @@ def test_all_generation_points_are_registered():
     import core.llm as llm
     import core.llm_execution as llm_execution
     from core.hooks.lifecycle import contexts_to_messages
+    from core.injection_markers import LAN_PEER_SUMMARY_INJECTION_PREFIX
     from core.tools import SubagentManager
 
     assert is_system_injected_user_text(llm._ORCHESTRATION_NUDGE_TEXT) is True
@@ -163,6 +165,10 @@ def test_all_generation_points_are_registered():
     assert is_system_injected_user_text(
         gui_bridge._BG_COMMAND_SUMMARY_PROMPT
     ) is True
+    for status_zh in ("已完成", "等待权限确认", "执行失败"):
+        assert is_system_injected_user_text(
+            f"{LAN_PEER_SUMMARY_INJECTION_PREFIX}（状态：{status_zh}）。\n- 节点：node-a"
+        ) is True
 
 
 @pytest.mark.parametrize(
@@ -192,6 +198,16 @@ def test_all_generation_points_are_registered():
         "但已被用户取消的任务不要接手或重试，如实说明即可。",
         "有一个后台命令任务执行完毕，请用一句话简短总结它的结果"
         "（成功/失败 + 关键信息，不要复述命令本身）。\n命令: python a.py\n退出码: 0",
+        "远程节点任务已返回结果（状态：已完成）。\n- 节点：mac-mini",
+        "   远程节点任务已返回结果（状态：等待权限确认）。",
+        "你声称已完成验证，但当前版本的检查未通过，请先修复。",
+        "  你声称已完成验证，但当前版本的检查未通过",
+        "你声称已完成验证，但当前版本的检查未获批准，请重跑验证。",
+        "  你声称已完成验证，但当前版本的检查未获批准",
+        "【循环纠偏建议】\n不要重复同样的失败命令。",
+        "  【循环纠偏建议】换一个方案",
+        "【跨压缩交接上下文】\n当前目标：完成迁移。",
+        "\n  【跨压缩交接上下文】目标列表",
     ],
 )
 def test_system_injected_user_text_detected(text):
@@ -205,6 +221,11 @@ def test_system_injected_user_text_detected(text):
         "今天的任务清单：写周报、改bug",
         "工具已经执行完毕之后记得提醒我复盘",
         "计划尚未执行完毕的时候要怎么办？",
+        "为什么会显示远程节点任务已返回结果这段话？",
+        "为什么提示：你声称已完成验证，但当前版本的检查未通过",
+        "请问：你声称已完成验证，但当前版本的检查未获批准是什么意思",
+        "帮我解释【循环纠偏建议】的含义",
+        "关于【跨压缩交接上下文】怎么工作",
         "",
         "   ",
         None,

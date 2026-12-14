@@ -19,7 +19,9 @@ _DAEMON_INFO_FILENAME = "daemon.json"
 
 
 def _data_dir() -> Path:
-    return Path(os.environ.get("YCODE_DATA_DIR") or (Path.home() / ".ycode"))
+    from core.data_paths import get_data_dir
+
+    return get_data_dir()
 
 
 def daemon_info_path() -> Path:
@@ -219,7 +221,7 @@ def run_daemon(
         prewarm_runtime()
     except Exception:
         pass
-    logger.info("Y-CODE Daemon 已就绪: %s (PID=%s)", gw.base_url(), os.getpid())
+    logger.info("星瑶Code Daemon 已就绪: %s (PID=%s)", gw.base_url(), os.getpid())
 
     prev_sigint = None
     prev_sigterm = None

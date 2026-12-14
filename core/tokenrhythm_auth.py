@@ -37,9 +37,9 @@ _SESSION_HEALTH_TTL = 60.0
 
 
 def _tokenrhythm_secret_dir() -> Path:
-    env_dir = os.environ.get("YCODE_DATA_DIR")
-    root = Path(env_dir) if env_dir and str(env_dir).strip() else Path.home() / ".ycode"
-    return root / "secrets"
+    from core.data_paths import get_data_dir
+
+    return get_data_dir() / "secrets"
 
 
 _TR_SECRET_DIR = _tokenrhythm_secret_dir()

@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import shutil
+import sys
 import threading
 import time
 import traceback
@@ -493,10 +494,15 @@ def _read_json_with_backup(path, default=None):
         _log_warning("%s 读取失败且没有可用备份，本次不覆盖原文件", os.path.basename(path))
         return default
 
-YCODE_DIR = os.environ.get("YCODE_DATA_DIR") or os.path.join(
-    os.path.expanduser("~"), ".ycode"
-)
-os.makedirs(YCODE_DIR, exist_ok=True)
+from core.data_migration import bootstrap_user_data_dir
+from core.data_paths import get_data_dir_str
+
+_MIGRATION_OUTCOME = bootstrap_user_data_dir()
+YCODE_DIR = os.fspath(_MIGRATION_OUTCOME.active_dir) if _MIGRATION_OUTCOME else get_data_dir_str()
+XINGYAOCODE_DIR = YCODE_DIR
+DATA_DIR = YCODE_DIR
+if not (_MIGRATION_OUTCOME and _MIGRATION_OUTCOME.block_writes):
+    os.makedirs(YCODE_DIR, exist_ok=True)
 
 _CONFIG_FILE = os.path.join(YCODE_DIR, "config.json")
 DB_FILE = os.path.join(YCODE_DIR, "ycode.db")
@@ -543,51 +549,58 @@ CLOUD_RELAY_DEVICE_ID_DEFAULT = ""
 # 上一次签发的远端票（加密存储）：桌面重启后继续复用，避免自动换票把手机踢下线
 CLOUD_RELAY_REMOTE_TICKET_KEY = "cloud_relay_remote_ticket"
 
-if not os.path.exists(_CONFIG_FILE):
-    default_config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
-    if os.path.exists(default_config_path):
-        try:
-            shutil.copy(default_config_path, _CONFIG_FILE)
-            # 源码目录遗留的 config.json 会被复制为用户配置，必须留下日志而非静默搬运
-            _log_warning("已从源码目录 %s 复制初始配置到 %s", default_config_path, _CONFIG_FILE)
-        except Exception:
-            pass
-    if not os.path.exists(_CONFIG_FILE):
+if not (_MIGRATION_OUTCOME and _MIGRATION_OUTCOME.block_writes) and not os.path.exists(_CONFIG_FILE):
+    if getattr(sys, "frozen", False):
         try:
             with open(_CONFIG_FILE, "w", encoding="utf-8") as f:
-                default_data = {
-                    "active_model_id": "ds-v4-pro",
-                    "command_shell": "auto",
-                    "providers": [
-                        {
-                            "id": "deepseek-provider",
-                            "name": "深度求索",
-                            "base_url": "https://api.deepseek.com",
-                            "api_key": "",
-                            "protocol": "openai",
-                            "preset_id": "deepseek",
-                            "models": [
-                                {
-                                    "id": "ds-v4-pro",
-                                    "name": "deepseek-v4-pro",
-                                    "litellm_model": "openai/deepseek-v4-pro",
-                                    "context_window": 1000000,
-                                    "supports_vision": False
-                                },
-                                {
-                                    "id": "ds-flash",
-                                    "name": "deepseek-flash",
-                                    "litellm_model": "openai/deepseek-flash",
-                                    "context_window": 1000000,
-                                    "supports_vision": True
-                                }
-                            ]
-                        }
-                    ]
-                }
-                json.dump(default_data, f, indent=2, ensure_ascii=False)
+                json.dump({"active_model_id": None, "providers": []}, f, indent=2, ensure_ascii=False)
         except Exception:
             pass
+    else:
+        default_config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+        if os.path.exists(default_config_path):
+            try:
+                shutil.copy(default_config_path, _CONFIG_FILE)
+                # 源码目录遗留的 config.json 会被复制为用户配置，必须留下日志而非静默搬运
+                _log_warning("已从源码目录 %s 复制初始配置到 %s", default_config_path, _CONFIG_FILE)
+            except Exception:
+                pass
+        if not os.path.exists(_CONFIG_FILE):
+            try:
+                with open(_CONFIG_FILE, "w", encoding="utf-8") as f:
+                    default_data = {
+                        "active_model_id": "ds-v4-pro",
+                        "command_shell": "auto",
+                        "providers": [
+                            {
+                                "id": "deepseek-provider",
+                                "name": "深度求索",
+                                "base_url": "https://api.deepseek.com",
+                                "api_key": "",
+                                "protocol": "openai",
+                                "preset_id": "deepseek",
+                                "models": [
+                                    {
+                                        "id": "ds-v4-pro",
+                                        "name": "deepseek-v4-pro",
+                                        "litellm_model": "openai/deepseek-v4-pro",
+                                        "context_window": 1000000,
+                                        "supports_vision": False
+                                    },
+                                    {
+                                        "id": "ds-flash",
+                                        "name": "deepseek-flash",
+                                        "litellm_model": "openai/deepseek-flash",
+                                        "context_window": 1000000,
+                                        "supports_vision": True
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                    json.dump(default_data, f, indent=2, ensure_ascii=False)
+            except Exception:
+                pass
 
 def _deep_merge(base, overlay):
     if isinstance(base, dict) and isinstance(overlay, dict):
@@ -870,9 +883,13 @@ KNOWN_CONFIG_KEYS = frozenset({
     "strict_config",
     "route_request_overrides", "cache_keepalive_routes", "deepseek_cache_routes",
     "cache_keepalive_evidence_gate", "cache_affinity_lanes",
+    "harness_experiments",
 })
 
 KNOWN_NESTED_CONFIG_KEYS = {
+    "harness_experiments": frozenset({
+        "ui_acceptance", "independent_review", "handoff", "tool_discovery",
+    }),
     "secondary_model_roles": frozenset({"vision", "compression", "subagent"}),
     "resume": frozenset({"enabled"}),
     "image_compression": frozenset({"max_edge", "quality", "max_output_bytes"}),

@@ -6776,6 +6776,11 @@ navItems: [] as Array<{ id: number; preview: string }>,
         if (run && run.task_id) {
           const list = this.automationRuns[run.task_id] || [];
           const idx = list.findIndex(r => r.id === run.id);
+          const terminal = new Set(['completed', 'cancelled', 'error', 'skipped', 'interrupted']);
+          const active = new Set(['queued', 'running']);
+          if (idx >= 0 && terminal.has(list[idx].status) && active.has(run.status)) {
+            return;
+          }
           const next = idx >= 0 ? list.map(r => (r.id === run.id ? run : r)) : [run, ...list];
           this.automationRuns = { ...this.automationRuns, [run.task_id]: next.slice(0, 50) };
         }

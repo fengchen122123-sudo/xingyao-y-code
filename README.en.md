@@ -2,7 +2,7 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
 [![Version 1.4.10](https://img.shields.io/badge/Version-1.4.10-green.svg)](core/version.py)
 
-# Xingyao (Y-code)
+# 星瑶Code (XingYaoCode)
 
 English | [中文](README.md)
 
@@ -116,7 +116,7 @@ python -m pip install -e .
 
 Recommended approach: after launching, use the GUI model page's "Add provider" (or CLI `/models`) to pick a provider from the preset catalog and enter your API key — no manual file editing required.
 
-For manual setup, copy [config.example.json](config.example.json) into your user data directory as `config.json` and fill in the model configuration. The directory defaults to `~/.ycode/` and can be set with `YCODE_DATA_DIR`. Here is an example model configuration.
+For manual setup, copy [config.example.json](config.example.json) into your user data directory as `config.json` and fill in the model configuration. The directory defaults to `~/.xingyaocode/` (legacy `~/.ycode/` is transactionally auto-migrated on first launch) and can be overridden with `XINGYAOCODE_DATA_DIR` / `YCODE_DATA_DIR`. Here is an example model configuration.
 
 ```json
 {
@@ -236,7 +236,7 @@ venv\Scripts\python build_release.py --rebuild-frontend
 venv\Scripts\python build_release.py --setup-only
 ```
 
-The executables are `dist/ycode/Y-code.exe` (GUI) and `dist/ycode/ycode.exe` (CLI). The installers are `XingYaoCode-{version}.exe` and `Y-code-cli-{version}.exe` under `dist/`. See the [Windows build guide](docs/BUILD.md).
+The executables are `dist/ycode/XingYaoCode-Desktop.exe` (GUI), `dist/ycode/xingyaocode.exe` (CLI), and `dist/ycode/ycode.exe` (CLI compatibility alias). The installers are `XingYaoCode-{version}.exe` and `XingYaoCode-CLI-{version}.exe` under `dist/`. See the [Windows build guide](docs/BUILD.md).
 
 ## 📦 Install and Uninstall (Windows)
 
@@ -248,18 +248,18 @@ The release artifacts are built with **Inno Setup 6** (`lzma2/max` solid compres
 
 | Option | Install location | Privileges | Uninstall registry | PATH | Shortcuts |
 |------|---------|------|-----------|------|---------|
-| Install for me only (recommended) | `%LOCALAPPDATA%\Programs\Y-code` | No admin required | HKCU | User PATH | Personal desktop & Start Menu |
-| Install for all users | `%ProgramFiles%\Y-code` | Admin required (auto UAC elevation) | HKLM | System PATH | Public desktop & Start Menu |
+| Install for me only (recommended) | `%LOCALAPPDATA%\Programs\XingYaoCode` | No admin required | HKCU | User PATH | Personal desktop & Start Menu |
+| Install for all users | `%ProgramFiles%\XingYaoCode` | Admin required (auto UAC elevation) | HKLM | System PATH | Public desktop & Start Menu |
 
-- **Optional tasks**: Install the CLI (`ycode` command) and create a desktop shortcut; Start Menu shortcuts are always created.
-- **Upgrade compatibility**: Gracefully closes running `Y-code` / `ycode` processes before install or uninstall, atomically seeds `~/.ycode/config.json` without overwriting existing settings, and cleans up legacy shortcuts and uninstall registry entries left by earlier tkinter installers.
+- **Optional tasks**: Install the CLI (`xingyaocode` / `ycode` commands) and create a desktop shortcut; Start Menu shortcuts are always created.
+- **Upgrade & migration**: Gracefully closes running `XingYaoCode-Desktop` / `xingyaocode` / `Y-code` / `ycode` processes before install or uninstall, does not pre-seed user directories during installation, automatically migrates `~/.ycode` to `~/.xingyaocode` transactionally on the current user's first normal launch, and cleans up legacy shortcuts and uninstall registry entries left by earlier installers.
 
 ### Uninstall
 
 Uninstall from "Windows Settings → Apps → Installed apps → 星瑶Code" (or the Start Menu "卸载 星瑶Code" entry):
 
 - Cleanly removes installed files, shortcuts, and installer-managed `PATH` entries using the Inno Setup uninstall manifest.
-- Keeps `~/.ycode` user configuration and session history intact so a reinstall can resume.
+- Keeps `~/.xingyaocode` user configuration and session history intact so a reinstall can resume.
 
 ## ⌨️ Slash Commands (CLI)
 
@@ -456,7 +456,7 @@ The `tokenrhythm_image` and `tokenrhythm_video` plugins supply these tools. Call
 | `dispatch_task` / `dispatch_batch` | Secretary dispatch (single / batch, with intra-batch dependencies) |
 | `list_dispatches` / `get_dispatch_result` | Review the dispatch ledger and results |
 | `list_projects` / `list_sessions` / `read_session` | Secretary cross-project session listing and paginated history reading |
-| `manage_memory` | Secretary personal long-term memory management (`~/.ycode/memory/` only) |
+| `manage_memory` | Secretary personal long-term memory management (`~/.xingyaocode/memory/` only) |
 | `open_session` | Open (switch to) a session |
 | `create_project` | Create a project in a directory (including AGENTS.md scaffolding) |
 
@@ -537,7 +537,7 @@ Use `run_subagent` to start a subagent. The table shows base timeouts. Plan stag
 
 When a plan item omits its role, `plan` picks `operate`, `build` picks `implement`, and `review` picks `review`. Use `force_general=true` when the plan item needs the general role's tools. Subagents inherit the originating session's permission mode.
 
-**Custom subagents**: Create a Markdown file under `~/.ycode/agents/*.md` (user level) or `<cwd>/.ycode/agents/*.md` (project level) with frontmatter fields: `name` / `description` / `when_to_use` / `base_type` / `model` / `allowed_tools`.
+**Custom subagents**: Create a Markdown file under `~/.xingyaocode/agents/*.md` (user level) or `<cwd>/.ycode/agents/*.md` (project level) with frontmatter fields: `name` / `description` / `when_to_use` / `base_type` / `model` / `allowed_tools`.
 
 **Characteristics**:
 - Nesting depth is hard-limited to 3 levels to prevent infinite recursion.
@@ -601,7 +601,7 @@ Command rules match by token prefix; file rules match only the exact normalized 
 - **Per-turn undo**: Original bytes of writes/edits/downloads during a turn are snapshotted into a content-addressed store before the write. `/undo` pre-checks (zero writes on fingerprint conflict) → one-time token → per-file atomic restore. Interrupted transactions freeze the affected paths and support continuing or cancelling recovery.
 - **Session-level checkpoints**: A persistent checkpoint is created before each turn; `/checkpoint restore <turn_id>` rolls back a whole turn.
 
-### Long-term memory (`~/.ycode/memory/`)
+### Long-term memory (`~/.xingyaocode/memory/`)
 
 Four memory types, modeled on Claude's memory pattern:
 
@@ -628,7 +628,7 @@ Four memory types, modeled on Claude's memory pattern:
 ## 🔌 MCP Integration
 
 ### MCP client
-- Config file: `~/.ycode/mcp.json`
+- Config file: `~/.xingyaocode/mcp.json`
 - Lazy connection: started on first use, with an independent asyncio event loop on a daemon thread
 - Timeouts: 10s to connect, 60s per tool call
 - Manage local stdio servers in the desktop MCP sidebar. LAN and cloud relay MCP are separate remote entry points with their own access tokens. See the [relay deployment guide](relay_server/deploy/README.md).
@@ -651,7 +651,7 @@ Through the `mcp_add_server` / `mcp_remove_server` / `mcp_set_enabled` / `mcp_li
 Built on `SKILL.md` files that are injected into the system prompt and influence LLM behavior.
 
 **Scanned directories** (by priority):
-1. User level: `~/.ycode/skills/`
+1. User level: `~/.xingyaocode/skills/`
 2. Global compatibility: `~/.agents/skills/` (scanned only if it already exists)
 3. Project level: explicitly configured via `skill_search_paths` in `config.json`
 
@@ -677,7 +677,7 @@ Built on `plugin.py` code that registers new tools and extends tool capabilities
 plugins/<plugin_name>/          # Built-in plugins (shipped with the repo)
   plugin.json                    # {"name","version","description","entry","enabled"}
   plugin.py                      # Must expose a register(registry) function
-~/.ycode/plugins/<plugin_name>/  # User-level plugins (same name overrides built-in)
+~/.xingyaocode/plugins/<plugin_name>/  # User-level plugins (same name overrides built-in)
 ```
 
 **Characteristics**:
@@ -697,7 +697,7 @@ plugins/<plugin_name>/          # Built-in plugins (shipped with the repo)
 | Novel workspace | Repo `plugins/novel_workspace/` | Six tools: `novel_init` / `status` / `outline` / `track` / `wordcount` / `audit` |
 | Windows system tools | Repo `plugins/windows_tools/` | List / kill processes, read / write clipboard text, read-only registry, system notification (Windows only) |
 
-> User-level plugins live in `~/.ycode/plugins/<plugin_name>/`; a plugin with the same name overrides the built-in/repository version.
+> User-level plugins live in `~/.xingyaocode/plugins/<plugin_name>/`; a plugin with the same name overrides the built-in/repository version.
 > The trash button on the plugins page physically deletes user-level plugins, or soft-removes built-in plugins (recorded in the removed list without deleting bundled files; restorable from the "Removed" view or via `/plugins restore`). The phone remote API blocks deletion, toggling, and restoration.
 
 ## 📁 Project Structure
@@ -818,7 +818,7 @@ xingyao-y-code/
 
 ## ⚙️ Configuration Reference
 
-`config.json` lives in the user data directory (`~/.ycode/` by default, or `YCODE_DATA_DIR` when set). Add providers through the desktop model page or CLI `/models`. See [config.example.json](config.example.json) for manual setup.
+`config.json` lives in the user data directory (`~/.xingyaocode/` by default, or `XINGYAOCODE_DATA_DIR` / `YCODE_DATA_DIR` when set). Add providers through the desktop model page or CLI `/models`. See [config.example.json](config.example.json) for manual setup.
 
 ### Example configuration
 
@@ -892,7 +892,7 @@ xingyao-y-code/
 
 ### config.toml read-only overlay (optional)
 
-Besides `config.json`, Xingyao can read `~/.ycode/config.toml` as a **read-only overlay**, making it easy to follow the TOML conventions of tools like Codex / Kimi CLI or migrate config fragments:
+Besides `config.json`, XingYaoCode can read `~/.xingyaocode/config.toml` as a **read-only overlay**, making it easy to follow the TOML conventions of tools like Codex / Kimi CLI or migrate config fragments:
 
 - At read time, `config.toml` is deep-merged over `config.json`. TOML takes priority for matching keys. Managed policy then constrains managed settings where configured.
 - Settings are saved to `config.json`. A key also defined in TOML continues to take its value from TOML on the next read.
@@ -913,7 +913,7 @@ Image attachments allow up to 20MiB and at most 40 million pixels after decoding
 
 ### User data directory
 
-Files under `~/.ycode/`:
+Files under `~/.xingyaocode/`:
 
 | Path | Purpose |
 |------|------|
@@ -969,7 +969,7 @@ Manual acceptance matrix: first login and restart persistence with a dedicated E
 - Never write real API keys into source code or the README.
 - The credential layer protects model keys saved through settings. Windows uses DPAPI. Other platforms prefer a system keyring and can fall back to local Fernet encryption when no keyring backend is available.
 - If you accidentally commit a key, reset it on the corresponding platform immediately.
-- The uninstall wizard (GUI) cleans desktop shortcuts, user/system PATH entries, and HKCU/HKLM uninstall registry entries according to the install scope (supporting both new and legacy names), and can optionally keep or delete the `~/.ycode` user configuration.
+- The uninstall wizard (GUI) cleans desktop shortcuts, user/system PATH entries, and HKCU/HKLM uninstall registry entries according to the install scope (supporting both new and legacy names), and can optionally keep or delete the `~/.xingyaocode` user configuration.
 
 ## 🤝 Contributing
 

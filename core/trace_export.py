@@ -24,7 +24,9 @@ def _gui_runtime_log_path() -> Path:
 
         base = Path(config.YCODE_DIR)
     except Exception:
-        base = Path.home() / ".ycode"
+        from core.data_paths import get_data_dir
+
+        base = get_data_dir()
     return base / "logs" / "gui-runtime.log"
 
 

@@ -127,6 +127,22 @@ if (
 ):
     print(f"  {_agent_name()}正在启动，请稍候...", flush=True)
 
+try:
+    from core.data_migration import bootstrap_user_data_dir as _bootstrap_user_data_dir
+
+    _migration_outcome = _bootstrap_user_data_dir()
+    if _migration_outcome is not None:
+        if _migration_outcome.notice:
+            print(f"ℹ {_migration_outcome.notice}", file=sys.stderr)
+        if _migration_outcome.block_writes:
+            if not _migration_outcome.notice and _migration_outcome.detail:
+                print(f"🚨 {_migration_outcome.detail}", file=sys.stderr)
+            sys.exit(2)
+except SystemExit:
+    raise
+except Exception:
+    pass
+
 from core.runtime_warnings import configure_runtime_warnings
 configure_runtime_warnings()
 import datetime
@@ -997,7 +1013,7 @@ def _ensure_cli_disclaimer_consent() -> None:
         try:
             accept_disclaimer()
         except Exception:
-            print("  提示：同意记录保存失败，请检查 ~/.ycode 目录是否可写。", file=sys.stderr)
+            print("  提示：同意记录保存失败，请检查 ~/.xingyaocode 目录是否可写。", file=sys.stderr)
         return
     print("  未接受免责条款，已退出。", file=sys.stderr)
     sys.exit(0)
@@ -1183,7 +1199,9 @@ def _resolve_confirm_prompt(index):
 
     request_id = prompt.get("request_id")
     if request_id:
-        return permission_broker.resolve(str(request_id), index)
+        return permission_broker.resolve(
+            str(request_id), index, decision_source="human"
+        )
 
     future = prompt.get("future")
     if future is not None and not future.done():
@@ -1201,7 +1219,12 @@ def _resolve_confirm_custom(text):
     request_id = prompt.get("request_id")
     if not request_id:
         return False
-    return permission_broker.resolve(str(request_id), -1, custom_answer=cleaned)
+    return permission_broker.resolve(
+        str(request_id),
+        -1,
+        custom_answer=cleaned,
+        decision_source="human",
+    )
 
 
 def _submit_confirm_input(text, clear_input, invalidate):
@@ -3242,7 +3265,7 @@ def _goal_start_run(state):
                 store,
                 on_event=on_event,
                 cancel_event=cancel_event,
-                run_check=executor.run_check,
+                run_check=getattr(executor, "run_check_result", executor.run_check),
             )
         except Exception as exc:
             logging.getLogger("py.warnings").exception("目标循环异常退出")
@@ -3622,7 +3645,7 @@ def handle_slash_command(command_text):
                 skills = scan_all_skills()
                 active_ids = set(get_active_skill_ids())
                 if not skills:
-                    print_formatted_text(HTML("<ansiyellow>ℹ 没有扫描到任何技能。请在 .agents/skills 或 ~/.ycode/skills 中放置带有 SKILL.md 的技能包。</ansiyellow>"))
+                    print_formatted_text(HTML("<ansiyellow>ℹ 没有扫描到任何技能。请在 .agents/skills 或 ~/.xingyaocode/skills 中放置带有 SKILL.md 的技能包。</ansiyellow>"))
                 else:
                     print_formatted_text(HTML("<b><ansicyan>可用技能插件列表：</ansicyan></b>"))
                     for s in skills:
@@ -4836,7 +4859,7 @@ def handle_slash_command(command_text):
             if not infos:
                 print_formatted_text(HTML("<ansiyellow>ℹ 未发现任何插件。</ansiyellow>"))
                 print_formatted_text(HTML(
-                    "<ansigray>  插件目录: 用户级 ~/.ycode/plugins/ 、内置 plugins/ ；每个插件一个目录，内含 plugin.json。</ansigray>"
+                    "<ansigray>  插件目录: 用户级 ~/.xingyaocode/plugins/ 、内置 plugins/ ；每个插件一个目录，内含 plugin.json。</ansigray>"
                 ))
             else:
                 print_formatted_text(HTML(f"<ansicyan>🧩 已发现 {len(infos)} 个插件:</ansicyan>"))
@@ -4978,7 +5001,7 @@ def handle_slash_command(command_text):
             if not entries:
                 print_formatted_text(HTML("<ansiyellow>ℹ 未配置任何 Hook。</ansiyellow>"))
                 print_formatted_text(HTML(
-                    "<ansigray>  钩子文件: 用户级 ~/.ycode/hooks.json 、项目级 &lt;项目&gt;/.ycode/hooks.json</ansigray>"
+                    "<ansigray>  钩子文件: 用户级 ~/.xingyaocode/hooks.json 、项目级 &lt;项目&gt;/.ycode/hooks.json</ansigray>"
                 ))
             else:
                 print_formatted_text(HTML(f"<ansicyan>🪝 已发现 {len(entries)} 个 Hook:</ansicyan>"))
@@ -6524,19 +6547,32 @@ def _background_worker():
             msg_queue.task_done()
 
 
+def _make_headless_permission_handler(broker=None):
+    target_broker = broker or permission_broker
+
+    def _deny_permission_request(request):
+        try:
+            from core.permission_feedback import resolve_unattended_request
+
+            resolve_unattended_request(
+                target_broker,
+                request,
+                decision_source="headless",
+            )
+        except Exception:
+            pass
+
+    return _deny_permission_request
+
+
 def run_headless(prompt, session_name=None) -> int:
     global current_session, current_model, current_key, current_url, current_ctx_win
 
     bind_default_plan_session(current_session)
-    # headless 模式：不在 CLI 中与用户交互，自动拒绝所有权限请求，避免 worker 永久挂起
-    def _deny_permission_request(request):
-        try:
-            permission_broker.resolve(request.request_id, 1)
-        except Exception:
-            pass
-
+    # headless 模式：不在 CLI 中与用户交互，自动拒绝所有权限请求（带 headless 归因），
+    # ask_user 提问类安全取消，避免 worker 永久挂起或误映射为用户拒绝
     permission_broker.set_prompt_handlers(
-        _deny_permission_request,
+        _make_headless_permission_handler(permission_broker),
         lambda: None,
     )
 
@@ -7045,7 +7081,7 @@ if __name__ == "__main__":
         sys.argv.pop(1)
 
     parser = argparse.ArgumentParser(
-        prog="ycode",
+        prog="xingyaocode",
         description="星瑶Code 终端 AI 编程助手",
         add_help=False,
     )

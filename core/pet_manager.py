@@ -198,7 +198,9 @@ def _pid_file() -> Path:
             return Path(base) / "pet.pid"
         except Exception:
             pass
-    return Path.home() / ".ycode" / "pet.pid"
+    from core.data_paths import get_data_dir
+
+    return get_data_dir() / "pet.pid"
 
 
 def _read_pid_record() -> Optional[dict]:
@@ -254,7 +256,9 @@ def _clear_pid_record() -> None:
 
 def _pet_data_dir() -> Path:
     """桌宠 Electron 的 userData 目录，必须与 pets/xingyao_pet/src/main.js 同口径。"""
-    return Path.home() / ".ycode" / "xingyao-pet-data"
+    from core.data_paths import get_data_dir
+
+    return get_data_dir() / "xingyao-pet-data"
 
 
 def _health_path() -> Path:
@@ -279,7 +283,9 @@ def _pet_log_dir() -> Path:
         base = _config_value("YCODE_DIR", None)
     except Exception:
         base = None
-    root = Path(base) if base else (Path.home() / ".ycode")
+    from core.data_paths import get_data_dir
+
+    root = Path(base) if base else get_data_dir()
     return root / "logs"
 
 
@@ -628,7 +634,7 @@ def _start_locked(electron_path: str) -> dict:
             f"桌宠进程已启动但 {_READY_WAIT:.0f} 秒内没有完成窗口自检，"
             f"已自动结束（pid {proc.pid}）"
         )
-    msg = head + f"。详情见 ~/.ycode/logs/{detail_log}"
+    msg = head + f"。详情见 ~/.xingyaocode/logs/{detail_log}"
     if "install_dir_access" in detail or "ALL APPLICATION PACKAGES" in detail:
         msg += (
             "；Electron 安装目录的 ACL 缺少 ALL APPLICATION PACKAGES，可执行："

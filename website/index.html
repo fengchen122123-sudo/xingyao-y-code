@@ -2850,13 +2850,31 @@ function versionFromTag(tag) {
   return String(tag || "").replace(/^v/i, "");
 }
 
-function pickWindowsInstaller(assets) {
-  var i, asset, name;
+function pickWindowsInstaller(assets, tagName) {
+  var i, asset, name, stem;
   assets = assets || [];
   for (i = 0; i < assets.length; i++) {
     asset = assets[i];
     name = asset && asset.name ? asset.name : "";
-    if (/^XingYaoCode-.+\.exe$/i.test(name)) return asset;
+    if (!/cli/i.test(name) && /^XingYaoCode-.+\.exe$/i.test(name)) return asset;
+  }
+  for (i = 0; i < assets.length; i++) {
+    asset = assets[i];
+    name = asset && asset.name ? asset.name : "";
+    if (!/cli/i.test(name) && /^Y-code-.+\.exe$/i.test(name)) return asset;
+  }
+  for (i = 0; i < assets.length; i++) {
+    asset = assets[i];
+    name = asset && asset.name ? asset.name : "";
+    if (!/cli/i.test(name) && /^(?:XingYaoCode|Y-code)-.+\.exe\.part1$/i.test(name)) {
+      stem = name.replace(/\.part\d+$/i, "");
+      return {
+        name: stem,
+        browser_download_url: tagName
+          ? "https://gitee.com/feng-chenhao/xingyao-y-code/releases/tag/" + encodeURIComponent(tagName)
+          : ""
+      };
+    }
   }
   return null;
 }
@@ -2885,7 +2903,7 @@ function refreshDownloadFromGitee() {
     })
     .then(function (release) {
       if (!release || release.prerelease) return;
-      var asset = pickWindowsInstaller(release.assets);
+      var asset = pickWindowsInstaller(release.assets, release.tag_name);
       if (!asset) return;
       var url = asset.browser_download_url || "";
       if (!/^https:\/\/\S+$/.test(url) && release.tag_name) {

@@ -52,6 +52,7 @@ class GoalState:
     created_at: float = 0.0
     updated_at: float = 0.0
     owner_pid: int = 0
+    last_check: Optional[dict] = None
 
     def is_terminal(self) -> bool:
         """是否已到终态（不再自动续跑）。"""
@@ -207,6 +208,30 @@ class GoalStore:
             # 未知状态不当作 running：宁可让用户手动 resume，也不要自动烧 token
             status = STATUS_INTERRUPTED
 
+        raw_last_check = known.get("last_check")
+        last_check = None
+        if isinstance(raw_last_check, dict):
+            raw_code = raw_last_check.get("exit_code")
+            exit_code = (
+                raw_code
+                if isinstance(raw_code, int) and not isinstance(raw_code, bool)
+                else None
+            )
+            last_check = {
+                "status": str(raw_last_check.get("status") or "unknown"),
+                "exit_code": exit_code,
+                "summary": str(raw_last_check.get("summary") or "")[:1200],
+                "failure_ids": [
+                    str(x) for x in (raw_last_check.get("failure_ids") or [])[:5]
+                ],
+                "new_failures": [
+                    str(x) for x in (raw_last_check.get("new_failures") or [])[:5]
+                ],
+                "resolved_failures": [
+                    str(x) for x in (raw_last_check.get("resolved_failures") or [])[:5]
+                ],
+            }
+
         return GoalState(
             # 以调用方传入的会话名为准：文件名是 slug 化结果，不能反过来覆盖会话名
             session=str(known.get("session") or session),
@@ -220,4 +245,5 @@ class GoalStore:
             created_at=_as_float(known.get("created_at"), 0.0),
             updated_at=_as_float(known.get("updated_at"), 0.0),
             owner_pid=_as_int(known.get("owner_pid"), 0),
+            last_check=last_check,
         )

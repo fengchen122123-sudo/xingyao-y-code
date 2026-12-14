@@ -1036,6 +1036,9 @@ class _CommandExecutionResult:
     returncode: int | None = None
 
 
+_execution_result_tls = threading.local()
+
+
 def execute_command(
     command,
     run_in_background=False,
@@ -1250,8 +1253,13 @@ def execute_command(
                     interval = 0.5
                 time.sleep(interval)
 
-            if _execution_result is not None:
-                _execution_result.returncode = process.returncode
+            result_slot = (
+                _execution_result
+                if _execution_result is not None
+                else getattr(_execution_result_tls, "current", None)
+            )
+            if result_slot is not None:
+                result_slot.returncode = process.returncode
             stdout_raw, stdout_size = _read_sink_capped(stdout_sink)
             stderr_raw, stderr_size = _read_sink_capped(stderr_sink)
         finally:
@@ -4046,6 +4054,31 @@ class SubagentManager:
                                 "\n\n[JEV 验收提醒] 决策模型判定该子代理结论可能不完整，"
                                 "请核查关键交付物后决定是否继续补全或调用 plan_retry。"
                             )
+                        try:
+                            from core.harness.experiments import is_experiment_enabled
+
+                            if is_experiment_enabled("independent_review"):
+                                from core.harness.review import (
+                                    ReviewVerdict,
+                                    evaluate_review_outcome,
+                                )
+
+                                obj_state = "failed" if task.tool_errors else "passed"
+                                outcome = evaluate_review_outcome(
+                                    check_state=obj_state,
+                                    verdict=ReviewVerdict(
+                                        verdict=review_verdict or "accepted",
+                                        evidence_refs=tuple(task.tool_errors.keys()),
+                                        reviewed=review_verdict is not None,
+                                    ),
+                                    retries=0,
+                                )
+                                if outcome["action"] == "repair":
+                                    final_result += (
+                                        "\n\n[独立复核提示] 检测到遗留检查失败项，建议按具体缺陷进行一次有界修复。"
+                                    )
+                        except Exception:
+                            pass
                         self._complete(task.task_id, final_result)
             finally:
                 _tool_cache.set_current_session(None)

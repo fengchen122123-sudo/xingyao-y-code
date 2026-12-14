@@ -108,7 +108,7 @@ def check_config() -> CheckResult:
             "配置",
             STATUS_FAIL,
             "配置读取失败：返回了非 dict 内容",
-            "检查 ~/.ycode/config.json（含 .bak 备份）是否损坏",
+            "检查 ~/.xingyaocode/config.json（含 .bak 备份）是否损坏",
         )
 
     from core.app_context import is_known_permission_mode
@@ -186,7 +186,7 @@ def check_data_dir() -> CheckResult:
             "数据目录",
             STATUS_FAIL,
             f"数据目录不可写：{root}（{exc.__class__.__name__}: {exc}）",
-            "检查目录权限与磁盘空间；可用环境变量 YCODE_DATA_DIR 将数据目录迁移到可写位置",
+            "检查目录权限与磁盘空间；可用环境变量 XINGYAOCODE_DATA_DIR / YCODE_DATA_DIR 将数据目录迁移到可写位置",
         )
     return CheckResult("数据目录", STATUS_OK, f"{root} 可读写")
 

@@ -648,10 +648,20 @@ def wait_task_change(task_id, after_revision, timeout_seconds, cancel_event=None
             _TASKS_COND.wait(timeout=min(remaining, 0.5))
 
 
-def background_tasks_fingerprint() -> str:
-    """全部任务 {task_id: [status, revision, terminal, exit_code]} canonical JSON 的 SHA-256。"""
+def background_tasks_fingerprint(
+    *,
+    session_id: str | None = None,
+    turn_id: str | None = None,
+) -> str:
+    """任务 {task_id: [status, revision, terminal, exit_code]} canonical JSON 的 SHA-256。
+
+    传入 session_id / turn_id 时仅纳入属于当前会话与回合的任务（空归属保守排除），
+    避免其他会话的后台任务完成误算为当前回合进展。
+    """
     import hashlib
     _ensure_paths()
+    scoped_session = str(session_id or "").strip() if session_id is not None else None
+    scoped_turn = str(turn_id or "").strip() if turn_id is not None else None
     with _TASKS_COND:
         _ensure_loaded()
         dirty = False
@@ -662,13 +672,22 @@ def background_tasks_fingerprint() -> str:
             dirty = True
         if dirty:
             _save_tasks()
-        state = {
-            tid: [info.get("status", TASK_STATUS_RUNNING),
-                  int(info.get("revision", 0)),
-                  info.get("status", TASK_STATUS_RUNNING) in _TERMINAL_STATUSES,
-                  info.get("exit_code")]
-            for tid, info in sorted(ACTIVE_TASKS.items())
-        }
+        state = {}
+        for tid, info in sorted(ACTIVE_TASKS.items()):
+            if scoped_session is not None:
+                info_sid = str(info.get("session_id") or "").strip()
+                if not info_sid or info_sid != scoped_session:
+                    continue
+            if scoped_turn:
+                info_tid = str(info.get("turn_id") or "").strip()
+                if info_tid and info_tid != scoped_turn:
+                    continue
+            state[tid] = [
+                info.get("status", TASK_STATUS_RUNNING),
+                int(info.get("revision", 0)),
+                info.get("status", TASK_STATUS_RUNNING) in _TERMINAL_STATUSES,
+                info.get("exit_code"),
+            ]
     canonical = json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

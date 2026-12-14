@@ -7,7 +7,7 @@ from core.workflows.store import user_data_dir, validate_name, workflows_dir
 
 def skill_dir(name: str, *, home=None) -> Path:
     if home is not None:
-        base = Path(home) / ".ycode"
+        base = Path(home) / ".xingyaocode"
     else:
         base = user_data_dir()
     return base / "skills" / "zcode-workflows" / name

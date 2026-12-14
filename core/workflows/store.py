@@ -23,11 +23,10 @@ _SCOPES = ("project", "user")
 
 
 def user_data_dir() -> Path:
-    """用户数据根：YCODE_DATA_DIR 优先，否则 ~/.ycode。"""
-    env_dir = os.environ.get("YCODE_DATA_DIR")
-    if env_dir and str(env_dir).strip():
-        return Path(env_dir)
-    return Path.home() / ".ycode"
+    """用户数据根：XINGYAOCODE_DATA_DIR / YCODE_DATA_DIR 优先，否则 ~/.xingyaocode。"""
+    from core.data_paths import get_data_dir
+
+    return get_data_dir()
 
 
 def workflows_dir(scope: str, workspace_root=None, *, home=None) -> Path:
@@ -35,7 +34,7 @@ def workflows_dir(scope: str, workspace_root=None, *, home=None) -> Path:
     if scope == "project":
         return Path(workspace_root or os.getcwd()) / ".ycode" / "workflows"
     if home is not None:
-        return Path(home) / ".ycode" / "workflows"
+        return Path(home) / ".xingyaocode" / "workflows"
     return user_data_dir() / "workflows"
 
 

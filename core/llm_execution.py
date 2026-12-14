@@ -271,6 +271,14 @@ VERIFY_CLAIM_NUDGE_TEXT = (
     "你声称已完成验证，但本回合没有执行任何命令。"
     "请立即用工具真实运行验证并贴出原始输出；若未验证，请如实说明未验证。"
 )
+VERIFY_FAILURE_NUDGE_TEXT = (
+    "你声称已完成验证，但当前版本的检查未通过或缺少有效退出码。"
+    "请根据真实失败原因修复后重新验证，或如实说明未通过/未验证项。"
+)
+VERIFY_BLOCKED_NUDGE_TEXT = (
+    "你声称已完成验证，但当前版本的检查未获批准或未能执行。"
+    "请勿重试受阻命令，如实向用户说明当前未验证或受阻原因。"
+)
 COMMAND_TOOL_NAME_MARKERS = (
     "execute_command",
     "run_command",
@@ -452,7 +460,7 @@ def _unplanned_subagent_progress_part(message, tool_call):
     ]
 
 
-def _step_progress_observation(records, tool_calls_by_id=None, session_id=None):
+def _step_progress_observation(records, tool_calls_by_id=None, session_id=None, turn_id=None):
     from core.harness.progress_guard import ProgressObservation
     from core.harness.tool_pipeline import (
         _PLAN_READ_ONLY_TOOLS,
@@ -510,7 +518,10 @@ def _step_progress_observation(records, tool_calls_by_id=None, session_id=None):
         result_parts, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
     return ProgressObservation(
-        task_snapshots_sha256=background_tasks_fingerprint(),
+        task_snapshots_sha256=background_tasks_fingerprint(
+            session_id=session_id,
+            turn_id=turn_id,
+        ),
         plan_snapshot_sha256=plan_state_fingerprint(session_id),
         tool_results_sha256=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         mutation_committed=mutation_committed,

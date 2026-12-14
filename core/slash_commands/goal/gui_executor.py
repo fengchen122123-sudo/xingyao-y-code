@@ -161,13 +161,7 @@ class GuiGoalExecutor:
             reply = self._last_assistant_text(boundary)
         return RoundOutcome(status="completed", reply_text=reply)
 
-    def run_check(self, command: str) -> int:
-        """执行验证命令并返回退出码；任何异常一律返回 1（视为未达成）。
-
-        为什么用 shell=True：check 是用户写的一整条命令（`pytest -q`），不经过
-        shell 就没法带参数与管道；为什么 cwd 用会话工作目录：验证命令要在项目
-        目录里跑，否则相对路径全错、结论恒为"未达成"。
-        """
+    def _resolve_workdir(self) -> str:
         workdir = ""
         resolve = getattr(self._bridge, "_session_workdir", None)
         if resolve is not None:
@@ -178,18 +172,27 @@ class GuiGoalExecutor:
         if not workdir or workdir.upper() == "GLOBAL":
             # 自由对话没有项目目录：回落到进程 cwd（与回合的 workdir 兜底一致）
             workdir = os.getcwd()
-        try:
-            completed = subprocess.run(
-                command,
-                shell=True,
-                cwd=workdir,
-                timeout=CHECK_TIMEOUT_SECONDS,
-                capture_output=True,
-            )
-        except Exception:
-            logger.warning("目标验证命令执行失败: %s", command, exc_info=True)
-            return 1
-        try:
-            return int(completed.returncode)
-        except (TypeError, ValueError):
-            return 1
+        return workdir
+
+    def run_check_result(
+        self,
+        command: str,
+        *,
+        cancel_event=None,
+        previous_failures=(),
+    ):
+        from core.slash_commands.goal.checks import run_check_command
+
+        return run_check_command(
+            command,
+            cwd=self._resolve_workdir(),
+            timeout_seconds=CHECK_TIMEOUT_SECONDS,
+            cancel_event=cancel_event,
+            previous_failures=previous_failures,
+            runner=subprocess.run,
+        )
+
+    def run_check(self, command: str) -> int:
+        """执行验证命令并返回退出码；任何异常一律返回 1（视为未达成）。"""
+        res = self.run_check_result(command)
+        return 0 if res.status == "passed" else (res.exit_code if res.exit_code is not None else 1)

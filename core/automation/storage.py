@@ -69,6 +69,7 @@ _TASK_COLUMNS = (
     "scheduled_run_count",
     "status",
     "session_mode",
+    "archive_policy",
 )
 
 _RUN_COLUMNS = (
@@ -83,6 +84,8 @@ _RUN_COLUMNS = (
     "queued_at",
     "started_at",
     "finished_at",
+    "outcome",
+    "outcome_summary",
 )
 
 AUTOMATION_TABLE_DDL = (
@@ -107,7 +110,8 @@ AUTOMATION_TABLE_DDL = (
         max_runs INTEGER,
         scheduled_run_count INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'active',
-        session_mode TEXT NOT NULL DEFAULT 'per_run'
+        session_mode TEXT NOT NULL DEFAULT 'per_run',
+        archive_policy TEXT
     )
     """,
     """
@@ -126,7 +130,9 @@ AUTOMATION_TABLE_DDL = (
         error TEXT,
         queued_at TEXT NOT NULL,
         started_at TEXT,
-        finished_at TEXT
+        finished_at TEXT,
+        outcome TEXT,
+        outcome_summary TEXT
     )
     """,
     """
@@ -153,6 +159,15 @@ def _row_to_task(row) -> dict:
         values["trigger_config"] = json.loads(values.get("trigger_config") or "{}")
     except (TypeError, ValueError):
         values["trigger_config"] = {}
+    raw_policy = values.get("archive_policy")
+    if raw_policy:
+        try:
+            parsed_policy = json.loads(raw_policy)
+            values["archive_policy"] = parsed_policy if isinstance(parsed_policy, dict) else None
+        except (TypeError, ValueError):
+            values["archive_policy"] = None
+    else:
+        values["archive_policy"] = None
     return values
 
 
@@ -204,6 +219,20 @@ class AutomationStorage:
                 cursor.execute(
                     "ALTER TABLE automation_tasks ADD COLUMN session_mode TEXT NOT NULL DEFAULT 'per_run'"
                 )
+            if "archive_policy" not in existing_cols:
+                cursor.execute(
+                    "ALTER TABLE automation_tasks ADD COLUMN archive_policy TEXT"
+                )
+            cursor.execute("PRAGMA table_info(automation_runs)")
+            run_cols = {row[1] for row in cursor.fetchall()}
+            if "outcome" not in run_cols:
+                cursor.execute(
+                    "ALTER TABLE automation_runs ADD COLUMN outcome TEXT"
+                )
+            if "outcome_summary" not in run_cols:
+                cursor.execute(
+                    "ALTER TABLE automation_runs ADD COLUMN outcome_summary TEXT"
+                )
             self.conn.commit()
 
     def list_tasks(self) -> list[dict]:
@@ -247,6 +276,16 @@ class AutomationStorage:
                 "指定「距现在多少分钟」后重试"
             )
         max_runs = _normalize_max_runs(task.get("max_runs"))
+        raw_archive_policy = task.get("archive_policy")
+        archive_policy_json: Optional[str] = None
+        if raw_archive_policy not in (None, ""):
+            from core.automation.archive_policy import normalize_archive_policy
+
+            normalized_policy, policy_errors = normalize_archive_policy(raw_archive_policy)
+            if policy_errors:
+                raise ValueError("；".join(policy_errors))
+            if normalized_policy is not None:
+                archive_policy_json = json.dumps(normalized_policy, ensure_ascii=False)
         with self._manager._lock:
             cursor = self.conn.cursor()
             task_id = str(task.get("id") or "")
@@ -276,6 +315,7 @@ class AutomationStorage:
                 str(task.get("workdir") or "").strip(),
                 str(task.get("model_id") or "").strip(),
                 str(task.get("session_mode") or "per_run").strip() or "per_run",
+                archive_policy_json,
             )
             if exists:
                 # 只允许改写 max_runs；scheduled_run_count / status 属于生命周期
@@ -286,7 +326,7 @@ class AutomationStorage:
                     SET name = ?, enabled = ?, trigger_type = ?, trigger_config = ?,
                         target_session = ?, prompt = ?, permission_mode = ?,
                         missed_run_policy = ?, notify_on_success = ?, workdir = ?,
-                        model_id = ?, session_mode = ?, updated_at = ?,
+                        model_id = ?, session_mode = ?, archive_policy = ?, updated_at = ?,
                         next_run_at = ?, max_runs = ?
                     WHERE id = ?
                     """,
@@ -298,10 +338,10 @@ class AutomationStorage:
                     INSERT INTO automation_tasks (
                         id, name, enabled, trigger_type, trigger_config,
                         target_session, prompt, permission_mode, missed_run_policy,
-                        notify_on_success, workdir, model_id, session_mode, max_runs,
-                        scheduled_run_count, status, created_at, updated_at,
+                        notify_on_success, workdir, model_id, session_mode, archive_policy,
+                        max_runs, scheduled_run_count, status, created_at, updated_at,
                         last_run_at, next_run_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, NULL, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, NULL, ?)
                     """,
                     (task_id, *fields, max_runs, now, now, next_run),
                 )
@@ -428,22 +468,43 @@ class AutomationStorage:
             self.conn.commit()
         return updated
 
-    def finish_run(self, run_id: str, status: str, error: str = "") -> bool:
-        """写入运行终态。exactly-once：只有 queued/running 能被收尾。"""
+    def finish_run(
+        self,
+        run_id: str,
+        status: str,
+        error: str = "",
+        *,
+        outcome: Optional[str] = None,
+        outcome_summary: Optional[str] = None,
+    ) -> bool:
+        """写入运行终态与验收结论。exactly-once：只有 queued/running 能被收尾。"""
         if status not in FINISH_RUN_STATUSES:
             raise ValueError(f"非法的运行终态: {status!r}")
+        if outcome is not None:
+            from core.automation.outcome import OUTCOME_VALUES
+
+            if outcome not in OUTCOME_VALUES:
+                raise ValueError(f"非法的验收结果: {outcome!r}")
         with self._manager._lock:
             cursor = self.conn.cursor()
             placeholders = ", ".join("?" for _ in ACTIVE_RUN_STATUSES)
             cursor.execute(
                 f"""
                 UPDATE automation_runs
-                SET status = ?, error = ?, finished_at = ?
+                SET status = ?, error = ?, finished_at = ?, outcome = ?, outcome_summary = ?
                 WHERE id = ? AND status IN ({placeholders})
                 """,
-                (status, error or "", iso_now(), run_id, *ACTIVE_RUN_STATUSES),
+                (
+                    status,
+                    error or "",
+                    iso_now(),
+                    outcome,
+                    outcome_summary,
+                    run_id,
+                    *ACTIVE_RUN_STATUSES,
+                ),
             )
-            updated = cursor.rowcount > 0
+            updated = cursor.rowcount == 1
             run = self._get_run_locked(cursor, run_id) if updated else None
             self.conn.commit()
         if run is not None:
@@ -515,8 +576,8 @@ class AutomationStorage:
                 """
                 INSERT INTO automation_runs (
                     id, task_id, task_name, trigger_kind, status, session_name,
-                    turn_id, error, queued_at, started_at, finished_at
-                ) VALUES (?, ?, '', 'scheduled', ?, ?, NULL, NULL, ?, NULL, NULL)
+                    turn_id, error, queued_at, started_at, finished_at, outcome, outcome_summary
+                ) VALUES (?, ?, '', 'scheduled', ?, ?, NULL, NULL, ?, NULL, NULL, NULL, NULL)
                 """,
                 (run_id, task_id, status, session_name, iso_now()),
             )
@@ -763,8 +824,8 @@ class AutomationStorage:
             """
             INSERT INTO automation_runs (
                 id, task_id, task_name, trigger_kind, status, session_name,
-                turn_id, error, queued_at, started_at, finished_at
-            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL)
+                turn_id, error, queued_at, started_at, finished_at, outcome, outcome_summary
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, NULL, NULL)
             """,
             (run_id, task["id"], task["name"], trigger_kind, status, task["target_session"], error, queued_at),
         )
@@ -781,6 +842,8 @@ class AutomationStorage:
             "queued_at": queued_at,
             "started_at": None,
             "finished_at": None,
+            "outcome": None,
+            "outcome_summary": None,
         }
 
     def _prune_runs_locked(self, cursor, task_id: str) -> None:

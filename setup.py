@@ -40,6 +40,7 @@ setup(
     ],
     entry_points={
         'console_scripts': [
+            'xingyaocode = main:run_cli',
             'ycode = main:run_cli',
         ]
     },

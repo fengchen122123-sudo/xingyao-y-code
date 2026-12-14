@@ -90,7 +90,9 @@ def _user_plugin_dir() -> Path:
         import config
         return Path(config.YCODE_DIR) / "plugins"
     except Exception:
-        return Path.home() / ".ycode" / "plugins"
+        from core.data_paths import get_data_dir
+
+        return get_data_dir() / "plugins"
 
 
 def _live_registry():
@@ -201,7 +203,9 @@ def _removed_file() -> Path:
         import config
         return Path(config.YCODE_DIR) / "plugin_removed.json"
     except Exception:
-        return Path.home() / ".ycode" / "plugin_removed.json"
+        from core.data_paths import get_data_dir
+
+        return get_data_dir() / "plugin_removed.json"
 
 
 def _load_removed() -> set[str]:

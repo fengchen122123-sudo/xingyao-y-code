@@ -273,7 +273,7 @@ def test_delete_workflow_removes_file_and_skill(tmp_path):
     )
     assert (skill_dir_of(home, "gone") / "SKILL.md").is_file()
     assert delete_workflow("gone", "user", home=home) == ""
-    assert not (home / ".ycode" / "workflows" / "gone.dwf.ts").exists()
+    assert not (workflows_dir("user", home=home) / "gone.dwf.ts").exists()
     assert not skill_dir_of(home, "gone").exists()
     assert "没有工作流" in delete_workflow("gone", "user", home=home)
     assert "scope" in delete_workflow("gone", "bogus", home=home)

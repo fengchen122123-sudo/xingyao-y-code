@@ -3,7 +3,7 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
 [![Version 1.4.10](https://img.shields.io/badge/Version-1.4.10-green.svg)](core/version.py)
 
-# 星瑶 (Y-code)
+# 星瑶Code (XingYaoCode)
 
 [English](README.en.md) | 中文
 
@@ -121,7 +121,7 @@ python -m pip install -e .
 
 Gemini 4 Neon、Hydrogen、Carbon 和 Argon 使用官方原生协议时，可在桌面端将「最大输出」设为大于 65,536 的值来启用[长输出续传](https://aistudio.google.com/docs/long-decode?generate-content=true)。续传会产生额外请求并重复计算部分输入费用。第三方中转请使用其声明的协议和独立密钥。
 
-也可把 [config.example.json](config.example.json) 复制到用户数据目录并命名为 `config.json`，再填写模型配置。数据目录默认是 `~/.ycode/`，设置了 `YCODE_DATA_DIR` 时使用该目录。下面是一个模型配置片段。
+也可把 [config.example.json](config.example.json) 复制到用户数据目录并命名为 `config.json`，再填写模型配置。数据目录默认是 `~/.xingyaocode/`（老版本 `~/.ycode/` 会在首次启动时自动事务化迁移），设置了 `XINGYAOCODE_DATA_DIR` / `YCODE_DATA_DIR` 时使用对应目录。下面是一个模型配置片段。
 
 ```json
 {
@@ -248,7 +248,7 @@ venv\Scripts\python build_release.py --rebuild-frontend
 venv\Scripts\python build_release.py --setup-only
 ```
 
-程序位于 `dist/ycode/Y-code.exe`（GUI）和 `dist/ycode/ycode.exe`（CLI）。安装包位于 `dist/`，文件名为 `XingYaoCode-{版本}.exe` 和 `Y-code-cli-{版本}.exe`。详见 [Windows 构建指南](docs/BUILD.md)。
+程序位于 `dist/ycode/XingYaoCode-Desktop.exe`（GUI）、`dist/ycode/xingyaocode.exe`（CLI）及 `dist/ycode/ycode.exe`（CLI 兼容别名）。安装包位于 `dist/`，文件名为 `XingYaoCode-{版本}.exe` 和 `XingYaoCode-CLI-{版本}.exe`。详见 [Windows 构建指南](docs/BUILD.md)。
 
 ## 📦 安装与卸载（Windows）
 
@@ -260,18 +260,18 @@ venv\Scripts\python build_release.py --setup-only
 
 | 选项 | 安装位置 | 权限 | 卸载注册表 | PATH | 快捷方式 |
 |------|---------|------|-----------|------|---------|
-| 仅为我安装（推荐） | `%LOCALAPPDATA%\Programs\Y-code` | 无需管理员 | HKCU | 用户 PATH | 个人桌面与开始菜单 |
-| 为所有人安装 | `%ProgramFiles%\Y-code` | 需管理员（自动 UAC 提权） | HKLM | 系统 PATH | 公共桌面与开始菜单 |
+| 仅为我安装（推荐） | `%LOCALAPPDATA%\Programs\XingYaoCode` | 无需管理员 | HKCU | 用户 PATH | 个人桌面与开始菜单 |
+| 为所有人安装 | `%ProgramFiles%\XingYaoCode` | 需管理员（自动 UAC 提权） | HKLM | 系统 PATH | 公共桌面与开始菜单 |
 
-- **可选任务**：安装命令行版（`ycode` 命令）、创建桌面快捷方式；开始菜单入口始终创建
-- **升级兼容**：安装/卸载前自动温和关闭正在运行的 `Y-code` / `ycode` 进程；安装后原子播种干净的 `~/.ycode/config.json`（不覆盖已有配置），并自动清理旧版 tkinter 安装器遗留的快捷方式与卸载注册表项
+- **可选任务**：安装命令行版（`xingyaocode` / `ycode` 命令）、创建桌面快捷方式；开始菜单入口始终创建
+- **升级与迁移**：安装/卸载前自动温和关闭正在运行的 `XingYaoCode-Desktop` / `xingyaocode` / `Y-code` / `ycode` 进程；安装器不在安装期预写用户配置目录，升级用户首次正常启动时自动将 `~/.ycode` 事务化迁移至 `~/.xingyaocode` 并清理旧版快捷方式与卸载注册表项
 
 ### 卸载
 
 从「Windows 设置 → 应用 → 已安装的应用 → 星瑶Code」（或开始菜单「卸载 星瑶Code」）发起标准卸载：
 
 - 按安装清单完整删除程序文件、快捷方式及本安装器写入的 `PATH` 注册表项
-- 默认保留 `~/.ycode` 用户配置与历史会话，重装后可继续使用
+- 默认保留 `~/.xingyaocode` 用户配置与历史会话，重装后可继续使用
 
 ## ⌨️ 斜杠命令（CLI）
 
@@ -471,7 +471,7 @@ venv\Scripts\python build_release.py --setup-only
 | `dispatch_task` / `dispatch_batch` | 秘书派活（单条 / 批量，支持批次内依赖） |
 | `list_dispatches` / `get_dispatch_result` | 查看派活台账与结果 |
 | `list_projects` / `list_sessions` / `read_session` | 秘书跨项目浏览历史会话与分页回读对话 |
-| `manage_memory` | 秘书跨项目个人长期记忆读写（仅限 `~/.ycode/memory/`） |
+| `manage_memory` | 秘书跨项目个人长期记忆读写（仅限 `~/.xingyaocode/memory/`） |
 | `open_session` | 打开（切换）指定会话 |
 | `create_project` | 在指定目录创建项目（含 AGENTS.md 等脚手架） |
 
@@ -552,7 +552,7 @@ venv\Scripts\python build_release.py --setup-only
 
 需要本机命令、技能脚本或内网接口时用 `operate`。`explore` 做不了这些，也不要把本机缓存当成实时数据。计划项没指定类型时，`stage=plan` 派 `operate`，`stage=build` 派 `implement`，`stage=review` 派 `review`；计划内确实需要 `general` 的全部工具（含 MCP）时传 `force_general=true`。子代理始终沿用主会话当前的权限档位（`plan` 阶段默认派 `operate`，不含写文件工具）。
 
-**自定义子代理**：在 `~/.ycode/agents/*.md`（用户级）或 `<cwd>/.ycode/agents/*.md`（项目级）创建 Markdown 文件，含 frontmatter 字段：`name` / `description` / `when_to_use` / `base_type` / `model` / `allowed_tools`。
+**自定义子代理**：在 `~/.xingyaocode/agents/*.md`（用户级）或 `<cwd>/.ycode/agents/*.md`（项目级）创建 Markdown 文件，含 frontmatter 字段：`name` / `description` / `when_to_use` / `base_type` / `model` / `allowed_tools`。
 
 **特性**：
 - 嵌套深度硬限制 3 层，防止无限递归
@@ -616,7 +616,7 @@ CLI 与 GUI 共用 `permissions.json` 中的项目白名单。设置页可手动
 - **按回合撤销**：回合内 write/edit/download 的原始字节在写入前快照到内容寻址仓库；`/undo` 预检（指纹冲突零写入）→ 一次性令牌 → 逐文件原子恢复；中断事务冻结影响路径并支持继续/取消恢复
 - **会话级检查点**：每轮对话前自动创建持久化检查点，`/checkpoint restore <turn_id>` 整轮回滚
 
-### 长期记忆（`~/.ycode/memory/`）
+### 长期记忆（`~/.xingyaocode/memory/`）
 
 四类记忆，参考 Claude 的 memory 模式：
 
@@ -643,7 +643,7 @@ CLI 与 GUI 共用 `permissions.json` 中的项目白名单。设置页可手动
 ## 🔌 MCP 集成
 
 ### MCP 客户端
-- 配置文件：`~/.ycode/mcp.json`
+- 配置文件：`~/.xingyaocode/mcp.json`
 - 惰性连接：首次使用时才启动，独立 asyncio 事件循环在 daemon 线程
 - 超时保护：连接 10s、调用工具 60s
 - 桌面端可在侧栏「星桥 · MCP」管理本机 stdio 服务。局域网和云中转的远程 MCP 是独立入口，启用后使用各自的访问令牌。云中转用法见[部署指南](relay_server/deploy/README.md)
@@ -666,7 +666,7 @@ CLI 与 GUI 共用 `permissions.json` 中的项目白名单。设置页可手动
 基于 `SKILL.md` 文件，注入系统提示词，影响 LLM 行为。
 
 **扫描目录**（按优先级）：
-1. 用户级：`~/.ycode/skills/`
+1. 用户级：`~/.xingyaocode/skills/`
 2. 兼容全局：`~/.agents/skills/`（仅已存在时扫描）
 3. 项目级：通过 `config.json` 的 `skill_search_paths` 显式配置
 
@@ -693,7 +693,7 @@ description: 一个示例技能
 plugins/<plugin_name>/          # 内置插件（随仓库发布）
   plugin.json                    # {"name","version","description","entry","enabled"}
   plugin.py                      # 必须暴露 register(registry) 函数
-~/.ycode/plugins/<plugin_name>/  # 用户级插件（同名覆盖内置）
+~/.xingyaocode/plugins/<plugin_name>/  # 用户级插件（同名覆盖内置）
 ```
 
 **特性**：
@@ -713,7 +713,7 @@ plugins/<plugin_name>/          # 内置插件（随仓库发布）
 | 小说工作台 | 仓库 `plugins/novel_workspace/` | `novel_init` / `status` / `outline` / `track` / `wordcount` / `audit` 六个工具 |
 | Windows 系统工具 | 仓库 `plugins/windows_tools/` | 列进程 / 结束进程、读 / 写剪贴板文本、只读注册表、弹系统通知（仅 Windows） |
 
-> 用户级插件放在 `~/.ycode/plugins/<插件名>/`，同名插件会覆盖内置/仓库版本。
+> 用户级插件放在 `~/.xingyaocode/plugins/<插件名>/`，同名插件会覆盖内置/仓库版本。
 > 插件页行尾垃圾桶可物理删除用户级插件，或软移除内置插件（记入移除名单、不删随包文件，可在「已移除」列表或 `/plugins restore` 恢复）；手机远程接口已同步封禁增删与恢复动作。
 
 ## 📁 项目结构
@@ -834,7 +834,7 @@ xingyao-y-code/
 
 ## ⚙️ 配置详解
 
-`config.json` 位于用户数据目录（默认 `~/.ycode/`，可用 `YCODE_DATA_DIR` 指定）。全新安装可在桌面端模型页或 CLI `/models` 添加厂商。手工配置时可参考 [config.example.json](config.example.json)。
+`config.json` 位于用户数据目录（默认 `~/.xingyaocode/`，可用 `XINGYAOCODE_DATA_DIR` / `YCODE_DATA_DIR` 指定）。全新安装可在桌面端模型页或 CLI `/models` 添加厂商。手工配置时可参考 [config.example.json](config.example.json)。
 
 ### 配置示例
 
@@ -908,7 +908,7 @@ xingyao-y-code/
 
 ### config.toml 只读覆盖层（可选）
 
-除 `config.json` 外，星瑶还支持读取 `~/.ycode/config.toml` 作为**只读覆盖层**，
+除 `config.json` 外，星瑶Code 还支持读取 `~/.xingyaocode/config.toml` 作为**只读覆盖层**，
 方便沿用 Codex / Kimi CLI 等工具的 TOML 配置习惯或迁移部分配置片段：
 
 - 读取时将 `config.toml` 深度合并到 `config.json`，同名键优先使用 TOML 值。启用了托管策略时，受管设置再由策略约束。
@@ -933,7 +933,7 @@ JPEG/WebP 在必要时逐级降低质量，GIF 保持原始动画；发送给视
 
 ### 用户数据目录
 
-`~/.ycode/` 下的文件结构：
+`~/.xingyaocode/` 下的文件结构：
 
 | 路径 | 用途 |
 |------|------|
@@ -989,7 +989,7 @@ venv\Scripts\python.exe scripts\smoke_computer_control.py --desktop-input --conf
 - 永远不要把真实 API 密钥写进源码或 README
 - 通过设置页保存的模型密钥由凭据层保护。Windows 使用 DPAPI，其他平台优先使用系统 keyring，无可用后端时可使用本机 Fernet 加密
 - 如果意外把密钥提交到仓库，请立即到对应平台重置密钥
-- 卸载向导（GUI）会按安装范围清理桌面快捷方式、用户/系统 PATH、HKCU/HKLM 注册表卸载入口（兼容新旧命名），可选保留或删除 `~/.ycode` 用户配置
+- 卸载向导（GUI）会按安装范围清理桌面快捷方式、用户/系统 PATH、HKCU/HKLM 注册表卸载入口（兼容新旧命名），可选保留或删除 `~/.xingyaocode` 用户配置
 
 ## 🤝 贡献
 
