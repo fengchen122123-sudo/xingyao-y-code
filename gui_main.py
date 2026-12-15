@@ -282,16 +282,29 @@ def _dispatch_ui_shell_argv() -> None:
     )
 
 
-# 必须排在 CLI 分派之前：本进程是被 core.office_preview 用 sys.executable 直接
-# 拉起的转换子进程，即使外层启动器（ycode.exe）再注入 --cli，也要先接住转换标志。
+def _dispatch_migrate_worker_argv() -> None:
+    if "--ycode-migrate-worker" not in sys.argv:
+        return
+    try:
+        sys.argv.remove("--ycode-migrate-worker")
+    except ValueError:
+        pass
+    from core.migration_worker import run_worker_main
+
+    raise SystemExit(run_worker_main(sys.argv[1:]))
+
+
+# 必须排在 CLI 分派与引导之前：独立迁移/转换子进程不走主程序常规引导与 GUI 导入。
 _dispatch_office_convert_argv()
-_dispatch_ui_shell_argv()
+_dispatch_migrate_worker_argv()
+_BOOTSTRAP_ERROR: Optional[str] = None
 try:
     from core.data_migration import bootstrap_user_data_dir as _bootstrap_user_data_dir
 
     _bootstrap_user_data_dir()
-except Exception:
-    pass
+except Exception as _boot_exc:
+    _BOOTSTRAP_ERROR = f"用户数据目录引导失败: {_boot_exc}"
+_dispatch_ui_shell_argv()
 _dispatch_relay_config_argv()
 _dispatch_daemon_argv()
 _dispatch_cli_argv()
@@ -1109,22 +1122,52 @@ def _audit_config_keys() -> None:
 
 
 def main():
-    try:
-        from core.data_migration import bootstrap_user_data_dir
-
-        migration_outcome = bootstrap_user_data_dir()
-    except Exception:
-        migration_outcome = None
-    if migration_outcome is not None and migration_outcome.block_writes:
-        msg = migration_outcome.notice or migration_outcome.detail or "用户数据目录需要人工处理，启动已暂停。"
+    if _BOOTSTRAP_ERROR:
         try:
             if sys.platform == "win32":
                 import ctypes
 
-                ctypes.windll.user32.MessageBoxW(None, msg, "星瑶Code · 数据迁移提示", 0x30 | 0x00040000)
+                ctypes.windll.user32.MessageBoxW(None, _BOOTSTRAP_ERROR, "星瑶Code · 数据目录异常", 0x10 | 0x00040000)
         except Exception:
             pass
         sys.exit(2)
+    try:
+        from core.data_migration import bootstrap_user_data_dir
+
+        migration_outcome = bootstrap_user_data_dir()
+    except Exception as exc:
+        msg = f"用户数据目录检查失败，已暂停启动以免覆盖数据：{exc}"
+        try:
+            if sys.platform == "win32":
+                import ctypes
+
+                ctypes.windll.user32.MessageBoxW(None, msg, "星瑶Code · 数据目录异常", 0x10 | 0x00040000)
+        except Exception:
+            pass
+        sys.exit(2)
+    if migration_outcome is not None and migration_outcome.block_writes:
+        if migration_outcome.status in (
+            "dual_dir_conflict",
+            "recovery_needed",
+            "target_missing_recovery",
+        ):
+            try:
+                from core.migration_worker import show_startup_recovery_dialog
+
+                if show_startup_recovery_dialog(migration_outcome) == "resolved":
+                    migration_outcome = bootstrap_user_data_dir(force=True)
+            except Exception:
+                pass
+        if migration_outcome is not None and migration_outcome.block_writes:
+            msg = migration_outcome.notice or migration_outcome.detail or "用户数据目录需要人工处理，启动已暂停。"
+            try:
+                if sys.platform == "win32":
+                    import ctypes
+
+                    ctypes.windll.user32.MessageBoxW(None, msg, "星瑶Code · 数据迁移提示", 0x30 | 0x00040000)
+            except Exception:
+                pass
+            sys.exit(2)
     _configure_runtime_logging()
     if sys.platform == "win32":
         try:

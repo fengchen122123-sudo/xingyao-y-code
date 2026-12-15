@@ -286,10 +286,16 @@ def spawn_daemon_process(
     if with_lan:
         cmd.append("--lan")
 
+    env = os.environ.copy()
+    from core.data_paths import ACTIVE_DATA_DIR_ENV, get_explicit_data_dir
+
+    if get_explicit_data_dir(env) is None:
+        env[ACTIVE_DATA_DIR_ENV] = str(_data_dir())
     popen_kwargs: Dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
+        "env": env,
     }
     if sys.platform == "win32":
         flags = (

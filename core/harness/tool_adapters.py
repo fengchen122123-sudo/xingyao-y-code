@@ -155,7 +155,6 @@ def _get_imom_active_publish_root():
         if explicit is not None:
             candidates.append(os.path.join(os.fspath(explicit[0]), "imom_projects.json"))
         candidates.append(os.path.join(get_data_dir_str(), "imom_projects.json"))
-        candidates.append(os.path.join(os.path.expanduser("~"), ".ycode", "imom_projects.json"))
         data = None
         for store_file in candidates:
             if not os.path.isfile(store_file):

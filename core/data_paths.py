@@ -16,6 +16,7 @@ from typing import Mapping, Optional
 
 NEW_DATA_DIR_ENV = "XINGYAOCODE_DATA_DIR"
 LEGACY_DATA_DIR_ENV = "YCODE_DATA_DIR"
+ACTIVE_DATA_DIR_ENV = "XINGYAOCODE_ACTIVE_DATA_DIR"
 MIGRATION_STATE_DIR_ENV = "XINGYAOCODE_MIGRATION_STATE_DIR"
 
 NEW_DIR_NAME = ".xingyaocode"
@@ -96,6 +97,17 @@ def resolve_data_dir(
             legacy_path=legacy_path,
             default_path=default_path,
         )
+    if home is None:
+        source_env = os.environ if env is None else env
+        inherited = str(source_env.get(ACTIVE_DATA_DIR_ENV) or "").strip()
+        if inherited:
+            return DataDirResolution(
+                path=Path(os.path.expanduser(inherited)),
+                source="inherited_active",
+                is_custom=False,
+                legacy_path=legacy_path,
+                default_path=default_path,
+            )
     return DataDirResolution(
         path=default_path,
         source="default",

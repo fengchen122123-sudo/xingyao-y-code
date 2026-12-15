@@ -4087,17 +4087,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
     def get_initial_state(self) -> Dict[str, Any]:
         logger.info("get_initial_state 入口被调用（前端桥已打通）")
-        # 首次前端初始化时复用现有通知通道提示可操作的迁移状态（仅展示一次，不刷屏）
-        try:
-            if not getattr(self, "_migration_notice_sent", False):
-                self._migration_notice_sent = True
-                from core.data_migration import get_last_migration_outcome
-
-                mig = get_last_migration_outcome()
-                if mig is not None and mig.notice:
-                    self.emit_event("notice", {"text": mig.notice})
-        except Exception:
-            pass
+        # 启动后不往聊天流插入任何迁移消息；由前端主窗口在可交互后通过独立提醒认领。
         # 前端桥已打通：后台惰性启动局域网手机远程控制服务（不阻塞初始化），
         # 同一线程里紧接着启动局域网 MCP 服务（手机一打开星瑶就能连上手机端
         # MCP 客户端；MCP 复用 LAN 的配对 token，故必须排在 LAN 之后）。
@@ -4253,6 +4243,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 "gui_theme_list_error": gui_theme_list_error,
                 "native_titlebar_color_capability": self._native_titlebar_capability(),
                 "version": str(YCODE_VERSION),
+                "data_migration": self.get_data_migration_status(),
             }
         except Exception as e:
             logger.exception("get_initial_state 失败")
@@ -6247,6 +6238,397 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 "settings": self.get_system_settings(),
             }
 
+    # -----------------------------------------------------------------------
+    # 桌面端用户数据迁移、版本提醒与旧目录残留检查（仅供桌面本机调用）
+    # -----------------------------------------------------------------------
+
+    def _migration_state_lock(self) -> threading.Lock:
+        lock = getattr(self, "_mig_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._mig_lock = lock
+        return lock
+
+    def _blocking_migration_reasons(self) -> List[str]:
+        reasons: List[str] = []
+        if self.has_active_turns():
+            reasons.append("当前仍有对话回合正在执行，请等待完成或停止后再迁移")
+        try:
+            from core.tools import subagent_manager
+
+            if any(
+                getattr(t, "status", "") in ("queued", "running")
+                for t in subagent_manager.list_tasks()
+            ):
+                reasons.append("仍有后台子代理任务正在运行")
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_automation_storage", None) is not None:
+                active_runs = self._automation_storage.list_active_runs()
+                if active_runs:
+                    reasons.append("仍有自动化任务正在运行")
+        except Exception:
+            pass
+        return reasons
+
+    def get_data_migration_status(self) -> Dict[str, Any]:
+        from core.data_migration import get_data_dir_status_snapshot
+
+        snap = get_data_dir_status_snapshot()
+        with self._migration_state_lock():
+            preflight = dict(getattr(self, "_mig_preflight", None) or {})
+            remnant = dict(getattr(self, "_mig_remnant_state", None) or {})
+        snap["preflight"] = preflight if preflight else None
+        snap["remnant_scan"] = remnant if remnant else None
+        return snap
+
+    def claim_migration_reminder(self, window_id: str = "") -> Dict[str, Any]:
+        from core.data_migration import claim_migration_reminder
+
+        return claim_migration_reminder(window_id=str(window_id or f"gui-{os.getpid()}"))
+
+    def ack_migration_reminder_shown(self, claim_id: str) -> Dict[str, Any]:
+        from core.data_migration import ack_migration_reminder_shown
+
+        return ack_migration_reminder_shown(str(claim_id or ""))
+
+    def dismiss_migration_reminder(self, action: str = "dismiss_version", claim_id: str = "") -> Dict[str, Any]:
+        from core.data_migration import dismiss_migration_reminder
+
+        return dismiss_migration_reminder(action=str(action or "dismiss_version"), claim_id=str(claim_id or ""))
+
+    def start_migration_preflight(self) -> Dict[str, Any]:
+        import shutil
+        import uuid as _uuid
+        from core.data_migration import (
+            _detect_active_legacy_writer,
+            _default_identity_checker,
+            _inventory_legacy_dir,
+            _MIN_SPACE_MARGIN_BYTES,
+            select_startup_data_dir,
+        )
+        from core.data_paths import get_default_data_dir, get_legacy_data_dir, get_user_home
+
+        preflight_id = _uuid.uuid4().hex
+        cancel_ev = threading.Event()
+        with self._migration_state_lock():
+            old_ev = getattr(self, "_mig_preflight_cancel", None)
+            if old_ev is not None:
+                old_ev.set()
+            self._mig_preflight_cancel = cancel_ev
+            self._mig_preflight = {
+                "preflight_id": preflight_id,
+                "status": "checking",
+                "message": "正在检查数据…",
+            }
+
+        def _worker():
+            try:
+                outcome = select_startup_data_dir()
+                if cancel_ev.is_set():
+                    return
+                if outcome.status != "legacy_active":
+                    res = {
+                        "preflight_id": preflight_id,
+                        "status": "blocked",
+                        "can_start": False,
+                        "blocking_reasons": [outcome.detail or f"当前状态无需迁移（{outcome.status}）"],
+                        "current_dir": str(outcome.active_dir),
+                        "target_dir": str(get_default_data_dir()),
+                    }
+                else:
+                    home = get_user_home()
+                    legacy_root = get_legacy_data_dir(home)
+                    new_root = get_default_data_dir(home)
+                    db_rels, file_rels, skipped_items, total_bytes = _inventory_legacy_dir(legacy_root)
+                    if cancel_ev.is_set():
+                        return
+                    required_bytes = int(total_bytes * 1.2) + _MIN_SPACE_MARGIN_BYTES
+                    try:
+                        usage = shutil.disk_usage(home)
+                        free_bytes = int(getattr(usage, "free", usage[2]))
+                    except Exception:
+                        free_bytes = required_bytes
+                    blocking = self._blocking_migration_reasons()
+                    ok_id, id_reason = _default_identity_checker(legacy_root)
+                    if not ok_id:
+                        blocking.append(id_reason)
+                    busy = _detect_active_legacy_writer(
+                        legacy_root,
+                        skip_probe_rels={
+                            "ycode_gui.db",
+                            "ycode_gui.db-wal",
+                            "ycode_gui.db-shm",
+                            "ycode_gui.db-journal",
+                        },
+                    )
+                    if busy:
+                        blocking.append(busy)
+                    if free_bytes < required_bytes:
+                        blocking.append(f"磁盘可用空间不足（需要约 {required_bytes} 字节，可用 {free_bytes} 字节）")
+                    res = {
+                        "preflight_id": preflight_id,
+                        "status": "blocked" if blocking else "ready",
+                        "can_start": len(blocking) == 0,
+                        "blocking_reasons": blocking,
+                        "current_dir": str(legacy_root),
+                        "target_dir": str(new_root),
+                        "db_count": len(db_rels),
+                        "file_count": len(file_rels),
+                        "skipped_count": len(skipped_items),
+                        "total_bytes": total_bytes,
+                        "required_bytes": required_bytes,
+                        "free_bytes": free_bytes,
+                        "paused_features": ["新对话与后台任务发送", "自动化计划调度", "桌面宠物与内嵌浏览器"],
+                        "cleanup_scope": "切换验证成功后立即清理已核验的旧文件；未识别的个人文件保留在原目录。",
+                        "restart_notice": "完成后星瑶会自动重启一次。",
+                    }
+                if cancel_ev.is_set():
+                    return
+                with self._migration_state_lock():
+                    if getattr(self, "_mig_preflight", {}).get("preflight_id") == preflight_id:
+                        self._mig_preflight = res
+                self.emit_event("data_migration_updated", {"preflight": res})
+            except Exception as exc:
+                if cancel_ev.is_set():
+                    return
+                err_res = {
+                    "preflight_id": preflight_id,
+                    "status": "error",
+                    "can_start": False,
+                    "blocking_reasons": [f"数据检查失败: {exc}"],
+                }
+                with self._migration_state_lock():
+                    if getattr(self, "_mig_preflight", {}).get("preflight_id") == preflight_id:
+                        self._mig_preflight = err_res
+                self.emit_event("data_migration_updated", {"preflight": err_res})
+
+        threading.Thread(target=_worker, daemon=True, name="migration-preflight").start()
+        return {"ok": True, "preflight_id": preflight_id, "status": "checking"}
+
+    def cancel_migration_preflight(self, preflight_id: str = "") -> Dict[str, Any]:
+        with self._migration_state_lock():
+            ev = getattr(self, "_mig_preflight_cancel", None)
+            if ev is not None:
+                ev.set()
+            cur = getattr(self, "_mig_preflight", None)
+            if not preflight_id or (cur and cur.get("preflight_id") == preflight_id):
+                self._mig_preflight = None
+        return {"ok": True}
+
+    def start_data_migration(self, preflight_id: str = "") -> Dict[str, Any]:
+        from core.data_migration import (
+            _detect_active_legacy_writer,
+            prepare_migration_transaction,
+        )
+        from core.data_paths import get_legacy_data_dir
+
+        with self._migration_state_lock():
+            pf = getattr(self, "_mig_preflight", None)
+            if preflight_id and pf and pf.get("preflight_id") != preflight_id:
+                return {"ok": False, "msg": "预检状态已过期，请重新检查"}
+            if getattr(self, "_migration_quiesced", False):
+                return {"ok": False, "msg": "迁移已在准备或执行中"}
+
+        blocking = self._blocking_migration_reasons()
+        legacy_root = get_legacy_data_dir()
+        busy = _detect_active_legacy_writer(
+            legacy_root,
+            skip_probe_rels={
+                "ycode_gui.db",
+                "ycode_gui.db-wal",
+                "ycode_gui.db-shm",
+                "ycode_gui.db-journal",
+            },
+        )
+        if busy:
+            blocking.append(busy)
+        if blocking:
+            return {"ok": False, "msg": "；".join(blocking), "blocking_reasons": blocking}
+
+        prep = prepare_migration_transaction()
+        if not prep.get("ok"):
+            return prep
+        tx_id = str(prep["tx_id"])
+
+        with self._migration_state_lock():
+            self._migration_quiesced = True
+
+        # 安全停止调度、桌宠与内嵌浏览器，并释放 SQLite/日志句柄（不强杀用户活跃回合）
+        try:
+            if getattr(self, "_automation_engine", None) is not None:
+                self._automation_engine.stop()
+        except Exception:
+            pass
+        try:
+            from core import pet_manager
+
+            pet_manager.stop()
+        except Exception:
+            pass
+        try:
+            embedded = getattr(self, "_embedded_browser", None)
+            if embedded is not None:
+                embedded.shutdown()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_mcp", None) is not None:
+                self._mcp.close()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_memory", None) is not None:
+                self._memory.close()
+        except Exception:
+            pass
+        try:
+            root_logger = logging.getLogger()
+            legacy_norm = os.path.normcase(os.path.abspath(legacy_root))
+            for handler in list(root_logger.handlers):
+                base_fn = getattr(handler, "baseFilename", None)
+                if not base_fn:
+                    continue
+                try:
+                    if os.path.commonpath((os.path.normcase(os.path.abspath(base_fn)), legacy_norm)) == legacy_norm:
+                        root_logger.removeHandler(handler)
+                        handler.close()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        # 允许测试注入轻量 worker_runner 而不退出测试进程
+        injected_runner = getattr(self, "_migration_worker_runner", None)
+        if callable(injected_runner):
+            threading.Thread(
+                target=injected_runner,
+                args=(tx_id,),
+                daemon=True,
+                name="test-migration-worker",
+            ).start()
+            return {"ok": True, "tx_id": tx_id, "restarting": False}
+
+        def _spawn_and_exit():
+            time.sleep(0.25)
+            root_dir = os.path.dirname(os.path.abspath(__file__))
+            if getattr(sys, "frozen", False):
+                cmd = [sys.executable, "--ycode-migrate-worker", "--tx-id", tx_id, "--parent-pid", str(os.getpid()), "--relaunch"]
+            else:
+                cmd = [
+                    sys.executable,
+                    os.path.join(root_dir, "gui_main.py"),
+                    "--ycode-migrate-worker",
+                    "--tx-id", tx_id,
+                    "--parent-pid", str(os.getpid()),
+                    "--relaunch",
+                ]
+            kwargs: Dict[str, Any] = {"env": os.environ.copy()}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+                    subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+                )
+            else:
+                kwargs["start_new_session"] = True
+            try:
+                subprocess.Popen(cmd, **kwargs)
+            except Exception as exc:
+                logger.exception("拉起独立迁移工作进程失败: %s", exc)
+                return
+            exit_fn = getattr(self, "_exit_application", None)
+            if callable(exit_fn):
+                try:
+                    exit_fn()
+                    return
+                except Exception:
+                    pass
+            try:
+                self.shutdown()
+            except Exception:
+                pass
+            os._exit(0)
+
+        threading.Thread(target=_spawn_and_exit, daemon=True, name="migration-handoff").start()
+        return {"ok": True, "tx_id": tx_id, "restarting": True}
+
+    def cancel_data_migration(self, tx_id: str = "") -> Dict[str, Any]:
+        from core.data_migration import request_migration_cancel
+
+        return request_migration_cancel(str(tx_id or ""))
+
+    def get_migration_progress(self) -> Dict[str, Any]:
+        from core.data_migration import get_data_dir_status_snapshot
+
+        snap = get_data_dir_status_snapshot()
+        with self._migration_state_lock():
+            preflight = dict(getattr(self, "_mig_preflight", None) or {})
+        return {
+            "ok": True,
+            "status": snap,
+            "progress": snap.get("progress"),
+            "preflight": preflight if preflight else None,
+        }
+
+    def retry_migration_cleanup(self) -> Dict[str, Any]:
+        from core.data_migration import retry_migration_cleanup
+
+        res = retry_migration_cleanup()
+        return {
+            "ok": not res.block_writes,
+            "status": res.status,
+            "notice": res.notice,
+            "detail": res.detail,
+            "remaining_cleanup": list(res.remaining_cleanup),
+            "snapshot": self.get_data_migration_status(),
+        }
+
+    def resolve_dual_dir_conflict(self, choice: str) -> Dict[str, Any]:
+        from core.data_migration import set_selected_data_root
+
+        try:
+            res = set_selected_data_root(str(choice or "").strip())
+            res["snapshot"] = self.get_data_migration_status()
+            return res
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
+    def recover_interrupted_migration(self) -> Dict[str, Any]:
+        from core.data_migration import recover_interrupted_migration
+
+        res = recover_interrupted_migration()
+        return {
+            "ok": not res.block_writes,
+            "status": res.status,
+            "notice": res.notice,
+            "detail": res.detail,
+            "snapshot": self.get_data_migration_status(),
+        }
+
+    def inspect_legacy_remnants(self) -> Dict[str, Any]:
+        from core.data_migration import inspect_legacy_remnants
+
+        res = inspect_legacy_remnants()
+        with self._migration_state_lock():
+            self._mig_remnant_state = res
+        return res
+
+    def apply_legacy_remnants_plan(self, plan_id: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        from core.data_migration import apply_legacy_remnants_plan
+
+        opts = options if isinstance(options, dict) else {}
+        res = apply_legacy_remnants_plan(
+            str(plan_id or ""),
+            copy_missing=bool(opts.get("copy_missing", True)),
+            clean_identical=bool(opts.get("clean_identical", True)),
+            clean_caches=bool(opts.get("clean_caches", False)),
+            preserve_unknown=bool(opts.get("preserve_unknown", False)),
+        )
+        with self._migration_state_lock():
+            self._mig_remnant_state = None
+        res["snapshot"] = self.get_data_migration_status()
+        return res
+
     def run_doctor(self, skip_network: bool = False) -> Dict[str, Any]:
         try:
             from core.doctor import run_checks
@@ -8066,6 +8448,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         try:
             if self._shutting_down:
                 return {"ok": False, "msg": "应用正在退出"}
+            if getattr(self, "_migration_quiesced", False):
+                return {"ok": False, "msg": "正在准备迁移用户数据，已暂停发送新任务"}
             clean_text = str(new_text or "").strip()
             try:
                 target_msg_id = int(msg_id)
@@ -8807,6 +9191,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         try:
             if self._shutting_down:
                 return {"ok": False, "msg": "应用正在退出"}
+            if getattr(self, "_migration_quiesced", False):
+                return {"ok": False, "msg": "正在准备迁移用户数据，已暂停发送新任务"}
             clean_text = str(text or "").strip()
             attach_list = [str(p) for p in (attachments or []) if str(p).strip()]
             if not clean_text and not attach_list:
@@ -10006,6 +10392,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         try:
             if self._shutting_down:
                 return {"ok": False, "msg": "应用正在退出"}
+            if getattr(self, "_migration_quiesced", False):
+                return {"ok": False, "msg": "正在准备迁移用户数据，已暂停发送新任务"}
             from core.automation.models import MAX_TASKS, validate_task
 
             raw = dict(task or {})
@@ -10061,6 +10449,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         try:
             if self._shutting_down:
                 return {"ok": False, "msg": "应用正在退出"}
+            if getattr(self, "_migration_quiesced", False):
+                return {"ok": False, "msg": "正在准备迁移用户数据，已暂停发送新任务"}
             task = self._automation_storage.get_task(str(task_id or ""))
             if task is None:
                 return {"ok": False, "msg": "任务不存在"}

@@ -11,6 +11,7 @@ from core.turn_undo.transaction import (
     _operation_dir,
     _STAGE_PREFIX,
     fingerprint_line,
+    resolve_managed_undo_target,
 )
 from core.turn_undo.models import (
     FileStageStatus,
@@ -177,7 +178,11 @@ def _classify_recovery_files(storage: TurnUndoStorage, operation) -> tuple[list,
         if row is None:
             unknown.append((op_file, None, "文件记录缺失"))
             continue
-        actual = recorder_mod.capture_node_state(row.canonical_path)
+        target_path, _remapped = resolve_managed_undo_target(
+            row.canonical_path,
+            allow_missing_leaf=(op_file.rollback_kind == RollbackKind.DELETE_CREATED.value or op_file.apply_status == FileStageStatus.APPLIED.value),
+        )
+        actual = recorder_mod.capture_node_state(target_path)
         if op_file.apply_status == FileStageStatus.APPLIED.value:
             expected_blob = row.before_blob_sha256
             if op_file.rollback_kind == RollbackKind.DELETE_CREATED.value:
@@ -275,7 +280,8 @@ def preview_recovery(
     for opf, row, _ in (
         (processed + remaining) if action is RecoveryAction.CANCEL_REVERT else remaining
     ):
-        pairs.append((row.canonical_path, recorder_mod.capture_node_state(row.canonical_path)))
+        target_path, _remapped = resolve_managed_undo_target(row.canonical_path, allow_missing_leaf=True)
+        pairs.append((target_path, recorder_mod.capture_node_state(target_path)))
     token = secrets.token_urlsafe(32)
     storage.create_confirmation(
         operation_id=child.operation_id,
@@ -403,10 +409,10 @@ def execute_recovery(
             target_entries = remaining
         else:
             target_entries = processed + remaining
-        pairs = [
-            (row.canonical_path, recorder_mod.capture_node_state(row.canonical_path))
-            for _, row, _ in target_entries
-        ]
+        pairs = []
+        for _, row, _ in target_entries:
+            target_path, _remapped = resolve_managed_undo_target(row.canonical_path, allow_missing_leaf=True)
+            pairs.append((target_path, recorder_mod.capture_node_state(target_path)))
         if _recovery_fingerprint_set(pairs) != confirmation["fingerprint_set_sha256"]:
             raise TurnUndoError(
                 UndoErrorCode.FILE_CONFLICT,
@@ -595,12 +601,16 @@ def _apply_continue(storage, checkpoint, child_id, remaining) -> list[str]:
     affected: list[str] = []
     for ordinal, (op_file, row, _) in enumerate(remaining):
         action = RollbackKind(op_file.rollback_kind)
+        target_path, _remapped = resolve_managed_undo_target(
+            row.canonical_path,
+            allow_missing_leaf=(action is RollbackKind.RESTORE_DELETED),
+        )
         if action is RollbackKind.DELETE_CREATED:
             isolated = isolation_dir / f"{child_id}-{ordinal}.isolated"
             if isolated.exists():
                 isolated.unlink()
-            shutil.move(row.canonical_path, str(isolated))
-            after = recorder_mod.capture_node_state(row.canonical_path)
+            shutil.move(target_path, str(isolated))
+            after = recorder_mod.capture_node_state(target_path)
             if after.kind is not NodeKind.MISSING:
                 raise TurnUndoError(
                     UndoErrorCode.FILE_CONFLICT,
@@ -613,9 +623,10 @@ def _apply_continue(storage, checkpoint, child_id, remaining) -> list[str]:
                     f"缺少修改前快照: {row.display_path}",
                 )
             data = storage.blob_store.read_bytes(row.before_blob_sha256)
-            target = Path(row.canonical_path)
+            target = Path(target_path)
             stage = target.parent / f"{_STAGE_PREFIX}{child_id}-{ordinal}{target.suffix}"
             try:
+                target.parent.mkdir(parents=True, exist_ok=True)
                 with open(stage, "wb") as handle:
                     handle.write(data)
                     handle.flush()
@@ -625,7 +636,7 @@ def _apply_continue(storage, checkpoint, child_id, remaining) -> list[str]:
                         os.chmod(stage, row.before_mode)
                     except OSError:
                         pass
-                os.replace(stage, row.canonical_path)
+                os.replace(stage, target_path)
             except OSError as exc:
                 stage.unlink(missing_ok=True)
                 raise TurnUndoError(
@@ -633,7 +644,7 @@ def _apply_continue(storage, checkpoint, child_id, remaining) -> list[str]:
                     f"恢复文件失败 {row.display_path}: {exc}",
                 ) from exc
             problem = recorder_mod.verify_target_state(
-                row.canonical_path, row.before_blob_sha256, row.before_mode,
+                target_path, row.before_blob_sha256, row.before_mode,
             )
             if problem is not None:
                 raise TurnUndoError(
@@ -645,7 +656,8 @@ def _apply_continue(storage, checkpoint, child_id, remaining) -> list[str]:
 
 
 def _refresh_after_identity(storage, row) -> None:
-    actual = recorder_mod.capture_node_state(row.canonical_path)
+    target_path, _remapped = resolve_managed_undo_target(row.canonical_path, allow_missing_leaf=True)
+    actual = recorder_mod.capture_node_state(target_path)
     with storage._manager._lock:
         cursor = storage.conn.cursor()
         try:
@@ -666,6 +678,7 @@ def _apply_cancel(storage, checkpoint, child_id, processed, remaining) -> list[s
     affected: list[str] = []
     for ordinal, (op_file, row, _) in enumerate(processed):
         action = RollbackKind(op_file.rollback_kind)
+        target_path, _remapped = resolve_managed_undo_target(row.canonical_path, allow_missing_leaf=True)
         if action is RollbackKind.DELETE_CREATED:
             isolated = (
                 _default_data_dir() / "undo_transactions" / op_file.operation_id
@@ -676,7 +689,7 @@ def _apply_cancel(storage, checkpoint, child_id, processed, remaining) -> list[s
                     UndoErrorCode.SNAPSHOT_MISSING,
                     f"隔离文件缺失，无法取消撤销: {row.display_path}",
                 )
-            target = Path(row.canonical_path)
+            target = Path(target_path)
             if target.exists():
                 raise TurnUndoError(
                     UndoErrorCode.FILE_CONFLICT,
@@ -690,7 +703,7 @@ def _apply_cancel(storage, checkpoint, child_id, processed, remaining) -> list[s
             isolated = isolation_dir / f"{child_id}-{ordinal}.restored-deleted"
             if isolated.exists():
                 isolated.unlink()
-            shutil.move(row.canonical_path, str(isolated))
+            shutil.move(target_path, str(isolated))
         else:
             rollback_blob = op_file.rollback_blob_sha256
             if not rollback_blob:
@@ -699,9 +712,10 @@ def _apply_cancel(storage, checkpoint, child_id, processed, remaining) -> list[s
                     f"缺少撤销前回滚快照: {row.display_path}",
                 )
             data = storage.blob_store.read_bytes(rollback_blob)
-            target = Path(row.canonical_path)
+            target = Path(target_path)
             stage = target.parent / f"{_STAGE_PREFIX}{child_id}-{ordinal}{target.suffix}"
             try:
+                target.parent.mkdir(parents=True, exist_ok=True)
                 with open(stage, "wb") as handle:
                     handle.write(data)
                     handle.flush()
@@ -711,7 +725,7 @@ def _apply_cancel(storage, checkpoint, child_id, processed, remaining) -> list[s
                         os.chmod(stage, op_file.rollback_mode)
                     except OSError:
                         pass
-                os.replace(stage, row.canonical_path)
+                os.replace(stage, target_path)
             except OSError as exc:
                 stage.unlink(missing_ok=True)
                 raise TurnUndoError(
@@ -719,7 +733,7 @@ def _apply_cancel(storage, checkpoint, child_id, processed, remaining) -> list[s
                     f"回滚文件失败 {row.display_path}: {exc}",
                 ) from exc
             problem = recorder_mod.verify_target_state(
-                row.canonical_path, rollback_blob, op_file.rollback_mode,
+                target_path, rollback_blob, op_file.rollback_mode,
             )
             if problem is not None:
                 raise TurnUndoError(

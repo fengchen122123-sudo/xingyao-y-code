@@ -140,8 +140,9 @@ try:
             sys.exit(2)
 except SystemExit:
     raise
-except Exception:
-    pass
+except Exception as _boot_exc:
+    print(f"🚨 用户数据目录检查失败，已暂停启动以免覆盖数据: {_boot_exc}", file=sys.stderr)
+    sys.exit(2)
 
 from core.runtime_warnings import configure_runtime_warnings
 configure_runtime_warnings()

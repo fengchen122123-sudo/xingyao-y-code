@@ -219,6 +219,7 @@ def get_system_settings(
         load_watermark_base,
     )
     from core.subagent_settings import subagent_enabled as _get_subagent_enabled
+    from core.data_migration import get_data_dir_status_snapshot as _get_data_dir_snapshot
 
     return {
         "command_shell": selected,
@@ -248,6 +249,7 @@ def get_system_settings(
         "ai_output_dir_setting": _get_ai_output_dir_setting(),
         "ai_output_dir_default": str(_default_ai_output_dir()),
         "subagent_enabled": _get_subagent_enabled(),
+        "data_dir": _get_data_dir_snapshot(),
     }
 
 

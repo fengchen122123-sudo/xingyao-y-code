@@ -297,6 +297,112 @@ export interface DecisionAuditSummary {
   msg?: string;
 }
 
+export interface DataMigrationProgress {
+  tx_id?: string;
+  stage?: string;
+  label?: string;
+  percent?: number | null;
+  in_progress?: boolean;
+  cancellable?: boolean;
+  pid?: number;
+  updated_at?: number;
+  stale?: boolean;
+}
+
+export interface DataMigrationPreflight {
+  preflight_id: string;
+  status: 'checking' | 'ready' | 'blocked' | 'error' | (string & {});
+  message?: string;
+  can_start?: boolean;
+  blocking_reasons?: string[];
+  current_dir?: string;
+  target_dir?: string;
+  db_count?: number;
+  file_count?: number;
+  skipped_count?: number;
+  total_bytes?: number;
+  required_bytes?: number;
+  free_bytes?: number;
+  paused_features?: string[];
+  cleanup_scope?: string;
+  restart_notice?: string;
+}
+
+export interface DataMigrationRemnantReport {
+  ok: boolean;
+  msg?: string;
+  plan_id?: string;
+  legacy_exists?: boolean;
+  status_label?: string;
+  summary?: {
+    missing_count: number;
+    identical_count: number;
+    conflict_count: number;
+    legacy_db_count: number;
+    cache_group_count: number;
+    unknown_top_count: number;
+    unknown_file_count: number;
+    unsafe_count: number;
+    in_use_count: number;
+    total_bytes: number;
+  };
+  items?: {
+    missing?: string[];
+    identical?: string[];
+    conflicts?: Array<{ rel: string; reason: string }>;
+    legacy_dbs?: Array<{ rel: string; size: number; new_exists: boolean; note: string }>;
+    cache_groups?: Array<{ rel: string; file_count: number; size: number }>;
+    unknown?: Array<{ rel: string; is_dir: boolean; file_count: number; size: number }>;
+    unsafe?: Array<{ rel: string; reason: string }>;
+    in_use?: Array<{ rel: string; size?: number; reason: string }>;
+  };
+}
+
+export interface DataMigrationStatus {
+  state:
+    | 'fresh'
+    | 'legacy_active'
+    | 'already_new'
+    | 'custom_dir'
+    | 'cleanup_pending'
+    | 'dual_dir_conflict'
+    | 'migration_in_progress'
+    | 'recovery_needed'
+    | 'target_missing_recovery'
+    | 'rolled_back'
+    | 'blocked'
+    | (string & {});
+  active_dir: string;
+  legacy_dir: string;
+  target_dir: string;
+  is_custom: boolean;
+  custom_env_var?: string;
+  has_legacy_remnants: boolean;
+  needs_recovery?: boolean;
+  tx_stage?: string;
+  tx_id?: string;
+  selected_root?: 'legacy' | 'new' | null;
+  can_migrate: boolean;
+  can_check_remnants: boolean;
+  can_retry_cleanup: boolean;
+  in_progress: boolean;
+  progress?: DataMigrationProgress | null;
+  preflight?: DataMigrationPreflight | null;
+  remnant_scan?: DataMigrationRemnantReport | null;
+  notice?: string;
+  detail?: string;
+  version?: string;
+}
+
+export interface DataMigrationReminderClaim {
+  should_show: boolean;
+  reason?: string;
+  claim_id?: string;
+  version?: string;
+  current_dir?: string;
+  target_dir?: string;
+}
+
 export interface SystemSettingsSnapshot {
   command_shell: string;
   command_shell_options: CommandShellOption[];
@@ -331,6 +437,7 @@ export interface SystemSettingsSnapshot {
     error_code?: string;
     reason?: string;
   };
+  data_dir?: DataMigrationStatus;
 }
 
 export interface SystemSettingsMutationResult {
@@ -1049,6 +1156,7 @@ export interface InitialState {
   gui_theme_error: import('../themes/types').GuiThemeError | null;
   gui_theme_list_error: import('../themes/types').GuiThemeError | null;
   native_titlebar_color_capability: NativeTitlebarColorCapability;
+  data_migration?: DataMigrationStatus;
 }
 
 export interface ActiveTurnSnapshot {
@@ -1277,6 +1385,7 @@ export type BridgeEventType =
   | 'bg_convert_progress'
   | 'bg_convert_done'
   | 'bg_convert_error'
+  | 'data_migration_updated'
   | (string & {});
 
 export type TurnUndoStatusValue =
@@ -2279,6 +2388,36 @@ export interface PyWebViewAPI {
   git_resolve_conflict(workdir: string, path: string, resultText?: string, side?: string): Promise<GitBridgeResult>;
   git_recover_branch(workdir: string, oid: string, name: string): Promise<GitBridgeResult>;
   git_ai_assist(workdir: string, kind: string): Promise<GitBridgeResult>;
+
+  get_data_migration_status(): Promise<DataMigrationStatus>;
+  claim_migration_reminder(windowId?: string): Promise<DataMigrationReminderClaim>;
+  ack_migration_reminder_shown(claimId: string): Promise<{ ok: boolean; version?: string; msg?: string }>;
+  dismiss_migration_reminder(action?: string, claimId?: string): Promise<{ ok: boolean; action?: string; version?: string }>;
+  start_migration_preflight(): Promise<{ ok: boolean; preflight_id?: string; status?: string; msg?: string }>;
+  cancel_migration_preflight(preflightId?: string): Promise<{ ok: boolean }>;
+  start_data_migration(preflightId?: string): Promise<{ ok: boolean; tx_id?: string; restarting?: boolean; msg?: string; blocking_reasons?: string[] }>;
+  cancel_data_migration(txId?: string): Promise<{ ok: boolean; cancellable?: boolean; msg?: string }>;
+  get_migration_progress(): Promise<{ ok: boolean; status?: DataMigrationStatus; progress?: DataMigrationProgress | null; preflight?: DataMigrationPreflight | null }>;
+  retry_migration_cleanup(): Promise<{ ok: boolean; status?: string; notice?: string; detail?: string; remaining_cleanup?: string[]; snapshot?: DataMigrationStatus }>;
+  resolve_dual_dir_conflict(choice: 'legacy' | 'new'): Promise<{ ok: boolean; choice?: string; active_dir?: string; restart_required?: boolean; msg?: string; snapshot?: DataMigrationStatus }>;
+  recover_interrupted_migration(): Promise<{ ok: boolean; status?: string; notice?: string; detail?: string; snapshot?: DataMigrationStatus }>;
+  inspect_legacy_remnants(): Promise<DataMigrationRemnantReport>;
+  apply_legacy_remnants_plan(
+    planId: string,
+    options?: { copy_missing?: boolean; clean_identical?: boolean; clean_caches?: boolean; preserve_unknown?: boolean },
+  ): Promise<{
+    ok: boolean;
+    msg?: string;
+    copied_count?: number;
+    cleaned_count?: number;
+    preserved_count?: number;
+    still_in_use_count?: number;
+    still_in_use?: string[];
+    warnings?: string[];
+    remaining_legacy_exists?: boolean;
+    status_label?: string;
+    snapshot?: DataMigrationStatus;
+  }>;
 }
 
 export interface GitBridgeResult {

@@ -730,3 +730,161 @@ describe('component compatibility warnings', () => {
     expect(compApi.download_search_component).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('data directory migration row', () => {
+  afterEach(() => {
+    delete (window as any).pywebview;
+    delete (window as any).__ycRemoteBridge;
+    delete (window as any).__ycMobileShimLoaded;
+  });
+
+  function mountWithDataDir(dataDir: Record<string, any>) {
+    setActivePinia(createPinia());
+    const store = useAppStore();
+    store.systemSettings = {
+      command_shell: 'auto',
+      command_shell_available: true,
+      command_shell_error: '',
+      remote_token_ttl: 86400,
+      ...turnStepLimitFields,
+      ...contextWatermarkFields,
+      ...aiOutputDirFields,
+      ...computerSettings,
+      data_dir: dataDir as any,
+    } as typeof store.systemSettings;
+    store.dataMigrationStatus = dataDir as any;
+    return { store, wrapper: mount(SystemSettings) };
+  }
+
+  it('renders legacy_active, already_new, remnants, custom_dir, cleanup_pending, conflict, and in_progress states', async () => {
+    // 1. legacy_active
+    const { wrapper: wLegacy } = mountWithDataDir({
+      state: 'legacy_active',
+      active_dir: 'C:\\Users\\demo\\.ycode',
+      legacy_dir: 'C:\\Users\\demo\\.ycode',
+      target_dir: 'C:\\Users\\demo\\.xingyaocode',
+      is_custom: false,
+      has_legacy_remnants: false,
+      can_migrate: true,
+      can_check_remnants: false,
+      can_retry_cleanup: false,
+      in_progress: false,
+    });
+    expect(wLegacy.get('[data-test="data-dir-migrate-btn"]').text()).toContain('迁移数据');
+    expect(wLegacy.get('[data-test="data-dir-target-path"]').text()).toContain('.xingyaocode');
+
+    // 2. already_new without remnants
+    const { wrapper: wClean } = mountWithDataDir({
+      state: 'already_new',
+      active_dir: 'C:\\Users\\demo\\.xingyaocode',
+      legacy_dir: 'C:\\Users\\demo\\.ycode',
+      target_dir: 'C:\\Users\\demo\\.xingyaocode',
+      is_custom: false,
+      has_legacy_remnants: false,
+      tx_stage: 'DONE',
+      can_migrate: false,
+      can_check_remnants: false,
+      can_retry_cleanup: false,
+      in_progress: false,
+    });
+    expect(wClean.get('[data-test="data-dir-badge"]').text()).toContain('清理完成');
+    expect(wClean.find('[data-test="data-dir-migrate-btn"]').exists()).toBe(false);
+    expect(wClean.find('[data-test="data-dir-check-remnants-btn"]').exists()).toBe(false);
+
+    // 3. already_new with remnants
+    const { wrapper: wRem } = mountWithDataDir({
+      state: 'already_new',
+      active_dir: 'C:\\Users\\demo\\.xingyaocode',
+      legacy_dir: 'C:\\Users\\demo\\.ycode',
+      target_dir: 'C:\\Users\\demo\\.xingyaocode',
+      is_custom: false,
+      has_legacy_remnants: true,
+      can_migrate: false,
+      can_check_remnants: true,
+      can_retry_cleanup: false,
+      in_progress: false,
+    });
+    expect(wRem.get('[data-test="data-dir-description"]').text()).toContain('发现旧目录内容');
+    expect(wRem.get('[data-test="data-dir-check-remnants-btn"]').text()).toContain('检查旧目录');
+
+    // 4. custom_dir
+    const { wrapper: wCustom } = mountWithDataDir({
+      state: 'custom_dir',
+      active_dir: 'D:\\custom-data',
+      legacy_dir: 'C:\\Users\\demo\\.ycode',
+      target_dir: 'C:\\Users\\demo\\.xingyaocode',
+      is_custom: true,
+      custom_env_var: 'XINGYAOCODE_DATA_DIR',
+      has_legacy_remnants: false,
+      can_migrate: false,
+      can_check_remnants: false,
+      can_retry_cleanup: false,
+      in_progress: false,
+    });
+    expect(wCustom.get('[data-test="data-dir-badge"]').text()).toContain('XINGYAOCODE_DATA_DIR');
+    expect(wCustom.find('[data-test="data-dir-migrate-btn"]').exists()).toBe(false);
+
+    // 5. cleanup_pending
+    const { wrapper: wPending } = mountWithDataDir({
+      state: 'cleanup_pending',
+      active_dir: 'C:\\Users\\demo\\.xingyaocode',
+      legacy_dir: 'C:\\Users\\demo\\.ycode',
+      target_dir: 'C:\\Users\\demo\\.xingyaocode',
+      is_custom: false,
+      has_legacy_remnants: true,
+      can_migrate: false,
+      can_check_remnants: true,
+      can_retry_cleanup: true,
+      in_progress: false,
+    });
+    expect(wPending.get('[data-test="data-dir-retry-cleanup-btn"]').text()).toContain('重试清理');
+
+    // 6. dual_dir_conflict
+    const { wrapper: wConflict } = mountWithDataDir({
+      state: 'dual_dir_conflict',
+      active_dir: 'C:\\Users\\demo\\.xingyaocode',
+      legacy_dir: 'C:\\Users\\demo\\.ycode',
+      target_dir: 'C:\\Users\\demo\\.xingyaocode',
+      is_custom: false,
+      has_legacy_remnants: true,
+      can_migrate: false,
+      can_check_remnants: false,
+      can_retry_cleanup: false,
+      in_progress: false,
+    });
+    expect(wConflict.get('[data-test="data-dir-conflict-btn"]').text()).toContain('核对并选择目录');
+
+    // 7. in_progress
+    const { wrapper: wProg } = mountWithDataDir({
+      state: 'migration_in_progress',
+      active_dir: 'C:\\Users\\demo\\.ycode',
+      legacy_dir: 'C:\\Users\\demo\\.ycode',
+      target_dir: 'C:\\Users\\demo\\.xingyaocode',
+      is_custom: false,
+      has_legacy_remnants: false,
+      can_migrate: false,
+      can_check_remnants: false,
+      can_retry_cleanup: false,
+      in_progress: true,
+      progress: { stage: 'STAGED', label: '正在复制用户文件…' },
+    });
+    expect(wProg.get('[data-test="data-dir-progress-btn"]').text()).toContain('查看进度');
+  });
+
+  it('hides data directory controls on remote/mobile bridge', () => {
+    (window as any).__ycRemoteBridge = true;
+    const { wrapper } = mountWithDataDir({
+      state: 'legacy_active',
+      active_dir: 'C:\\Users\\demo\\.ycode',
+      legacy_dir: 'C:\\Users\\demo\\.ycode',
+      target_dir: 'C:\\Users\\demo\\.xingyaocode',
+      is_custom: false,
+      has_legacy_remnants: false,
+      can_migrate: true,
+      can_check_remnants: false,
+      can_retry_cleanup: false,
+      in_progress: false,
+    });
+    expect(wrapper.find('[data-test="data-dir-row"]').exists()).toBe(false);
+  });
+});

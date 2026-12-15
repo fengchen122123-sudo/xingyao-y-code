@@ -58,6 +58,10 @@ import type {
   GoalStateInfo,
   GitSnapshotDto,
   WorkspacePromptSuggestion,
+  DataMigrationStatus,
+  DataMigrationPreflight,
+  DataMigrationRemnantReport,
+  DataMigrationProgress,
   EmbeddedBrowserSurfacePhase,
 } from '../types/pywebview';
 import { emitPtyData, emitPtyExit } from '../utils/ptyBus';
@@ -1169,6 +1173,26 @@ navItems: [] as Array<{ id: number; preview: string }>,
       installerPath: '',
       showUpdateModal: false,
       errorMessage: '',
+    },
+
+    dataMigrationStatus: null as DataMigrationStatus | null,
+    migrationReminder: {
+      visible: false,
+      claimId: '',
+      version: '',
+      currentDir: '',
+      targetDir: '',
+    },
+    migrationReminderAttempted: false,
+    migrationModal: {
+      open: false,
+      mode: 'preflight' as 'preflight' | 'progress' | 'remnants' | 'conflict' | 'recovery',
+      preflight: null as DataMigrationPreflight | null,
+      progress: null as DataMigrationProgress | null,
+      remnants: null as DataMigrationRemnantReport | null,
+      busy: false,
+      error: '',
+      resultMsg: '',
     },
 
     confirmModal: { show: false, title: '', sub: '', message: '', confirmLabel: '确定删除', notice: false } as ConfirmState,
@@ -3070,6 +3094,12 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.decisionEnabled = !!(init as any).decision_enabled;
         if (init.system_settings) {
           this.systemSettings = init.system_settings;
+          if (init.system_settings.data_dir) {
+            this.dataMigrationStatus = init.system_settings.data_dir;
+          }
+        }
+        if (init.data_migration) {
+          this.dataMigrationStatus = init.data_migration;
         }
         const personaInit = (init as any).persona_settings;
         if (personaInit && typeof personaInit === 'object') {
@@ -3344,6 +3374,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
       try {
         const settings = await api.get_system_settings();
         this.systemSettings = settings;
+        if (settings && settings.data_dir) {
+          this.dataMigrationStatus = settings.data_dir;
+        }
         this.pruneSubagentRightPanelTabs();
         return settings;
       } catch (err) {
@@ -3602,6 +3635,355 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.notifyModal('电脑操控', '默认浏览器设置失败: ' + err);
         return false;
       }
+    },
+
+    isLocalDesktopClient(): boolean {
+      if (typeof window === 'undefined') return true;
+      return !((window as any).__ycRemoteBridge || (window as any).__ycMobileShimLoaded);
+    },
+
+    async refreshDataMigrationStatus(options: { silent?: boolean } = {}): Promise<DataMigrationStatus | null> {
+      if (!this.isLocalDesktopClient()) return null;
+      const api = this._api();
+      if (!api || typeof api.get_data_migration_status !== 'function') return null;
+      try {
+        const snap = await api.get_data_migration_status();
+        if (snap) {
+          this.dataMigrationStatus = snap;
+          if (snap.preflight && !this.migrationModal.preflight) {
+            this.migrationModal.preflight = snap.preflight;
+          }
+          if (snap.progress) {
+            this.migrationModal.progress = snap.progress;
+          }
+        }
+        return snap || null;
+      } catch (err) {
+        if (!options.silent) {
+          this.migrationModal.error = '读取数据目录状态失败: ' + err;
+        }
+        return null;
+      }
+    },
+
+    async tryClaimMigrationReminder(windowId = 'main-window'): Promise<boolean> {
+      if (this.migrationReminderAttempted || !this.isLocalDesktopClient()) return false;
+      const api = this._api();
+      if (!api || typeof api.claim_migration_reminder !== 'function') return false;
+      this.migrationReminderAttempted = true;
+      try {
+        const res = await api.claim_migration_reminder(windowId);
+        if (res && res.should_show) {
+          this.migrationReminder = {
+            visible: true,
+            claimId: String(res.claim_id || ''),
+            version: String(res.version || ''),
+            currentDir: String(res.current_dir || ''),
+            targetDir: String(res.target_dir || ''),
+          };
+          return true;
+        }
+      } catch {
+        // 认领失败不打断用户启动
+      }
+      return false;
+    },
+
+    async ackMigrationReminder(): Promise<void> {
+      const claimId = this.migrationReminder.claimId;
+      const api = this._api();
+      if (!claimId || !api || typeof api.ack_migration_reminder_shown !== 'function') return;
+      try {
+        await api.ack_migration_reminder_shown(claimId);
+      } catch {
+        // ignore
+      }
+    },
+
+    async dismissMigrationReminder(action: 'close' | 'dismiss_version' | 'start_preflight' = 'dismiss_version'): Promise<void> {
+      const claimId = this.migrationReminder.claimId;
+      this.migrationReminder.visible = false;
+      const api = this._api();
+      if (!api || typeof api.dismiss_migration_reminder !== 'function') return;
+      try {
+        await api.dismiss_migration_reminder(action, claimId);
+      } catch {
+        // ignore
+      }
+    },
+
+    async openMigrationPreflight(): Promise<void> {
+      if (!this.isLocalDesktopClient()) return;
+      if (this.migrationReminder.visible) {
+        await this.dismissMigrationReminder('start_preflight');
+      }
+      this.migrationModal.open = true;
+      this.migrationModal.mode = 'preflight';
+      this.migrationModal.error = '';
+      this.migrationModal.resultMsg = '';
+      this.migrationModal.busy = true;
+      this.migrationModal.preflight = {
+        preflight_id: '',
+        status: 'checking',
+        message: '正在检查数据…',
+      };
+      const api = this._api();
+      if (!api || typeof api.start_migration_preflight !== 'function') {
+        this.migrationModal.busy = false;
+        this.migrationModal.error = '当前宿主不支持数据迁移预检';
+        return;
+      }
+      try {
+        const res = await api.start_migration_preflight();
+        if (res && res.preflight_id) {
+          this.migrationModal.preflight = {
+            preflight_id: res.preflight_id,
+            status: 'checking',
+            message: '正在检查数据…',
+          };
+          // 轮询兜底，避免个别环境事件丢失时弹窗一直停在 checking
+          window.setTimeout(async () => {
+            if (this.migrationModal.open && this.migrationModal.mode === 'preflight' && this.migrationModal.preflight?.status === 'checking') {
+              const p = await api.get_migration_progress?.();
+              if (p?.preflight) {
+                this.migrationModal.preflight = p.preflight;
+                this.migrationModal.busy = p.preflight.status === 'checking';
+              }
+            }
+          }, 900);
+        } else {
+          this.migrationModal.busy = false;
+          this.migrationModal.error = res?.msg || '启动数据检查失败';
+        }
+      } catch (err) {
+        this.migrationModal.busy = false;
+        this.migrationModal.error = '启动数据检查失败: ' + err;
+      }
+    },
+
+    async cancelMigrationPreflight(): Promise<void> {
+      const pid = this.migrationModal.preflight?.preflight_id || '';
+      this.migrationModal.open = false;
+      this.migrationModal.busy = false;
+      const api = this._api();
+      if (api && typeof api.cancel_migration_preflight === 'function') {
+        try {
+          await api.cancel_migration_preflight(pid);
+        } catch {
+          // ignore
+        }
+      }
+    },
+
+    async confirmStartDataMigration(): Promise<void> {
+      const api = this._api();
+      if (!api || typeof api.start_data_migration !== 'function') return;
+      const preflightId = this.migrationModal.preflight?.preflight_id || '';
+      this.migrationModal.busy = true;
+      this.migrationModal.error = '';
+      try {
+        const res = await api.start_data_migration(preflightId);
+        if (!res || !res.ok) {
+          this.migrationModal.busy = false;
+          this.migrationModal.error = res?.msg || '无法开始迁移';
+          if (res?.blocking_reasons && this.migrationModal.preflight) {
+            this.migrationModal.preflight = {
+              ...this.migrationModal.preflight,
+              status: 'blocked',
+              can_start: false,
+              blocking_reasons: res.blocking_reasons,
+            };
+          }
+          return;
+        }
+        this.migrationModal.mode = 'progress';
+        this.migrationModal.busy = false;
+        this.migrationModal.progress = {
+          tx_id: res.tx_id || '',
+          stage: 'QUEUED',
+          label: res.restarting ? '正在保存当前状态并重启以完成迁移…' : '正在执行迁移…',
+          percent: 5,
+          in_progress: true,
+          cancellable: true,
+        };
+        await this.refreshDataMigrationStatus({ silent: true });
+      } catch (err) {
+        this.migrationModal.busy = false;
+        this.migrationModal.error = '启动迁移失败: ' + err;
+      }
+    },
+
+    async openMigrationProgress(): Promise<void> {
+      this.migrationModal.open = true;
+      this.migrationModal.mode = 'progress';
+      this.migrationModal.error = '';
+      const api = this._api();
+      if (api && typeof api.get_migration_progress === 'function') {
+        try {
+          const res = await api.get_migration_progress();
+          if (res?.status) this.dataMigrationStatus = res.status;
+          if (res?.progress) this.migrationModal.progress = res.progress;
+        } catch {
+          // ignore
+        }
+      }
+    },
+
+    async cancelDataMigration(): Promise<void> {
+      const api = this._api();
+      if (!api || typeof api.cancel_data_migration !== 'function') return;
+      const txId = this.migrationModal.progress?.tx_id || this.dataMigrationStatus?.tx_id || '';
+      try {
+        const res = await api.cancel_data_migration(txId);
+        if (!res || !res.ok) {
+          this.migrationModal.error = res?.msg || '当前阶段不可取消';
+        } else {
+          this.migrationModal.resultMsg = res.msg || '已请求在安全检查点取消迁移';
+        }
+      } catch (err) {
+        this.migrationModal.error = '取消请求失败: ' + err;
+      }
+    },
+
+    async retryMigrationCleanup(): Promise<void> {
+      const api = this._api();
+      if (!api || typeof api.retry_migration_cleanup !== 'function') return;
+      this.migrationModal.busy = true;
+      this.migrationModal.error = '';
+      try {
+        const res = await api.retry_migration_cleanup();
+        if (res?.snapshot) this.dataMigrationStatus = res.snapshot;
+        if (!res?.ok) {
+          this.migrationModal.error = res?.detail || res?.notice || '部分旧文件仍被占用，请稍后重试';
+        } else {
+          this.migrationModal.resultMsg = '旧目录清理完成';
+        }
+      } catch (err) {
+        this.migrationModal.error = '重试清理失败: ' + err;
+      } finally {
+        this.migrationModal.busy = false;
+      }
+    },
+
+    openDualDirConflictModal(): void {
+      this.migrationModal.open = true;
+      this.migrationModal.mode = 'conflict';
+      this.migrationModal.error = '';
+      this.migrationModal.resultMsg = '';
+    },
+
+    async resolveDualDirConflict(choice: 'legacy' | 'new'): Promise<void> {
+      const api = this._api();
+      if (!api || typeof api.resolve_dual_dir_conflict !== 'function') return;
+      this.migrationModal.busy = true;
+      this.migrationModal.error = '';
+      try {
+        const res = await api.resolve_dual_dir_conflict(choice);
+        if (res?.snapshot) this.dataMigrationStatus = res.snapshot;
+        if (!res?.ok) {
+          this.migrationModal.error = res?.msg || '保存目录选择失败';
+        } else {
+          this.migrationModal.resultMsg = `已选定使用目录：${res.active_dir || ''}（请重启星瑶Code 生效）`;
+        }
+      } catch (err) {
+        this.migrationModal.error = '选择目录失败: ' + err;
+      } finally {
+        this.migrationModal.busy = false;
+      }
+    },
+
+    openRecoveryModal(): void {
+      this.migrationModal.open = true;
+      this.migrationModal.mode = 'recovery';
+      this.migrationModal.error = '';
+      this.migrationModal.resultMsg = '';
+    },
+
+    async recoverInterruptedMigration(): Promise<void> {
+      const api = this._api();
+      if (!api || typeof api.recover_interrupted_migration !== 'function') return;
+      this.migrationModal.busy = true;
+      this.migrationModal.error = '';
+      try {
+        const res = await api.recover_interrupted_migration();
+        if (res?.snapshot) this.dataMigrationStatus = res.snapshot;
+        if (!res?.ok) {
+          this.migrationModal.error = res?.detail || res?.notice || '恢复未完成';
+        } else {
+          this.migrationModal.resultMsg = res?.detail || '已完成安全恢复';
+        }
+      } catch (err) {
+        this.migrationModal.error = '恢复失败: ' + err;
+      } finally {
+        this.migrationModal.busy = false;
+      }
+    },
+
+    async openLegacyRemnantsInspector(): Promise<void> {
+      if (!this.isLocalDesktopClient()) return;
+      this.migrationModal.open = true;
+      this.migrationModal.mode = 'remnants';
+      this.migrationModal.error = '';
+      this.migrationModal.resultMsg = '';
+      this.migrationModal.remnants = null;
+      this.migrationModal.busy = true;
+      const api = this._api();
+      if (!api || typeof api.inspect_legacy_remnants !== 'function') {
+        this.migrationModal.busy = false;
+        this.migrationModal.error = '当前宿主不支持旧目录检查';
+        return;
+      }
+      try {
+        const report = await api.inspect_legacy_remnants();
+        this.migrationModal.remnants = report;
+        if (!report?.ok) {
+          this.migrationModal.error = report?.msg || '检查旧目录失败';
+        }
+      } catch (err) {
+        this.migrationModal.error = '检查旧目录失败: ' + err;
+      } finally {
+        this.migrationModal.busy = false;
+      }
+    },
+
+    async applyLegacyRemnantsPlan(options: {
+      copy_missing?: boolean;
+      clean_identical?: boolean;
+      clean_caches?: boolean;
+      preserve_unknown?: boolean;
+    }): Promise<void> {
+      const api = this._api();
+      const planId = this.migrationModal.remnants?.plan_id || '';
+      if (!api || typeof api.apply_legacy_remnants_plan !== 'function' || !planId) return;
+      this.migrationModal.busy = true;
+      this.migrationModal.error = '';
+      try {
+        const res = await api.apply_legacy_remnants_plan(planId, options);
+        if (res?.snapshot) this.dataMigrationStatus = res.snapshot;
+        if (!res?.ok) {
+          this.migrationModal.error = res?.msg || '处理旧目录残留失败';
+          return;
+        }
+        this.migrationModal.resultMsg = `已补齐 ${res.copied_count || 0} 项，清理 ${res.cleaned_count || 0} 项，保留区转存 ${res.preserved_count || 0} 项${res.still_in_use_count ? `，${res.still_in_use_count} 项仍被占用` : ''}。`;
+        // 刷新一次扫描结果，确保幂等与真实状态可见
+        const refreshed = await api.inspect_legacy_remnants();
+        this.migrationModal.remnants = refreshed;
+        await this.refreshDataMigrationStatus({ silent: true });
+      } catch (err) {
+        this.migrationModal.error = '处理旧目录残留失败: ' + err;
+      } finally {
+        this.migrationModal.busy = false;
+      }
+    },
+
+    closeMigrationModal(): void {
+      if (this.migrationModal.mode === 'preflight' && this.migrationModal.preflight?.status === 'checking') {
+        void this.cancelMigrationPreflight();
+        return;
+      }
+      this.migrationModal.open = false;
+      this.migrationModal.error = '';
+      this.migrationModal.resultMsg = '';
     },
 
     async refreshPlaywrightComponentStatus(): Promise<boolean> {
@@ -6990,6 +7372,17 @@ navItems: [] as Array<{ id: number; preview: string }>,
         }
       } else if (type === 'mcp_status') {
         if (data.mcps) this.mcps = data.mcps;
+      } else if (type === 'data_migration_updated') {
+        if (data.preflight && typeof data.preflight === 'object') {
+          this.migrationModal.preflight = data.preflight as DataMigrationPreflight;
+          this.migrationModal.busy = false;
+        }
+        if (data.progress && typeof data.progress === 'object') {
+          this.migrationModal.progress = data.progress as DataMigrationProgress;
+        }
+        if (data.status && typeof data.status === 'object') {
+          this.dataMigrationStatus = data.status as DataMigrationStatus;
+        }
       } else if (type === 'tr_auth_changed') {
         const loggedIn = !!data.logged_in;
         this.trAuth.status = loggedIn ? 'loggedIn' : 'anonymous';

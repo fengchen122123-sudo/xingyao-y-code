@@ -526,6 +526,10 @@ class UiShellManager:
             env = os.environ.copy()
             # 绝不把 local_token 塞进进程命令行参数，走环境变量隔离传递
             env["YCODE_UI_SHELL_TOKEN"] = token
+            from core.data_paths import ACTIVE_DATA_DIR_ENV, get_explicit_data_dir
+
+            if get_explicit_data_dir(env) is None:
+                env[ACTIVE_DATA_DIR_ENV] = str(_data_dir())
             self._proc = self._spawn_fn(cmd, env)
             return True
 

@@ -187,7 +187,11 @@ def _norm_path(value) -> str:
         return os.path.normcase(str(value))
 
 
-def _pid_file() -> Path:
+def _pet_root_dir() -> Path:
+    from core.data_paths import get_active_data_dir, get_data_dir, get_explicit_data_dir
+
+    if get_explicit_data_dir() is not None or get_active_data_dir() is not None:
+        return get_data_dir()
     base = None
     try:
         base = _config_value("YCODE_DIR", None)
@@ -195,12 +199,14 @@ def _pid_file() -> Path:
         base = None
     if base:
         try:
-            return Path(base) / "pet.pid"
+            return Path(base)
         except Exception:
             pass
-    from core.data_paths import get_data_dir
+    return get_data_dir()
 
-    return get_data_dir() / "pet.pid"
+
+def _pid_file() -> Path:
+    return _pet_root_dir() / "pet.pid"
 
 
 def _read_pid_record() -> Optional[dict]:
@@ -256,9 +262,7 @@ def _clear_pid_record() -> None:
 
 def _pet_data_dir() -> Path:
     """桌宠 Electron 的 userData 目录，必须与 pets/xingyao_pet/src/main.js 同口径。"""
-    from core.data_paths import get_data_dir
-
-    return get_data_dir() / "xingyao-pet-data"
+    return _pet_root_dir() / "xingyao-pet-data"
 
 
 def _health_path() -> Path:
@@ -278,15 +282,7 @@ def _read_health() -> Optional[dict]:
 
 
 def _pet_log_dir() -> Path:
-    base = None
-    try:
-        base = _config_value("YCODE_DIR", None)
-    except Exception:
-        base = None
-    from core.data_paths import get_data_dir
-
-    root = Path(base) if base else get_data_dir()
-    return root / "logs"
+    return _pet_root_dir() / "logs"
 
 
 def _open_pet_stream(name: str):
@@ -564,6 +560,10 @@ def _start_locked(electron_path: str) -> dict:
     global _PROC
     env = os.environ.copy()
     env.pop("ELECTRON_RUN_AS_NODE", None)
+    from core.data_paths import ACTIVE_DATA_DIR_ENV, get_explicit_data_dir
+
+    if get_explicit_data_dir(env) is None:
+        env[ACTIVE_DATA_DIR_ENV] = str(_pet_root_dir())
     # 当前皮肤通过环境变量传给渲染层：桌宠那边只认环境变量，路径解析（环境变量 →
     # 打包位置 → 源码树）全部留在 Python 侧，避免 Electron 里再写一套目录优先级。
     skin = _active_skin_safe()
@@ -634,7 +634,7 @@ def _start_locked(electron_path: str) -> dict:
             f"桌宠进程已启动但 {_READY_WAIT:.0f} 秒内没有完成窗口自检，"
             f"已自动结束（pid {proc.pid}）"
         )
-    msg = head + f"。详情见 ~/.xingyaocode/logs/{detail_log}"
+    msg = head + f"。详情见 {_pet_log_dir() / detail_log}"
     if "install_dir_access" in detail or "ALL APPLICATION PACKAGES" in detail:
         msg += (
             "；Electron 安装目录的 ACL 缺少 ALL APPLICATION PACKAGES，可执行："

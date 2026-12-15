@@ -596,8 +596,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
-    // 用户目录 ~/.xingyaocode 与旧 ~/.ycode 迁移由当前用户首次启动主程序时自动完成；
-    // 安装器绝不在安装阶段创建 ~/.ycode 或 ~/.xingyaocode（避免管理员上下文写错目录或权限）。
+    // 用户目录沿用上次选定根目录（未迁移用户继续使用 ~/.ycode，新装使用 ~/.xingyaocode），
+    // 迁移仅在用户于主界面确认后由主程序触发；安装器绝不在安装阶段创建 ~/.ycode 或 ~/.xingyaocode。
     try
       DeleteLegacyShortcuts;
     except

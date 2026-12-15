@@ -15,6 +15,7 @@ from core.data_paths import get_data_dir
 BUILTIN_SKIN_ID = "xingyao"
 
 USER_SKIN_DIR: Path = get_data_dir() / "pets"
+_DEFAULT_USER_SKIN_DIR: Path = USER_SKIN_DIR
 
 # 内置星瑶的展示信息写死在代码里：它是产品的一部分，不该由配置文件决定
 # （否则用户改坏 config.json 会把"星瑶"这个名字也一起弄丢）。
@@ -123,13 +124,14 @@ def pet_dir_path() -> Path:
 
 
 def user_skin_dir() -> Path:
+    target = USER_SKIN_DIR if USER_SKIN_DIR != _DEFAULT_USER_SKIN_DIR else (get_data_dir() / "pets")
     try:
-        USER_SKIN_DIR.mkdir(parents=True, exist_ok=True)
+        target.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        logger.debug("创建用户宠物目录失败（按不存在处理）%s: %s", USER_SKIN_DIR, exc)
+        logger.debug("创建用户宠物目录失败（按不存在处理）%s: %s", target, exc)
     except Exception as exc:  # noqa: BLE001 - 目录处理不该影响换肤面板
-        logger.debug("创建用户宠物目录异常 %s: %s", USER_SKIN_DIR, exc)
-    return USER_SKIN_DIR
+        logger.debug("创建用户宠物目录异常 %s: %s", target, exc)
+    return target
 
 
 def _png_data_uri(raw: bytes) -> str:

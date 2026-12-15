@@ -592,6 +592,21 @@ class LanServer:
         "open_in_local_browser",
         "push_dropped_paths",
         "attach_local_gateway",
+        # 用户数据目录迁移/清理/提醒/目录选择（涉及本机路径与重启，仅供桌面端本地调用）
+        "get_data_migration_status",
+        "claim_migration_reminder",
+        "ack_migration_reminder_shown",
+        "dismiss_migration_reminder",
+        "start_migration_preflight",
+        "cancel_migration_preflight",
+        "start_data_migration",
+        "cancel_data_migration",
+        "get_migration_progress",
+        "retry_migration_cleanup",
+        "resolve_dual_dir_conflict",
+        "recover_interrupted_migration",
+        "inspect_legacy_remnants",
+        "apply_legacy_remnants_plan",
     })
 
     MESSAGE_ENTRY_METHODS = frozenset({"send_user_message"})
