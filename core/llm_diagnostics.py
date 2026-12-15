@@ -694,6 +694,12 @@ def rename_cache_usage_session(old_name, new_name):
             _PRECOMPRESS_LAST_START[new_key] = _PRECOMPRESS_LAST_START.pop(old_key)
     except Exception:
         logger.debug("预压缩冷却迁移失败（已忽略）", exc_info=True)
+    try:
+        from core.cache_keepalive import cache_keepalive_service
+
+        cache_keepalive_service.rename_session(old_key, new_key)
+    except Exception:
+        logger.debug("prompt cache 保活会话迁移失败（已忽略）", exc_info=True)
 
 
 def clear_cache_usage_session(session_name):
@@ -724,6 +730,12 @@ def clear_cache_usage_session(session_name):
         _PRECOMPRESS_LAST_START.pop(session_key, None)
     except Exception:
         logger.debug("预压缩冷却清理失败（已忽略）", exc_info=True)
+    try:
+        from core.cache_keepalive import cache_keepalive_service
+
+        cache_keepalive_service.remove_session(session_key)
+    except Exception:
+        logger.debug("prompt cache 保活会话清理失败（已忽略）", exc_info=True)
 
 
 def _persist_token_usage(model_name, prompt_tokens, completion_tokens,

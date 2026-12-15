@@ -2097,6 +2097,16 @@ def _chat_with_model_generator(
             raise KeyboardInterrupt("用户终止了对话。")
 
     response_stream = None
+    _keepalive_active_token = None
+    if cache_scope == "main":
+        try:
+            from core.cache_keepalive import cache_keepalive_service
+
+            _keepalive_active_token = cache_keepalive_service.mark_turn_active(
+                telemetry_session_id
+            )
+        except Exception:
+            logger.debug("标记保活活跃回合失败（已忽略）", exc_info=True)
     try:
         from core.harness.turn_limits import load_turn_step_limit
 
@@ -3919,6 +3929,15 @@ def _chat_with_model_generator(
         # 电脑操控 run 收尾（Task 10，设计 14.2）：任何 Turn 终态二选一调用
         # complete_run/stop，不留 running 租约；无 run 时是幂等 no-op。
         _finalize_computer_run()
+        if _keepalive_active_token is not None:
+            try:
+                from core.cache_keepalive import cache_keepalive_service
+
+                cache_keepalive_service.mark_turn_inactive(
+                    token=_keepalive_active_token
+                )
+            except Exception:
+                logger.debug("释放保活活跃回合标记失败（已忽略）", exc_info=True)
 
 
 def __getattr__(name):

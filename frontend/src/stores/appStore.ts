@@ -7303,8 +7303,12 @@ navItems: [] as Array<{ id: number; preview: string }>,
         } else {
           last.execution_state = reduceExecutionState(last.execution_state, 'turn_error');
           if (errorMsg) {
-            if (!last.error_note || !last.error_note.split('\n').includes(errorMsg)) {
-              last.error_note = last.error_note ? last.error_note + '\n' + errorMsg : errorMsg;
+            const existingNote = last.error_note || '';
+            const alreadyRecorded =
+              Boolean(existingNote)
+              && (`\n${existingNote}\n`).includes(`\n${errorMsg}\n`);
+            if (!alreadyRecorded) {
+              last.error_note = existingNote ? existingNote + '\n' + errorMsg : errorMsg;
             }
           }
         }
@@ -7522,9 +7526,13 @@ navItems: [] as Array<{ id: number; preview: string }>,
         const msgText = String(data.message || '运行错误');
         const last = this.messages[this.messages.length - 1];
         if (last && last.role === 'assistant') {
-          // 避免与 turn_error 重复追加完全相同的错误文本
-          if (!last.error_note || !last.error_note.split('\n').includes(msgText)) {
-            last.error_note = last.error_note ? last.error_note + '\n' + msgText : msgText;
+          // 避免与 turn_error 重复追加完全相同的错误文本（支持多行诊断卡片去重）
+          const existingNote = last.error_note || '';
+          const alreadyRecorded =
+            Boolean(existingNote)
+            && (`\n${existingNote}\n`).includes(`\n${msgText}\n`);
+          if (!alreadyRecorded) {
+            last.error_note = existingNote ? existingNote + '\n' + msgText : msgText;
           }
           this.notifyChatLocal(msgText, 'notice', eventSession);
         } else {

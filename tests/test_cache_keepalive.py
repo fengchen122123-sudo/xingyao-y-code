@@ -1215,3 +1215,92 @@ def test_seed_is_idempotent_and_keeps_per_session_view_clean(tmp_path, monkeypat
     finally:
         _clear_keepalive_lane(_TASK5_MODEL, base)
         diagnostics._keepalive_lane_evidence_seeded = False
+
+
+def test_keepalive_skips_session_while_turn_is_active_and_resumes_after(monkeypatch):
+    import time as _time
+    from types import SimpleNamespace
+    from core.cache_keepalive import CacheKeepaliveService
+
+    service = CacheKeepaliveService()
+    fired = []
+
+    def fake_dispatch(**kwargs):
+        fired.append(kwargs["messages"][0]["content"])
+        return SimpleNamespace(
+            usage=SimpleNamespace(prompt_tokens=100, completion_tokens=1, total_tokens=101)
+        )
+
+    monkeypatch.setattr("core.llm._dispatch_completion", fake_dispatch)
+    monkeypatch.setattr("core.cache_keepalive.account_keepalive_response", lambda resp, tel: None)
+
+    token = service.mark_turn_active("sess-active")
+    service.register_request(
+        _keepalive_request("step1-payload"),
+        interval=60,
+        telemetry={"session_id": "sess-active"},
+        session_key="sess-active",
+    )
+    # 即使强行把 last_activity 回拨超过 interval，回合活跃期间也绝不触发保活
+    _fire_immediately(service, "sess-active")
+    _time.sleep(0.15)
+    assert fired == []
+
+    # 回合结束后重新计时（不会立刻抢发），再次到期才会触发
+    service.mark_turn_inactive(token=token)
+    _time.sleep(0.1)
+    assert fired == []
+
+    _fire_immediately(service, "sess-active")
+    assert _wait_until(lambda: fired == ["step1-payload"], timeout=2.0)
+    _drop_sessions(service, "sess-active")
+
+
+def test_keepalive_rename_and_remove_prevent_orphan_keepalive():
+    from core.cache_keepalive import CacheKeepaliveService
+    import core.cache_keepalive as keepalive_mod
+    import core.llm_diagnostics as diagnostics
+
+    service = CacheKeepaliveService()
+    token = service.mark_turn_active("old-title")
+    service.register_request(
+        _keepalive_request("rename-payload"),
+        interval=120,
+        telemetry={"session_id": "old-title", "model_name": "openai/deepseek-v4"},
+        session_key="old-title",
+    )
+
+    service.rename_session("old-title", "new-title")
+    assert service.get_session_snapshot("old-title") is None
+    assert service.get_session_snapshot("new-title") is not None
+    with service._condition:
+        assert "old-title" not in service._entries
+        assert service._entries["new-title"]["telemetry"]["session_id"] == "new-title"
+        assert service._is_turn_active_locked("new-title") is True
+        assert service._is_turn_active_locked("old-title") is False
+
+    # token 仍可正确释放改名后的活跃标记
+    service.mark_turn_inactive(token=token)
+    with service._condition:
+        assert service._is_turn_active_locked("new-title") is False
+
+    service.remove_session("new-title")
+    assert service.get_session_snapshot("new-title") is None
+
+    # 验证 llm_diagnostics 的全局改名/清理钩子同步联动 cache_keepalive_service
+    keepalive_mod.cache_keepalive_service.register_request(
+        _keepalive_request("global-hook"),
+        interval=120,
+        telemetry={"session_id": "hook-old"},
+        session_key="hook-old",
+    )
+    try:
+        diagnostics.rename_cache_usage_session("hook-old", "hook-new")
+        assert keepalive_mod.cache_keepalive_service.get_session_snapshot("hook-old") is None
+        assert keepalive_mod.cache_keepalive_service.get_session_snapshot("hook-new") is not None
+
+        diagnostics.clear_cache_usage_session("hook-new")
+        assert keepalive_mod.cache_keepalive_service.get_session_snapshot("hook-new") is None
+    finally:
+        keepalive_mod.cache_keepalive_service.remove_session("hook-old")
+        keepalive_mod.cache_keepalive_service.remove_session("hook-new")

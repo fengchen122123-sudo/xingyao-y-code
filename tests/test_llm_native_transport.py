@@ -698,3 +698,36 @@ def test_anthropic_route_headers_are_byte_golden_without_route_overrides(monkeyp
         "x-api-key": "k",
         "X-TokenRhythm-Agent": TOKENRHYTHM_AGENT_NAME,
     }
+
+
+def test_http2_defaults_off_and_downgrades_under_proxy(monkeypatch):
+    monkeypatch.delenv("YCODE_HTTP2", raising=False)
+    monkeypatch.setattr("config._load", lambda: {})
+    monkeypatch.setattr(nt, "_has_active_proxy", lambda: False)
+    assert nt._http2_enabled() is False
+
+    # 配置显式开启 native_http2=True 时，无代理环境启用，有代理环境自动降级 HTTP/1.1
+    monkeypatch.setattr("config._load", lambda: {"native_http2": True})
+    monkeypatch.setattr(nt, "_has_active_proxy", lambda: False)
+    assert nt._http2_enabled() is True
+
+    monkeypatch.setattr(nt, "_has_active_proxy", lambda: True)
+    assert nt._http2_enabled() is False
+
+    # 环境变量 YCODE_HTTP2=1 为开发者显式强制开关
+    monkeypatch.setenv("YCODE_HTTP2", "1")
+    assert nt._http2_enabled() is True
+    monkeypatch.setenv("YCODE_HTTP2", "0")
+    assert nt._http2_enabled() is False
+
+
+def test_shared_client_defaults_to_http11(monkeypatch):
+    monkeypatch.delenv("YCODE_HTTP2", raising=False)
+    monkeypatch.setattr("config._load", lambda: {})
+    monkeypatch.setattr(nt, "_client_instance", None)
+    client = nt._get_shared_client()
+    try:
+        assert getattr(client._transport._pool, "_http2", False) is False
+    finally:
+        client.close()
+        monkeypatch.setattr(nt, "_client_instance", None)

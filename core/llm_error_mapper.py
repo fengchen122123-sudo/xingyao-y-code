@@ -440,6 +440,11 @@ def map_llm_error(exc: Any) -> LLMErrorInfo:
             "timeouterror",
             "connectionerror",
             "networkerror",
+            "remoteprotocolerror",
+            "incompleteread",
+            "readerror",
+            "writeerror",
+            "connecterror",
         )
     ) or any(
         kw in text_lower
@@ -448,7 +453,11 @@ def map_llm_error(exc: Any) -> LLMErrorInfo:
             "connection error",
             "failed to connect",
             "connection reset",
+            "connection aborted",
             "remote disconnected",
+            "server disconnected",
+            "connectionterminated",
+            "remote end closed",
             "name resolution failed",
             "nodename nor servname provided",
             "getaddrinfo failed",
@@ -459,8 +468,8 @@ def map_llm_error(exc: Any) -> LLMErrorInfo:
         return LLMErrorInfo(
             category="network_error",
             title="网络连接失败 / 请求超时",
-            reason="未能成功与大模型 API 服务器建立网络连接，可能是本地网络未连通、DNS 解析失败或代理工具异常。",
-            suggestion="1) 检查本地网络与梯子/代理设置；2) 确认配置的 Base URL (接口地址) 是否可以正常访问；3) 检查防火墙是否拦截了 Python 进程。",
+            reason="与大模型 API 服务器的网络连接建立失败或中途被对端断开，可能是网络波动、代理隧道异常或上游网关回收连接。",
+            suggestion="1) 检查本地网络与梯子/代理设置；2) 确认配置的 Base URL (接口地址) 是否可以正常访问；3) 检查防火墙是否拦截了 Python 进程，可稍后重试。",
             raw_message=raw_str,
         )
 

@@ -264,6 +264,9 @@ def test_pooled_daemon_call_restores_tls_and_thread_name():
 
 def test_http2_enabled_helper(monkeypatch):
     monkeypatch.delenv("YCODE_HTTP2", raising=False)
+    monkeypatch.setattr("config._load", lambda: {})
+    assert _http2_enabled() is False
+    monkeypatch.setenv("YCODE_HTTP2", "1")
     assert _http2_enabled() is True
     monkeypatch.setenv("YCODE_HTTP2", "0")
     assert _http2_enabled() is False

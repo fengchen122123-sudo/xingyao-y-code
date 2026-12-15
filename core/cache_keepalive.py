@@ -206,8 +206,74 @@ class CacheKeepaliveService:
     def __init__(self):
         self._condition = threading.Condition()
         self._entries = {}
+        self._active_turns = {}  # token -> session_key
         self._last_error = ""
         self._thread = None
+
+    def _is_turn_active_locked(self, session_key):
+        return any(val == session_key for val in self._active_turns.values())
+
+    def mark_turn_active(self, session_key=None):
+        """标记某会话正处于主回合执行中：暂停该会话保活触发并中止在途重试。"""
+        key = _resolve_keepalive_session_key(session_key)
+        token = object()
+        with self._condition:
+            self._active_turns[token] = key
+            entry = self._entries.get(key)
+            if entry is not None:
+                entry["revision"] += 1
+            self._condition.notify_all()
+        return token
+
+    def mark_turn_inactive(self, session_key=None, token=None):
+        """解除主回合活跃标记；若该会话无其他在飞回合，则从此刻起重新计时保活。"""
+        with self._condition:
+            if token is not None:
+                key = self._active_turns.pop(token, None)
+            else:
+                target = _resolve_keepalive_session_key(session_key)
+                key = None
+                for existing_token, existing_key in list(self._active_turns.items()):
+                    if existing_key == target:
+                        self._active_turns.pop(existing_token, None)
+                        key = target
+                        break
+            if key is not None and not self._is_turn_active_locked(key):
+                entry = self._entries.get(key)
+                if entry is not None:
+                    entry["last_activity"] = time.monotonic()
+            self._condition.notify_all()
+
+    def rename_session(self, old_session_key, new_session_key):
+        """会话改名时迁移保活快照与活跃标记，防止旧名残留孤儿保活定时触发。"""
+        old_key = str(old_session_key or "").strip()
+        new_key = str(new_session_key or "").strip()
+        if not old_key or not new_key or old_key == new_key:
+            return
+        with self._condition:
+            old_entry = self._entries.pop(old_key, None)
+            if old_entry is not None:
+                old_entry["revision"] += 1
+                if isinstance(old_entry.get("telemetry"), dict):
+                    old_entry["telemetry"]["session_id"] = new_key
+                if new_key not in self._entries:
+                    self._entries[new_key] = old_entry
+            for active_token, active_key in list(self._active_turns.items()):
+                if active_key == old_key:
+                    self._active_turns[active_token] = new_key
+            self._condition.notify_all()
+
+    def remove_session(self, session_key):
+        """会话清空或删除时移除保活条目，避免已删除会话继续在后台发保活请求。"""
+        key = str(session_key or "").strip()
+        if not key:
+            return
+        with self._condition:
+            self._entries.pop(key, None)
+            for active_token, active_key in list(self._active_turns.items()):
+                if active_key == key:
+                    self._active_turns.pop(active_token, None)
+            self._condition.notify_all()
 
     def register_request(self, request, interval=None, telemetry=None, session_key=None):
         resolved_interval = load_keepalive_interval() if interval is None else int(interval)
@@ -291,7 +357,8 @@ class CacheKeepaliveService:
         expired = [
             key
             for key, entry in self._entries.items()
-            if now - entry["last_activity"] > KEEPALIVE_IDLE_EXPIRE_SECONDS
+            if not self._is_turn_active_locked(key)
+            and now - entry["last_activity"] > KEEPALIVE_IDLE_EXPIRE_SECONDS
         ]
         for key in expired:
             del self._entries[key]
@@ -301,6 +368,8 @@ class CacheKeepaliveService:
             )
 
     def _entry_superseded_locked(self, session_key, revision):
+        if self._is_turn_active_locked(session_key):
+            return True
         entry = self._entries.get(session_key)
         return entry is None or entry["revision"] != revision
 
@@ -361,11 +430,21 @@ class CacheKeepaliveService:
         while True:
             with self._condition:
                 self._prune_idle_locked()
-                while not self._entries:
+                eligible = [
+                    (key, item)
+                    for key, item in self._entries.items()
+                    if not self._is_turn_active_locked(key)
+                ]
+                while not eligible:
                     self._condition.wait()
                     self._prune_idle_locked()
+                    eligible = [
+                        (key, item)
+                        for key, item in self._entries.items()
+                        if not self._is_turn_active_locked(key)
+                    ]
                 session_key, entry = min(
-                    self._entries.items(),
+                    eligible,
                     key=lambda item: item[1]["last_activity"] + item[1]["interval"],
                 )
                 remaining = (

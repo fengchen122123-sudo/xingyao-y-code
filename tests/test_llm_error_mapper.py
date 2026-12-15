@@ -246,3 +246,15 @@ def test_insufficient_balance_variants_are_quota():
     ):
         info = map_llm_error(DummyApiException(text, status_code=429))
         assert info.category == "insufficient_quota", text
+
+
+def test_remote_protocol_server_disconnected_maps_to_network_error():
+    import httpx
+
+    exc = httpx.RemoteProtocolError("Server disconnected")
+    info = map_llm_error(exc)
+    assert info.category == "network_error"
+    assert "网络连接失败" in info.title
+    formatted = format_user_facing_error(exc)
+    assert "未知异常" not in formatted
+    assert "Server disconnected" in formatted
