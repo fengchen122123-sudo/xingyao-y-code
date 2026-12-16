@@ -36,6 +36,8 @@ function mockApi() {
     browser_pane_stop: vi.fn().mockResolvedValue({ ok: true }),
     browser_pane_hide: vi.fn().mockResolvedValue({ ok: true }),
     browser_pane_get_state: vi.fn().mockResolvedValue({ ok: true, state: null }),
+    browser_pane_tab_close: vi.fn().mockResolvedValue({ ok: true }),
+    browser_pane_tab_activate: vi.fn().mockResolvedValue({ ok: true }),
   };
 }
 
@@ -858,3 +860,163 @@ it('unsupported 本地模式下提供可点击的外部浏览器快捷入口并�
   wrapper.unmount();
 });
 
+
+it('自动化视口默认跟随面板铺满：视口框撑满可用区，最大化后随面板放大重算缩放', async () => {
+  const api = mockApi();
+  (window as any).pywebview = { api };
+  const store = useAppStore();
+  store.embeddedBrowser.url = 'https://example.com';
+  let cw = 620;
+  let ch = 420;
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    if (this.classList.contains('bp-frame')) {
+      const w = parseFloat((this as HTMLElement).style.width) || 0;
+      const h = parseFloat((this as HTMLElement).style.height) || 0;
+      return domRect(14, 25, w, h);
+    }
+    if (this.classList.contains('bp-surface')) return domRect(0, 0, cw, ch);
+    return domRect(0, 0, 300, 400);
+  });
+
+  const wrapper = await mountPane(true, true);
+  const surface = wrapper.find('[data-test="bp-surface"]').element as HTMLElement;
+  Object.defineProperty(surface, 'clientWidth', { get: () => cw, configurable: true });
+  Object.defineProperty(surface, 'clientHeight', { get: () => ch, configurable: true });
+
+  store.embeddedBrowser.automationViewport = [1440, 900];
+  await nextTick();
+  await nextTick();
+  const frame = wrapper.find('[data-test="bp-frame"]');
+  await vi.waitFor(() => expect(frame.exists()).toBe(true));
+  const el = frame.element as HTMLElement;
+  expect(el.style.width).toBe(`${620 - 32}px`);
+  expect(el.style.height).toBe(`${420 - 32}px`);
+
+  // 模拟窗口最大化：面板变宽变高 → 视口框继续铺满，缩放按新宽度换算
+  cw = 960;
+  ch = 1000;
+  window.dispatchEvent(new Event('resize'));
+  await vi.waitFor(() => {
+    expect(el.style.width).toBe(`${960 - 32}px`);
+    expect(el.style.height).toBe(`${1000 - 32}px`);
+  });
+  await vi.waitFor(() => {
+    const calls = api.browser_pane_set_bounds.mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    const last = calls[calls.length - 1];
+    expect(last[0]).toEqual({ x: 14, y: 25, width: 928, height: 968 });
+    expect(last[1]).toBeCloseTo(928 / 1440, 5);
+  });
+  wrapper.unmount();
+});
+
+it('手动选择的设备尺寸保持固定视口语义（不跟随面板撑满）', async () => {
+  const api = mockApi();
+  (window as any).pywebview = { api };
+  const store = useAppStore();
+  store.embeddedBrowser.url = 'https://example.com';
+  const wrapper = await mountPane(true, true);
+  const surface = wrapper.find('[data-test="bp-surface"]').element as HTMLElement;
+  Object.defineProperty(surface, 'clientWidth', { get: () => 620, configurable: true });
+  Object.defineProperty(surface, 'clientHeight', { get: () => 420, configurable: true });
+
+  store.embeddedBrowser.automationViewport = [1440, 900];
+  await nextTick();
+  await nextTick();
+  await vi.waitFor(() => expect(wrapper.find('[data-test="bp-frame"]').exists()).toBe(true));
+
+  await wrapper.find('[data-test="bp-size-toggle"]').trigger('click');
+  await wrapper.find('[data-test="bp-size-phone"]').trigger('click');
+  await nextTick();
+  await nextTick();
+  // 手机 375×667：等比内切缩放，宽 588 高 388 的可用区 → 缩放取高度限制 388/667
+  const el = wrapper.find('[data-test="bp-frame"]').element as HTMLElement;
+  expect(parseFloat(el.style.width)).toBeLessThan(620 - 32);
+  expect(parseFloat(el.style.height)).toBeLessThanOrEqual(420 - 32);
+  wrapper.unmount();
+});
+
+it('窗口最大化状态切换后强制重报一次矩形，兜底原生控件滞留旧 bounds', async () => {
+  const api = mockApi();
+  (window as any).pywebview = { api };
+  const store = useAppStore();
+  store.embeddedBrowser.url = 'https://example.com';
+  const wrapper = await mountPane(true);
+  await vi.waitFor(() => expect(api.browser_pane_open).toHaveBeenCalled());
+  const before = api.browser_pane_set_bounds.mock.calls.length;
+
+  store.windowMaximized = true;
+  await vi.waitFor(
+    () => expect(api.browser_pane_set_bounds.mock.calls.length).toBeGreaterThan(before),
+    { timeout: 1500 },
+  );
+  wrapper.unmount();
+});
+
+it('多标签：标签条渲染会话标签，新建/切换/关闭标签都会以后续 tab_id 重新 open', async () => {
+  const api = mockApi();
+  (window as any).pywebview = { api };
+  const store = useAppStore();
+  store.embeddedBrowser.url = 'https://example.com';
+  const wrapper = await mountPane(true);
+  await vi.waitFor(() => expect(api.browser_pane_open).toHaveBeenCalled());
+
+  const firstTabId = store.browserActiveTabId;
+  expect(store.browserTabs.map(t => t.id)).toEqual([firstTabId]);
+  expect(api.browser_pane_open.mock.calls[0][5]).toBe(firstTabId);
+  expect(wrapper.find(`[data-test="bp-tab-${firstTabId}"]`).exists()).toBe(true);
+
+  // 新建标签页：追加并激活空白新标签（起始页），旧表面被收起
+  await wrapper.find('[data-test="bp-tab-add"]').trigger('click');
+  await nextTick();
+  const secondTabId = store.browserActiveTabId;
+  expect(secondTabId).not.toBe(firstTabId);
+  expect(store.browserTabs.map(t => t.id)).toEqual([firstTabId, secondTabId]);
+  expect(store.embeddedBrowser.url).toBe('');
+  await vi.waitFor(() => expect(api.browser_pane_hide).toHaveBeenCalled());
+  expect(wrapper.find('[data-test="bp-start"]').exists()).toBe(true);
+
+  // 切回第一个标签：重新以 firstTabId 走 open
+  await wrapper.find(`[data-test="bp-tab-${firstTabId}"]`).trigger('click');
+  await nextTick();
+  await nextTick();
+  expect(store.browserActiveTabId).toBe(firstTabId);
+  expect(store.embeddedBrowser.url).toBe('https://example.com');
+  await vi.waitFor(() => {
+    const calls = api.browser_pane_open.mock.calls;
+    expect(calls[calls.length - 1][5]).toBe(firstTabId);
+  });
+
+  // 关闭第二个标签：通知后端并只保留第一个
+  await wrapper.find(`[data-test="bp-tab-close-${secondTabId}"]`).trigger('click');
+  await nextTick();
+  expect(api.browser_pane_tab_close).toHaveBeenCalledWith(secondTabId, store.currentSessionName);
+  expect(store.browserTabs.map(t => t.id)).toEqual([firstTabId]);
+  wrapper.unmount();
+});
+
+it('多标签：地址栏导航只更新当前活动标签的地址', async () => {
+  const api = mockApi();
+  (window as any).pywebview = { api };
+  const store = useAppStore();
+  store.embeddedBrowser.url = 'https://example.com';
+  const wrapper = await mountPane(true);
+  await vi.waitFor(() => expect(api.browser_pane_open).toHaveBeenCalled());
+  const firstTabId = store.browserActiveTabId;
+  store.newBrowserTab();
+  await nextTick();
+  store.activateBrowserTab(firstTabId);
+  await nextTick();
+  await nextTick();
+
+  const input = wrapper.find('[data-test="bp-addr"]');
+  await input.trigger('focus');
+  (input.element as HTMLInputElement).value = 'https://github.com';
+  await input.trigger('input');
+  await input.trigger('keydown', { key: 'Enter' });
+  await nextTick();
+
+  expect(store.browserTabs.find(t => t.id === firstTabId)?.url).toBe('https://github.com');
+  expect(store.browserTabs.find(t => t.id !== firstTabId)?.url).toBe('');
+  wrapper.unmount();
+});

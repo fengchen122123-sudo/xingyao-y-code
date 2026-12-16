@@ -21,6 +21,8 @@ export interface UseEmbeddedBrowserSurfaceOptions {
   getClampEl?: () => HTMLElement | null;
   getZoom?: () => number;
   getSessionName?: () => string;
+  /** 当前活动浏览器标签 id（多标签）：随 open 上报，后端据此切换活动标签控件。 */
+  getTabId?: () => string;
   /** 后端内核就绪状态（如 store.embeddedBrowser.ready）：用于把 opening 推进到 ready */
   isHostReady?: () => boolean;
   /** 后端当前表面阶段（'idle' | 'opening' | 'ready' | 'hidden' | 'error'） */
@@ -42,6 +44,9 @@ export interface UseEmbeddedBrowserSurfaceApi {
   surfacePhase: Ref<EmbeddedSurfacePhase>;
   surfaceGeneration: Ref<number>;
   syncNow: () => Promise<any> | null;
+  /** 重测并强制把当前矩形重报一次给宿主：兜底窗口最大化/还原后原生控件
+   *  滞留在旧 bounds 的情形（同矩形重复 set_bounds 幂等）。 */
+  forceResync: () => void;
   navigate: (url: string) => void;
   request: (method: string, ...args: unknown[]) => void;
   /** 宿主进程回推的就绪状态：Open 回调可能停在 opening，不能据此一直盖住页面。 */
@@ -115,6 +120,14 @@ export function useEmbeddedBrowserSurface(
   function currentSession(): string {
     try {
       return String(opts.getSessionName?.() || '');
+    } catch {
+      return '';
+    }
+  }
+
+  function currentTabId(): string {
+    try {
+      return String(opts.getTabId?.() || '');
     } catch {
       return '';
     }
@@ -234,7 +247,7 @@ export function useEmbeddedBrowserSurface(
       if (disposed || !lastVisible || gen !== desiredGeneration) {
         return Promise.resolve({ ok: false, stale: true });
       }
-      return callApi('browser_pane_open', rect, url, zoom, session, gen).then((res) => {
+      return callApi('browser_pane_open', rect, url, zoom, session, gen, currentTabId()).then((res) => {
         if (disposed || !lastVisible || gen !== desiredGeneration) {
           return res;
         }
@@ -389,6 +402,25 @@ export function useEmbeddedBrowserSurface(
     }
   }
 
+  /** 重测并强制把当前矩形重报一次给宿主（同矩形重复 set_bounds 幂等）。
+   *  syncNow 负责状态机（隐藏/显示/移动去重），随后无条件 move 一次，
+   *  兜底原生控件因窗口最大化/还原重建而滞留在旧 bounds 的情形。 */
+  function forceResync(): void {
+    if (disposed) return;
+    try {
+      syncNow();
+      if (!lastVisible) return;
+      const el = opts.getSurfaceEl();
+      if (!el) return;
+      const rect = measure(el);
+      occluded.value = detectOccluded(el, rect);
+      if (!canShow(rect) || occluded.value) return;
+      move(rect);
+    } catch {
+      /* 布局不可用时跳过本次重报 */
+    }
+  }
+
   function navigate(url: string): void {
     if (!url || opts.isUnsupported()) return;
     // 评审 B1：pywebview 对每个 api 调用独立派发，open 与 navigate 背靠背
@@ -504,6 +536,25 @@ export function useEmbeddedBrowserSurface(
     );
   }
 
+  if (opts.getTabId) {
+    // 活动标签切换：必须先收起旧的可见表面（hide），再按新 tab_id 走 open 重新显示——
+    // 不能走 set_bounds（后端活动标签仍然是旧标签，且新标签可能还没有控件）。
+    watch(
+      () => opts.getTabId?.() ?? '',
+      () => {
+        if (disposed) return;
+        if (lastVisible || surfacePhase.value === 'opening' || surfacePhase.value === 'ready') {
+          hide();
+        }
+        lastVisible = false;
+        surfaceVisible.value = false;
+        lastRectKey = '';
+        syncNow();
+      },
+      { flush: 'post' },
+    );
+  }
+
   if (opts.getResyncKey) {
     watch(
       () => opts.getResyncKey?.() ?? 0,
@@ -523,6 +574,7 @@ export function useEmbeddedBrowserSurface(
     surfacePhase,
     surfaceGeneration,
     syncNow,
+    forceResync,
     navigate,
     request,
     noteHostState,

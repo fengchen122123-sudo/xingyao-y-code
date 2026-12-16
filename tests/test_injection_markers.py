@@ -146,6 +146,8 @@ def test_all_generation_points_are_registered():
     ) is True
 
     assert is_system_injected_user_text(llm_execution.VERIFY_CLAIM_NUDGE_TEXT) is True
+    assert is_system_injected_user_text(llm_execution.VERIFY_FAILURE_NUDGE_TEXT) is True
+    assert is_system_injected_user_text(llm_execution.VERIFY_BLOCKED_NUDGE_TEXT) is True
 
     fake_task = SimpleNamespace(
         task_id="sub-1",
@@ -184,7 +186,8 @@ def test_all_generation_points_are_registered():
         "你刚才只输出了思考过程，既没有调用工具执行任何操作，"
         "也没有给出正式回复。请立即继续。",
         "你声称已完成验证，但本回合没有执行任何命令。"
-        "请立即用工具真实运行验证并贴出原始输出；若未验证，请如实说明未验证。",
+        "请立即用工具真实运行验证，并用一两句话概括验证命令与结果（不要粘贴原始输出）；"
+        "若未验证，请如实说明未验证。",
         "计划尚未执行完毕，仍有可执行的计划项: ['P1'](主题)。"
         "请继续调用 run_subagent(plan_item_id=...) 执行剩余计划项。",
         "本回合已连续执行多步操作，仍未建立任务计划。"

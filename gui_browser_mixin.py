@@ -90,7 +90,11 @@ class BrowserBridgeMixin:
                 return ctrl
 
             try:
-                from core.embedded_browser import EmbeddedBrowserController
+                import importlib
+
+                # 用 importlib 取模块：尊重 sys.modules 里的替换（测试注入/模块替身），
+                # 不受 ``from core import embedded_browser`` 的包属性缓存影响。
+                _embedded_browser_mod = importlib.import_module("core.embedded_browser")
             except Exception:
                 logger.warning("内嵌浏览器模块加载失败", exc_info=True)
                 return None
@@ -106,7 +110,26 @@ class BrowserBridgeMixin:
                     return None
 
             try:
-                ctrl = EmbeddedBrowserController(on_state=_on_state, get_form=_get_form)
+                # 多标签协调器优先；宿主模块裁剪/测试替身只提供单控制器时回退
+                tabs_cls = getattr(_embedded_browser_mod, "EmbeddedBrowserTabs", None)
+                controller_cls = getattr(_embedded_browser_mod, "EmbeddedBrowserController", None)
+                if tabs_cls is not None and controller_cls is not None:
+                    def _controller_factory(cb, gf, _cls=controller_cls):
+                        return _cls(on_state=cb, get_form=gf)
+
+                    # 预检一次控制器构造：构造失败（缺 WebView2 运行时等）按旧行为
+                    # 立刻判不支持，不拖到首次 open 才暴露。
+                    _controller_factory(lambda _state: None, _get_form)
+                    ctrl = tabs_cls(
+                        on_state=_on_state,
+                        get_form=_get_form,
+                        controller_factory=_controller_factory,
+                    )
+                elif controller_cls is not None:
+                    ctrl = controller_cls(on_state=_on_state, get_form=_get_form)
+                else:
+                    logger.warning("内嵌浏览器模块缺少控制器实现")
+                    return None
             except Exception:
                 logger.warning("内嵌浏览器控制器创建失败", exc_info=True)
                 return None
@@ -254,27 +277,35 @@ class BrowserBridgeMixin:
         return {"ok": True, "deferred": True, "session_name": target}
 
     @staticmethod
-    def _accepts_surface_generation(method: Any) -> bool:
+    def _accepts_kwarg(method: Any, name: str) -> bool:
         try:
             sig = inspect.signature(method)
         except (TypeError, ValueError):
             return False
-        if "surface_generation" in sig.parameters:
+        if name in sig.parameters:
             return True
         return any(
             param.kind == inspect.Parameter.VAR_KEYWORD
             for param in sig.parameters.values()
         )
 
+    @staticmethod
+    def _accepts_surface_generation(method: Any) -> bool:
+        return BrowserBridgeMixin._accepts_kwarg(method, "surface_generation")
+
     def _call_surface_op(
         self,
         method: Any,
         *args: Any,
         surface_generation: Optional[int] = None,
+        tab_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        if surface_generation is not None and self._accepts_surface_generation(method):
-            return method(*args, surface_generation=surface_generation)
-        return method(*args)
+        kwargs: Dict[str, Any] = {}
+        if surface_generation is not None and self._accepts_kwarg(method, "surface_generation"):
+            kwargs["surface_generation"] = surface_generation
+        if tab_id and self._accepts_kwarg(method, "tab_id"):
+            kwargs["tab_id"] = tab_id
+        return method(*args, **kwargs)
 
     def browser_pane_open(
         self,
@@ -283,6 +314,7 @@ class BrowserBridgeMixin:
         zoom: float = 1.0,
         session_name: str = "",
         surface_generation: Optional[int] = None,
+        tab_id: str = "",
     ) -> Dict[str, Any]:
         try:
             target = self._browser_pane_session(session_name)
@@ -294,8 +326,9 @@ class BrowserBridgeMixin:
             if error is not None:
                 return error
             self._browser_pane_owner_session = target
+            tab_key = str(tab_id or "").strip()
             page = str(url or "").strip()
-            if not page:
+            if not page and not tab_key:
                 # 空 url = 前端只要求「把原生表面摆到这块矩形上」；该显示哪一页
                 # 由会话级页面记账决定。控件里若还停着**别的会话**的页面，绝不
                 # 能就这么显示出来（那正是「A 会话打开的内容出现在 B 会话」的
@@ -305,13 +338,54 @@ class BrowserBridgeMixin:
                     page = self._browser_pane_urls().get(target, "") or _BLANK_PAGE
             self._inject_tokenrhythm_session(ctrl, page)
             result = self._call_surface_op(
-                ctrl.open, rect, page, zoom, surface_generation=surface_generation
+                ctrl.open,
+                rect,
+                page,
+                zoom,
+                surface_generation=surface_generation,
+                tab_id=tab_key or None,
             )
-            if isinstance(result, dict) and result.get("ok") and page:
-                self._browser_pane_mark_content(target)
-                if page != _BLANK_PAGE:
-                    self._browser_pane_urls()[target] = page
+            if isinstance(result, dict) and result.get("ok"):
+                if tab_key:
+                    # 多标签：状态事件按标签归属会话推送（标签 id 全局唯一，不跨会话复用）
+                    self._browser_pane_mark_content(target)
+                    state = result.get("state") if isinstance(result.get("state"), dict) else {}
+                    url_now = str(state.get("url") or "")
+                    if url_now and url_now.lower() != "about:blank":
+                        self._browser_pane_urls()[target] = url_now
+                elif page:
+                    self._browser_pane_mark_content(target)
+                    if page != _BLANK_PAGE:
+                        self._browser_pane_urls()[target] = page
             return result
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def browser_pane_tab_close(
+        self, tab_id: str = "", session_name: str = ""
+    ) -> Dict[str, Any]:
+        """关闭一个浏览器标签（丢弃其 WebView2 控件）。"""
+        try:
+            if not self._browser_pane_is_foreground(self._browser_pane_session(session_name)):
+                return {"ok": False, "error": "not_visible"}
+            ctrl = getattr(self, "_embedded_browser", None)
+            if ctrl is None or not callable(getattr(ctrl, "tab_close", None)):
+                return {"ok": True}
+            return ctrl.tab_close(str(tab_id or ""))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def browser_pane_tab_activate(
+        self, tab_id: str = "", session_name: str = ""
+    ) -> Dict[str, Any]:
+        """切换活动浏览器标签（收起上一标签控件）。"""
+        try:
+            if not self._browser_pane_is_foreground(self._browser_pane_session(session_name)):
+                return {"ok": False, "error": "not_visible"}
+            ctrl = getattr(self, "_embedded_browser", None)
+            if ctrl is None or not callable(getattr(ctrl, "tab_activate", None)):
+                return {"ok": True}
+            return ctrl.tab_activate(str(tab_id or ""))
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 

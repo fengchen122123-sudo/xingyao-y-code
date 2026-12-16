@@ -27,11 +27,15 @@ _FORM_POLL_INTERVAL = 0.05
 
 
 def _accepts_surface_generation(method: Any) -> bool:
+    return _accepts_kwarg(method, "surface_generation")
+
+
+def _accepts_kwarg(method: Any, name: str) -> bool:
     try:
         sig = inspect.signature(method)
     except (TypeError, ValueError):
         return False
-    if "surface_generation" in sig.parameters:
+    if name in sig.parameters:
         return True
     return any(
         param.kind == inspect.Parameter.VAR_KEYWORD
@@ -227,6 +231,7 @@ class UiShellBrowserProxy:
         url: str = "",
         zoom: float = 1.0,
         surface_generation: Optional[int] = None,
+        tab_id: str = "",
     ) -> Dict[str, Any]:
         args: Dict[str, Any] = {
             "rect": dict(rect or {}),
@@ -235,7 +240,19 @@ class UiShellBrowserProxy:
         }
         if surface_generation is not None:
             args["surface_generation"] = surface_generation
+        if str(tab_id or "").strip():
+            args["tab_id"] = str(tab_id).strip()
         return self._rpc("open", args, timeout=15.0, wait_connect=5.0)
+
+    def tab_close(self, tab_id: str = "") -> Dict[str, Any]:
+        return self._rpc(
+            "tab_close", {"tab_id": str(tab_id or "")}, timeout=10.0, wait_connect=0.0
+        )
+
+    def tab_activate(self, tab_id: str = "") -> Dict[str, Any]:
+        return self._rpc(
+            "tab_activate", {"tab_id": str(tab_id or "")}, timeout=10.0, wait_connect=0.0
+        )
 
     def set_bounds(
         self,
@@ -365,12 +382,19 @@ class UiShellBrowserAgent:
             if callable(self._controller_factory):
                 self._ctrl = self._controller_factory(self._send_state, self._get_form)
             else:
-                from core.embedded_browser import EmbeddedBrowserController
+                from core import embedded_browser as _embedded_browser_mod
 
-                self._ctrl = EmbeddedBrowserController(
-                    on_state=self._send_state,
-                    get_form=self._get_form,
-                )
+                tabs_cls = getattr(_embedded_browser_mod, "EmbeddedBrowserTabs", None)
+                if tabs_cls is not None:
+                    self._ctrl = tabs_cls(
+                        on_state=self._send_state,
+                        get_form=self._get_form,
+                    )
+                else:
+                    self._ctrl = _embedded_browser_mod.EmbeddedBrowserController(
+                        on_state=self._send_state,
+                        get_form=self._get_form,
+                    )
             return self._ctrl
 
     def _send_json(self, payload: Dict[str, Any]) -> None:
@@ -426,9 +450,25 @@ class UiShellBrowserAgent:
             url = str(args.get("url") or "")
             zoom = float(args.get("zoom", 1.0))
             sg = args.get("surface_generation")
+            tab_id = str(args.get("tab_id") or "").strip()
+            kwargs: Dict[str, Any] = {}
             if sg is not None and _accepts_surface_generation(ctrl.open):
-                return ctrl.open(rect, url, zoom, surface_generation=sg)
+                kwargs["surface_generation"] = sg
+            if tab_id and _accepts_kwarg(ctrl.open, "tab_id"):
+                kwargs["tab_id"] = tab_id
+            if kwargs:
+                return ctrl.open(rect, url, zoom, **kwargs)
             return ctrl.open(rect, url, zoom)
+        if op == "tab_close":
+            tab_close = getattr(ctrl, "tab_close", None)
+            if not callable(tab_close):
+                return {"ok": True}
+            return tab_close(str(args.get("tab_id") or ""))
+        if op == "tab_activate":
+            tab_activate = getattr(ctrl, "tab_activate", None)
+            if not callable(tab_activate):
+                return {"ok": True}
+            return tab_activate(str(args.get("tab_id") or ""))
         if op == "set_bounds":
             rect = args.get("rect") or {}
             zoom = float(args.get("zoom", 1.0))

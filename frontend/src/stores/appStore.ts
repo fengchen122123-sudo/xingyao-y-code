@@ -151,6 +151,14 @@ export const TERMINAL_PANEL_MAX_HEIGHT = 720;
 export const SECRETARY_NAME_MAX_LEN = 20;
 export const SECRETARY_PERSONA_MAX_LEN = 20000;
 
+// 内置浏览器多标签：每个标签一个独立页面（后端对应独立 WebView2 控件）。
+// 标签随会话 runtime 隔离存储（切会话恢复各自标签集）；本对象为当前会话的活动快照。
+export interface BrowserTabInfo {
+  id: string;
+  url: string;
+  title: string;
+}
+
 export type RightPanelTabId =
   | 'files' | 'git' | 'browser' | 'doc' | 'tasks' | 'computer' | 'subagent' | 'novel';
 // 合法页签 id 白名单：恢复会话快照时据此过滤过期 id，避免 PANE_LABELS 取到 undefined
@@ -1086,6 +1094,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
     },
     browserSurfaceResyncNonce: 0,
     browserSessionSyncing: false,
+    // 内置浏览器标签条（当前会话）：默认空，BrowserPane 挂载/激活时 ensureBrowserTab 补首标签
+    browserTabs: [] as BrowserTabInfo[],
+    browserActiveTabId: '',
     browserNavRequest: null as null | { url: string; path: string; session?: string },
     browserNavNonce: 0,
     // 右栏「文档」页签的外部打开请求（对话正文 / 文件树点击 PDF、Office 文档）：
@@ -1502,6 +1513,19 @@ navItems: [] as Array<{ id: number; preview: string }>,
         : null;
       runtime.embeddedBrowserUrl = this.embeddedBrowser.url || '';
       runtime.embeddedBrowserTitle = this.embeddedBrowser.title || '';
+      // 多标签：活动标签的即时地址/标题回写进标签记录再整体快照，切回时可还原标签条
+      runtime.browserTabs = (Array.isArray(this.browserTabs) ? this.browserTabs : []).map(
+        (t: BrowserTabInfo) => ({
+          id: String(t.id || ''),
+          url: t.id === this.browserActiveTabId
+            ? String(this.embeddedBrowser.url || t.url || '')
+            : String(t.url || ''),
+          title: t.id === this.browserActiveTabId
+            ? String(this.embeddedBrowser.title || t.title || '')
+            : String(t.title || ''),
+        }),
+      ).filter((t: BrowserTabInfo) => t.id);
+      runtime.browserActiveTabId = String(this.browserActiveTabId || '');
       runtime.bgTaskDetailId = this.bgTaskDetailId;
       runtime.subagentDetailId = this.subagentDetailId;
       }
@@ -1587,6 +1611,32 @@ navItems: [] as Array<{ id: number; preview: string }>,
         : null;
       this.embeddedBrowser.url = runtime.embeddedBrowserUrl || '';
       this.embeddedBrowser.title = runtime.embeddedBrowserTitle || '';
+      // 多标签恢复：每会话各自一套标签集；旧快照无 browserTabs 时按 embeddedBrowserUrl 兼容补一条
+      const savedBrowserTabs: BrowserTabInfo[] = (Array.isArray(runtime.browserTabs) ? runtime.browserTabs : [])
+        .map((t: BrowserTabInfo) => ({
+          id: String(t?.id || ''),
+          url: String(t?.url || ''),
+          title: String(t?.title || ''),
+        }))
+        .filter((t: BrowserTabInfo) => t.id);
+      this.browserTabs = savedBrowserTabs;
+      const savedBrowserActiveId = String(runtime.browserActiveTabId || '');
+      this.browserActiveTabId = savedBrowserTabs.some((t: BrowserTabInfo) => t.id === savedBrowserActiveId)
+        ? savedBrowserActiveId
+        : (savedBrowserTabs[savedBrowserTabs.length - 1]?.id || '');
+      if (!this.browserTabs.length && (this.embeddedBrowser.url || this.embeddedBrowser.title)) {
+        const compatId = this._newBrowserTabId();
+        this.browserTabs = [{
+          id: compatId,
+          url: this.embeddedBrowser.url || '',
+          title: this.embeddedBrowser.title || '',
+        }];
+        this.browserActiveTabId = compatId;
+      }
+      const restoredActiveTab = this.browserTabs.find(
+        (t: BrowserTabInfo) => t.id === this.browserActiveTabId,
+      );
+      if (restoredActiveTab && this.embeddedBrowser.url) restoredActiveTab.url = this.embeddedBrowser.url;
       this.embeddedBrowser.can_go_back = false;
       this.embeddedBrowser.can_go_forward = false;
       this.embeddedBrowser.loading = false;
@@ -1938,6 +1988,69 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.openRightPanelTabForSession(sessionName, 'browser', {
         expand: !runtime.rightPanelUserCollapsed,
       });
+    },
+
+    // ── 内置浏览器多标签 ──────────────────────────────────────────
+    _newBrowserTabId(this: any): string {
+      const seq = Number((this as any)._browserTabSeq || 0) + 1;
+      (this as any)._browserTabSeq = seq;
+      return `bt-${Date.now().toString(36)}-${seq}`;
+    },
+
+    ensureBrowserTab(this: any): string {
+      const tabs = Array.isArray(this.browserTabs) ? this.browserTabs : [];
+      if (tabs.some((t: BrowserTabInfo) => t.id === this.browserActiveTabId)) {
+        return this.browserActiveTabId;
+      }
+      if (tabs.length) {
+        this.browserActiveTabId = tabs[tabs.length - 1].id;
+        return this.browserActiveTabId;
+      }
+      const id = this._newBrowserTabId();
+      this.browserTabs = [{
+        id,
+        url: this.embeddedBrowser.url || '',
+        title: this.embeddedBrowser.title || '',
+      }];
+      this.browserActiveTabId = id;
+      return id;
+    },
+
+    newBrowserTab(this: any, url = ''): string {
+      const id = this._newBrowserTabId();
+      this.browserTabs.push({ id, url: String(url || ''), title: '' });
+      this.browserActiveTabId = id;
+      this.openRightPanelTab('browser');
+      return id;
+    },
+
+    activateBrowserTab(this: any, id: string) {
+      if (!id || !this.browserTabs.some((t: BrowserTabInfo) => t.id === id)) return;
+      this.browserActiveTabId = id;
+    },
+
+    closeBrowserTab(this: any, id: string) {
+      const idx = this.browserTabs.findIndex((t: BrowserTabInfo) => t.id === id);
+      if (idx < 0) return;
+      this.browserTabs.splice(idx, 1);
+      try {
+        // 静默取桥（不走 _api()：缺桥时会弹窗并置 connected=false）
+        const api = (typeof window !== 'undefined' && (window as any).pywebview?.api) || null;
+        void api?.browser_pane_tab_close?.(id, this.currentSessionName);
+      } catch { /* 桥不可用时仅清理前端状态 */ }
+      if (this.browserActiveTabId === id) {
+        const next = this.browserTabs[Math.min(idx, this.browserTabs.length - 1)];
+        this.browserActiveTabId = next ? next.id : '';
+      }
+      if (!this.browserTabs.length) {
+        // 最后一个标签被关掉后留一个空白新标签（不继承已关闭页面的地址）
+        this.embeddedBrowser.url = '';
+        this.embeddedBrowser.title = '';
+        this.embeddedBrowser.can_go_back = false;
+        this.embeddedBrowser.can_go_forward = false;
+        this.embeddedBrowser.loading = false;
+        this.ensureBrowserTab();
+      }
     },
 
     // 本地 html 在右栏内嵌浏览器里按网页渲染（对话正文 / 文件树点击 html 的入口）。
@@ -6212,6 +6325,28 @@ navItems: [] as Array<{ id: number; preview: string }>,
       const owner = String(src.session_name || '');
       if (owner && owner !== this.currentSessionName) return;
       const s = this.embeddedBrowser;
+      const tabId = String(src.tab_id || '');
+      // 多标签：先按 tabs 摘要刷新本地各标签的 url/title（只更新本会话已有的标签；
+      // 后端可能同时持有其它会话的标签，不属于当前会话的不落地）
+      if (Array.isArray(src.tabs)) {
+        for (const raw of src.tabs as Array<Record<string, unknown>>) {
+          const tid = String((raw && raw.tab_id) || '');
+          if (!tid) continue;
+          const local = (this.browserTabs || []).find((t: BrowserTabInfo) => t.id === tid);
+          if (!local) continue;
+          if (raw.url !== undefined) local.url = String(raw.url ?? '');
+          if (raw.title !== undefined) local.title = String(raw.title ?? '');
+        }
+      }
+      // 非活动标签的状态事件只更新它的标签摘要，不污染当前活动标签的地址栏/标题
+      if (tabId && this.browserActiveTabId && tabId !== this.browserActiveTabId) {
+        const inactiveLocal = (this.browserTabs || []).find((t: BrowserTabInfo) => t.id === tabId);
+        if (inactiveLocal) {
+          if (src.url !== undefined) inactiveLocal.url = String(src.url ?? '');
+          if (src.title !== undefined) inactiveLocal.title = String(src.title ?? '');
+        }
+        return;
+      }
       s.url = String(src.url ?? '');
       s.title = String(src.title ?? '');
       s.can_go_back = !!src.can_go_back;
@@ -6225,6 +6360,14 @@ navItems: [] as Array<{ id: number; preview: string }>,
       const gen = Number(src.surface_generation);
       if (Number.isFinite(gen) && gen >= 0) {
         s.surface_generation = gen;
+      }
+      // 活动标签记录同步：标签条展示的地址/标题与应用状态一致
+      if (tabId) {
+        const activeLocal = (this.browserTabs || []).find((t: BrowserTabInfo) => t.id === tabId);
+        if (activeLocal) {
+          if (src.url !== undefined) activeLocal.url = String(src.url ?? '');
+          if (src.title !== undefined) activeLocal.title = String(src.title ?? '');
+        }
       }
     },
 

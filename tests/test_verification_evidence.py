@@ -442,3 +442,153 @@ def test_dir_prefixed_check_rerun_pass_does_not_trigger_false_nudge(tmp_path, mo
         e.kind == "notice" and "验证声明" in str(e.payload.get("message") or "")
         for e in events
     )
+
+
+def test_stderr_to_stdout_merge_allowed_and_pipe_redirect_still_rejected():
+    from core.harness.verification import classify_command_check_ids
+
+    assert classify_command_check_ids("pytest -q 2>&1") == ("test",)
+    assert classify_command_check_ids("cd frontend; npm run build 2>&1") == ("build",)
+    assert classify_command_check_ids("npm test 2>&1 | tee test.log") == ()
+    assert classify_command_check_ids("pytest > out.log 2>&1") == ()
+
+
+def test_standalone_verify_scripts_classified_as_test():
+    from core.harness.verification import classify_command_kind
+
+    assert classify_command_kind(r".\scripts\verify-offline.ps1") == "test"
+    assert classify_command_kind("verify_ycode.bat") == "test"
+    assert classify_command_kind("python scripts/verify_vendor.py") == "test"
+    assert classify_command_kind("cat scripts/verify_vendor.py") is None
+
+
+def test_readonly_query_pipeline_and_polling_do_not_advance_revision():
+    from core.harness.verification import TurnVerificationTracker
+
+    tracker = TurnVerificationTracker()
+    tracker.record_tool_execution(
+        "execute_command",
+        {"command": "pytest -q"},
+        started_revision=0,
+        ok=True,
+        content="5 passed",
+        metadata={"execution": "finished", "exit_code": 0},
+    )
+    assert tracker.has_current_pass("test") is True
+
+    readonly_cmds = (
+        "git status --short; git log --oneline -3",
+        "cd frontend; npx vitest run a.test.ts 2>&1 | Select-Object -Last 8",
+        "Start-Sleep 5; Get-Content a.log -Tail 20",
+        '$f = "$env:TEMP\\a.log"; $txt = Get-Content $f -Raw; Write-Output $txt.Length',
+    )
+    for cmd in readonly_cmds:
+        tracker.record_tool_execution(
+            "execute_command",
+            {"command": cmd},
+            started_revision=0,
+            ok=True,
+            content="ok",
+            metadata={"execution": "finished", "exit_code": 0},
+        )
+        assert tracker.current_revision() == 0, f"只读命令不应递增 revision: {cmd}"
+        assert tracker.has_mutations is False, f"只读命令不应置 has_mutations=True: {cmd}"
+        assert tracker.has_current_pass("test") is True
+
+    mutating_cmds = (
+        "echo x > a.txt",
+        "Remove-Item -Recurse -Force tmp_shots",
+        "python -c \"open('a','w').write('1')\"",
+    )
+    for expected_rev, cmd in enumerate(mutating_cmds, start=1):
+        tracker.record_tool_execution(
+            "execute_command",
+            {"command": cmd},
+            started_revision=expected_rev - 1,
+            ok=True,
+            content="ok",
+            metadata={"execution": "finished", "exit_code": 0},
+        )
+        assert tracker.current_revision() == expected_rev
+        assert tracker.has_mutations is True
+    assert tracker.has_current_pass("test") is False
+
+
+def test_background_check_writeback_via_manage_task():
+    from core.harness.verification import TurnVerificationTracker
+
+    # 1) 启动后台检查 -> running（不可声称通过）；manage_task wait 完成 -> passed
+    tracker = TurnVerificationTracker()
+    start_rev = tracker.current_revision()
+    tracker.record_tool_execution(
+        "execute_command",
+        {"command": "cd frontend; npx vitest run", "run_in_background": True},
+        started_revision=start_rev,
+        ok=True,
+        content="✔ 异步后台任务已成功启动！\n任务 ID: bg-vitest-1\n",
+        metadata={"execution": "running", "exit_code": None, "run_in_background": True},
+    )
+    assert tracker.has_current_pass("test") is False
+    assert tracker.has_sufficient_evidence("全部测试通过") is False
+
+    tracker.record_tool_execution(
+        "manage_task",
+        {"action": "wait", "task_id": "bg-vitest-1"},
+        started_revision=tracker.current_revision(),
+        ok=True,
+        content=json.dumps({
+            "kind": "shell",
+            "task_id": "bg-vitest-1",
+            "status": "completed",
+            "terminal": True,
+            "exit_code": 0,
+        }),
+        metadata={},
+    )
+    assert tracker.has_current_pass("test") is True
+    assert tracker.has_sufficient_evidence("全部测试通过") is True
+
+    # 2) 后台任务期间发生文件写入 -> 完成后应判定为 stale（不可声称通过）
+    stale_tracker = TurnVerificationTracker()
+    stale_tracker.record_tool_execution(
+        "execute_command",
+        {"command": "pytest -q", "run_in_background": True},
+        started_revision=0,
+        ok=True,
+        content="✔ 异步后台任务已成功启动！\n任务 ID: bg-pytest-2\n",
+        metadata={"execution": "running", "exit_code": None, "run_in_background": True},
+    )
+    stale_tracker.record_tool_execution(
+        "write_file",
+        {"file_path": "x.py", "content": "1"},
+        started_revision=0,
+        ok=True,
+        metadata={"mutated": True},
+    )
+    stale_tracker.record_tool_execution(
+        "manage_task",
+        {"action": "status", "task_id": "bg-pytest-2"},
+        started_revision=stale_tracker.current_revision(),
+        ok=True,
+        content=json.dumps({
+            "kind": "shell",
+            "task_id": "bg-pytest-2",
+            "status": "completed",
+            "terminal": True,
+            "exit_code": 0,
+        }),
+        metadata={},
+    )
+    assert stale_tracker.has_current_pass("test") is False
+    assert stale_tracker.has_sufficient_evidence("全部测试通过") is False
+
+
+def test_verify_nudges_forbid_pasting_raw_output():
+    from core import llm_execution
+
+    for text in (
+        llm_execution.VERIFY_CLAIM_NUDGE_TEXT,
+        llm_execution.VERIFY_FAILURE_NUDGE_TEXT,
+    ):
+        assert "不要粘贴原始输出" in text
+        assert "贴出原始输出" not in text

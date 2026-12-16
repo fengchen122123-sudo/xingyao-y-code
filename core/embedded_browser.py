@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import urllib.request
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import quote, unquote
@@ -292,6 +293,22 @@ def is_navigation_allowed(uri: Any) -> bool:
     if not text:
         return True
     return normalize_url(text) != ""
+
+
+def _method_accepts_kwarg(method: Any, name: str) -> bool:
+    """方法是否接受某个关键字参数（含 **kwargs 形态）。"""
+    try:
+        import inspect
+
+        sig = inspect.signature(method)
+    except (TypeError, ValueError):
+        return False
+    if name in sig.parameters:
+        return True
+    return any(
+        param.kind == inspect.Parameter.VAR_KEYWORD
+        for param in sig.parameters.values()
+    )
 
 
 def _make_delegate(callback: Callable[[], None]):
@@ -741,6 +758,24 @@ class EmbeddedBrowserController:
         except Exception:
             return False
 
+    def _creation_kwargs(self) -> Dict[str, Any]:
+        """新建控件时传给 _create_control 的 CreationProperties 参数。
+
+        多标签场景下由 EmbeddedBrowserTabs 通过 `_forced_create_kwargs` 注入共享
+        参数：同一 UserDataFolder 的多个 WebView2 控件必须带完全相同的附加参数
+        （否则环境初始化报 0x8007139F）。未注入时保持单控件原有行为。
+        """
+        forced = getattr(self, "_forced_create_kwargs", None)
+        if forced is not None:
+            return dict(forced)
+        if self._should_enable_cdp_by_default():
+            port = pick_free_loopback_port()
+            return {
+                "additional_browser_args": f"--remote-debugging-port={port}",
+                "cdp_port": port,
+            }
+        return {}
+
     def open(
         self,
         rect: Dict[str, Any],
@@ -778,15 +813,9 @@ class EmbeddedBrowserController:
                                     }
                                 )
                                 return
-                        if self._webview is None and self._should_enable_cdp_by_default():
-                            port = pick_free_loopback_port()
-                            self._create_control(
-                                form,
-                                additional_browser_args=f"--remote-debugging-port={port}",
-                                cdp_port=port,
-                            )
-                        else:
-                            self._create_control(form)
+                        created = self._webview is None
+                        if created:
+                            self._create_control(form, **self._creation_kwargs())
                         # 先露出控件再摆位置。自动化重建会把控件留在隐藏态，
                         # 而 Bounds 写到未就绪的 WebView2 上可能一直不返回；
                         # 若把 Visible 放在那之后，右栏就会停在「正在准备」。
@@ -807,6 +836,12 @@ class EmbeddedBrowserController:
                             self._visible = True
                         self._present_surface()
                         target = normalize_url(url)
+                        if not target and created:
+                            # 新建控件且未显式给 url：恢复本标签记忆中的地址（多标签
+                            # 重建/切换回到已丢弃控件的标签时仍落在原页面）
+                            remembered = normalize_url(self._url)
+                            if remembered and remembered.lower() != "about:blank":
+                                target = remembered
                         if target and self._webview is not None:
                             self._url = target
                             if self._ready:
@@ -1224,6 +1259,37 @@ class EmbeddedBrowserController:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    def set_surface_hidden(self) -> Dict[str, Any]:
+        """仅收起控件（不推进表面代次）：多标签切换时隐藏非活动标签的控件。
+
+        不走 hide()：hide 会推进本控制器的 surface_generation，而代次是前端全局
+        递增序列，额外推进会让后续合法请求被误判 stale。这里只改控件可见性与
+        显式隐藏标记；再次激活走 open()，会把 _explicit_hidden 复位并重新显示。
+        """
+        try:
+            form = self._form or self._get_form()
+            webview = self._webview
+            if webview is None:
+                with self._lock:
+                    self._visible = False
+                return {"ok": True}
+            if form is not None:
+                def _hide():
+                    try:
+                        webview.Visible = False
+                    except Exception:
+                        logger.debug("收起非活动标签控件失败", exc_info=True)
+
+                self._invoke(form, _hide)
+            with self._lock:
+                self._visible = False
+                self._explicit_hidden = True
+            # 推送一次状态：多标签协调器按子控制器事件刷新快照（visible/phase）
+            self._schedule_emit()
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def _discard_control(self, form) -> None:
         """丢弃当前控件并清空端口状态（自动化准备失败路径）。
 
@@ -1453,5 +1519,441 @@ class EmbeddedBrowserController:
                 _dispose()
             self._wait_process_exit(pid_box.get("pid"))
             return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+def _endpoint_port(endpoint: Any) -> Optional[int]:
+    """从 'http://127.0.0.1:<port>' 形态的 CDP endpoint 里取端口。"""
+    text = str(endpoint or "").strip()
+    prefix = "http://127.0.0.1:"
+    if not text.startswith(prefix):
+        return None
+    tail = text[len(prefix):].split("/", 1)[0]
+    if not tail.isdigit():
+        return None
+    port = int(tail)
+    return port if 1 <= port <= 65535 else None
+
+
+class EmbeddedBrowserTabs:
+    """内置浏览器多标签协调器：每个标签一枚独立的 EmbeddedBrowserController。
+
+    单标签时代的控件生命周期与状态机全部留在 EmbeddedBrowserController 内；这里
+    只做三件事：
+
+    - 标签登记与激活切换：同一时刻只有一个标签的控件可见（活动标签），切换时
+      收起上一标签的控件（不推进表面代次）。
+    - 共享创建参数：同一 UserDataFolder 下的多个 WebView2 控件必须带完全相同的
+      CreationProperties 参数，否则环境初始化会报 0x8007139F。首个控件创建后
+      记住参数，后续标签强制复用。
+    - 状态聚合：快照 = 活动标签字段 + tabs 摘要列表（含每个标签的 url/title/
+      loading/前进后退可用性），前端按 tab_id 归属更新各自标签。
+    """
+
+    DEFAULT_TAB_ID = "main"
+
+    def __init__(self, on_state: Callable[[Dict[str, Any]], None], get_form, *, controller_factory=None):
+        self._on_state = on_state
+        self._get_form = get_form
+        self._controller_factory = controller_factory or (
+            lambda cb, gf: EmbeddedBrowserController(on_state=cb, get_form=gf)
+        )
+        self._lock = threading.RLock()
+        self._tabs: "OrderedDict[str, Any]" = OrderedDict()
+        self._active_id = ""
+        self._child_states: Dict[str, Dict[str, Any]] = {}
+        self._session_cookies: list = []
+        self._session_cookie_domain = ""
+        self._shared_create_kwargs: Optional[Dict[str, Any]] = None
+
+    # ── 标签登记 ────────────────────────────────────────────────
+    @classmethod
+    def _clean_tab_id(cls, tab_id: Any) -> str:
+        text = str(tab_id or "").strip()
+        return text or cls.DEFAULT_TAB_ID
+
+    def _spawn_controller(self, tab_id: str):
+        def _on_child_state(state, _tid=tab_id):
+            self._handle_child_state(_tid, state)
+
+        ctrl = self._controller_factory(_on_child_state, self._get_form)
+        shared = self._shared_create_kwargs
+        if shared is not None:
+            try:
+                ctrl._forced_create_kwargs = dict(shared)
+            except Exception:
+                logger.debug("注入共享创建参数失败", exc_info=True)
+        if self._session_cookies:
+            try:
+                ctrl.set_session_cookies(
+                    self._session_cookies,
+                    domain=self._session_cookie_domain or "tokenrhythm.studio",
+                )
+            except Exception:
+                logger.debug("新标签回放会话 cookie 失败", exc_info=True)
+        return ctrl
+
+    def _handle_child_state(self, tab_id: str, state: Any) -> None:
+        if not isinstance(state, dict):
+            return
+        with self._lock:
+            self._child_states[tab_id] = dict(state)
+        try:
+            self._on_state(self._snapshot())
+        except Exception:
+            logger.debug("推送多标签浏览器状态失败", exc_info=True)
+
+    def _active_controller(self):
+        with self._lock:
+            return self._tabs.get(self._active_id)
+
+    @property
+    def _visible(self) -> bool:
+        """活动标签的控件当前是否可见（兼容 mixin 的 already_showing_target 判定）。"""
+        ctrl = self._active_controller()
+        if ctrl is None:
+            return False
+        try:
+            return bool(getattr(ctrl, "_visible", False))
+        except Exception:
+            return False
+
+    def _ensure_active_controller(self):
+        with self._lock:
+            ctrl = self._tabs.get(self._active_id)
+            if ctrl is not None:
+                return self._active_id, ctrl
+            tid = self.DEFAULT_TAB_ID
+            ctrl = self._tabs.get(tid)
+            if ctrl is None:
+                ctrl = self._spawn_controller(tid)
+                self._tabs[tid] = ctrl
+            self._active_id = tid
+            return tid, ctrl
+
+    # ── 共享创建参数 ────────────────────────────────────────────
+    def _remember_shared_kwargs(self, port: Optional[int]) -> None:
+        args = f"--remote-debugging-port={int(port)}" if port else ""
+        kwargs = {
+            "additional_browser_args": args,
+            "cdp_port": int(port) if port else None,
+        }
+        with self._lock:
+            self._shared_create_kwargs = kwargs
+            children = list(self._tabs.values())
+        for ctrl in children:
+            try:
+                ctrl._forced_create_kwargs = dict(kwargs)
+            except Exception:
+                pass
+
+    def _absorb_creation_kwargs(self, ctrl, result: Any) -> None:
+        try:
+            if not isinstance(result, dict) or not result.get("ok"):
+                return
+            if getattr(ctrl, "_webview", None) is None:
+                return
+            with self._lock:
+                if self._shared_create_kwargs is not None:
+                    return
+            port = getattr(ctrl, "_cdp_port", None)
+            self._remember_shared_kwargs(port if isinstance(port, int) else None)
+        except Exception:
+            logger.debug("记录共享创建参数失败", exc_info=True)
+
+    # ── 状态聚合 ────────────────────────────────────────────────
+    def _snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            items = list(self._tabs.items())
+            active_id = self._active_id
+            cached = {tid: dict(st or {}) for tid, st in self._child_states.items()}
+        tabs: list = []
+        active_state: Dict[str, Any] = {}
+        for tid, _ctrl in items:
+            st = cached.get(tid) or {}
+            tabs.append(
+                {
+                    "tab_id": tid,
+                    "url": str(st.get("url") or ""),
+                    "title": str(st.get("title") or ""),
+                    "loading": bool(st.get("loading")),
+                    "can_go_back": bool(st.get("can_go_back")),
+                    "can_go_forward": bool(st.get("can_go_forward")),
+                    "active": tid == active_id,
+                }
+            )
+            if tid == active_id:
+                active_state = st
+        return {
+            "url": str(active_state.get("url") or ""),
+            "title": str(active_state.get("title") or ""),
+            "can_go_back": bool(active_state.get("can_go_back")),
+            "can_go_forward": bool(active_state.get("can_go_forward")),
+            "loading": bool(active_state.get("loading")),
+            "ready": bool(active_state.get("ready")),
+            "visible": bool(active_state.get("visible")),
+            "phase": str(active_state.get("phase") or ("hidden" if items else "idle")),
+            "surface_generation": int(active_state.get("surface_generation") or 0),
+            "tab_id": active_id if items else "",
+            "tabs": tabs,
+        }
+
+    def get_state(self) -> Dict[str, Any]:
+        try:
+            with self._lock:
+                active_id = self._active_id
+                ctrl = self._tabs.get(active_id)
+            if ctrl is not None:
+                res = ctrl.get_state()
+                if (
+                    isinstance(res, dict)
+                    and res.get("ok")
+                    and isinstance(res.get("state"), dict)
+                ):
+                    with self._lock:
+                        self._child_states[active_id] = dict(res["state"])
+            return {"ok": True, "state": self._snapshot()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ── 表面控制（委托给活动标签）───────────────────────────────
+    def open(
+        self,
+        rect: Dict[str, Any],
+        url: str = "",
+        zoom: float = 1.0,
+        surface_generation: Optional[int] = None,
+        tab_id: str = "",
+    ) -> Dict[str, Any]:
+        try:
+            tid = self._clean_tab_id(tab_id)
+            with self._lock:
+                previous_id = self._active_id
+                ctrl = self._tabs.get(tid)
+                if ctrl is None:
+                    ctrl = self._spawn_controller(tid)
+                    self._tabs[tid] = ctrl
+                previous_ctrl = (
+                    self._tabs.get(previous_id)
+                    if previous_id and previous_id != tid
+                    else None
+                )
+                self._active_id = tid
+            if previous_ctrl is not None:
+                try:
+                    previous_ctrl.set_surface_hidden()
+                except Exception:
+                    logger.debug("切换标签时收起上一标签控件失败", exc_info=True)
+            if surface_generation is not None and _method_accepts_kwarg(
+                ctrl.open, "surface_generation"
+            ):
+                result = ctrl.open(rect, url, zoom, surface_generation=surface_generation)
+            else:
+                result = ctrl.open(rect, url, zoom)
+            self._absorb_creation_kwargs(ctrl, result)
+            return result
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def set_bounds(
+        self,
+        rect: Dict[str, Any],
+        zoom: float = 1.0,
+        surface_generation: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        try:
+            ctrl = self._active_controller()
+            if ctrl is None:
+                return {"ok": False, "error": "not_open"}
+            if surface_generation is not None and _method_accepts_kwarg(
+                ctrl.set_bounds, "surface_generation"
+            ):
+                return ctrl.set_bounds(rect, zoom, surface_generation=surface_generation)
+            return ctrl.set_bounds(rect, zoom)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def hide(self, surface_generation: Optional[int] = None) -> Dict[str, Any]:
+        try:
+            ctrl = self._active_controller()
+            if ctrl is None:
+                return {"ok": True}
+            if surface_generation is not None and _method_accepts_kwarg(
+                ctrl.hide, "surface_generation"
+            ):
+                return ctrl.hide(surface_generation=surface_generation)
+            return ctrl.hide()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def navigate(self, url: str) -> Dict[str, Any]:
+        try:
+            _tid, ctrl = self._ensure_active_controller()
+            return ctrl.navigate(url)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def _forward_active(self, name: str) -> Dict[str, Any]:
+        try:
+            ctrl = self._active_controller()
+            if ctrl is None:
+                return {"ok": False, "error": "not_open"}
+            return getattr(ctrl, name)()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def back(self) -> Dict[str, Any]:
+        return self._forward_active("back")
+
+    def forward(self) -> Dict[str, Any]:
+        return self._forward_active("forward")
+
+    def reload(self) -> Dict[str, Any]:
+        return self._forward_active("reload")
+
+    def stop(self) -> Dict[str, Any]:
+        return self._forward_active("stop")
+
+    # ── 标签管理 ────────────────────────────────────────────────
+    def tab_activate(self, tab_id: str = "") -> Dict[str, Any]:
+        try:
+            tid = self._clean_tab_id(tab_id)
+            with self._lock:
+                previous_id = self._active_id
+                ctrl = self._tabs.get(tid)
+                previous_ctrl = (
+                    self._tabs.get(previous_id)
+                    if previous_id and previous_id != tid
+                    else None
+                )
+                if ctrl is not None:
+                    self._active_id = tid
+            if ctrl is not None and previous_ctrl is not None:
+                try:
+                    previous_ctrl.set_surface_hidden()
+                except Exception:
+                    logger.debug("切换标签时收起上一标签控件失败", exc_info=True)
+            return {"ok": True, "tab_id": tid, "state": self._snapshot()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def tab_close(self, tab_id: str = "") -> Dict[str, Any]:
+        try:
+            tid = self._clean_tab_id(tab_id)
+            with self._lock:
+                ctrl = self._tabs.pop(tid, None)
+                self._child_states.pop(tid, None)
+                if self._active_id == tid:
+                    self._active_id = next(reversed(self._tabs), "") if self._tabs else ""
+            if ctrl is not None:
+                try:
+                    ctrl.shutdown()
+                except Exception:
+                    logger.debug("关闭标签控制器失败", exc_info=True)
+            return {"ok": True, "tab_id": tid, "state": self._snapshot()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ── cookie / 自动化 / 生命周期 ──────────────────────────────
+    def set_session_cookies(self, cookies: list, domain: str = "tokenrhythm.studio") -> None:
+        try:
+            self._session_cookies = list(cookies or [])
+            self._session_cookie_domain = str(domain or "")
+            with self._lock:
+                children = list(self._tabs.values())
+            for ctrl in children:
+                try:
+                    ctrl.set_session_cookies(cookies, domain=domain)
+                except Exception:
+                    logger.debug("向标签注入会话 cookie 失败", exc_info=True)
+        except Exception:
+            logger.debug("记录多标签会话 cookie 失败", exc_info=True)
+
+    def prepare_automation(self, *, confirm_recreate=None) -> Dict[str, Any]:
+        try:
+            with self._lock:
+                items = list(self._tabs.items())
+            # 1) 任一标签已带可用 CDP 端口：环境共享，直接复用
+            for _tid, ctrl in items:
+                port = getattr(ctrl, "_cdp_port", None)
+                if port is None or getattr(ctrl, "_webview", None) is None:
+                    continue
+                probe = getattr(ctrl, "_cdp_probe", probe_cdp_endpoint)
+                try:
+                    timeout = float(getattr(ctrl, "_cdp_ready_timeout", _CDP_READY_TIMEOUT))
+                except Exception:
+                    timeout = _CDP_READY_TIMEOUT
+                ready, _detail = probe(port, timeout)
+                if ready:
+                    self._remember_shared_kwargs(int(port))
+                    return {
+                        "ok": True,
+                        "endpoint": f"http://127.0.0.1:{int(port)}",
+                        "recreated": False,
+                    }
+            # 2) 已有控件但不在 CDP 环境（或端口已死）：确认后整体丢弃重建
+            has_control = any(
+                getattr(ctrl, "_webview", None) is not None for _tid, ctrl in items
+            )
+            if has_control:
+                current_url = ""
+                for _tid, ctrl in items:
+                    url = str(getattr(ctrl, "_url", "") or "")
+                    if url and url.lower() != "about:blank":
+                        current_url = url
+                        break
+                if not (callable(confirm_recreate) and confirm_recreate(current_url)):
+                    return {
+                        "ok": False,
+                        "error": "recreate_confirmation_required",
+                        "current_url": current_url,
+                        "msg": (
+                            "当前内置浏览器已打开页面且未启用自动化调试端口；"
+                            "接管自动化需要重建控件并重新加载当前 URL（表单输入、"
+                            "SPA 内存状态及前进/后退历史可能丢失），请确认后再刷新接管。"
+                        ),
+                    }
+                try:
+                    form = self._get_form()
+                except Exception:
+                    form = None
+                for _tid, ctrl in items:
+                    try:
+                        ctrl._discard_control(form or getattr(ctrl, "_form", None))
+                    except Exception:
+                        logger.debug("重建前丢弃标签控件失败", exc_info=True)
+                with self._lock:
+                    self._shared_create_kwargs = None
+            # 3) 活动标签走既有「创建带 CDP 的控件」流程
+            with self._lock:
+                active_ctrl = self._tabs.get(self._active_id)
+            if active_ctrl is None:
+                _tid, active_ctrl = self._ensure_active_controller()
+            result = active_ctrl.prepare_automation(confirm_recreate=confirm_recreate)
+            if isinstance(result, dict) and result.get("ok"):
+                port = _endpoint_port(result.get("endpoint"))
+                if port is not None:
+                    self._remember_shared_kwargs(port)
+            return result
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def shutdown(self) -> Dict[str, Any]:
+        try:
+            with self._lock:
+                children = list(self._tabs.values())
+                self._tabs.clear()
+                self._child_states.clear()
+                self._active_id = ""
+            ok = True
+            for ctrl in children:
+                try:
+                    res = ctrl.shutdown()
+                    if isinstance(res, dict) and res.get("ok") is False:
+                        ok = False
+                except Exception:
+                    ok = False
+                    logger.debug("关闭标签控制器异常", exc_info=True)
+            return {"ok": ok}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}

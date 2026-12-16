@@ -3155,7 +3155,7 @@ def _chat_with_model_generator(
                         notice_text = "检测到验证声明但当前版本检查未通过或缺少有效退出码，已要求模型修复或如实说明。"
                     else:
                         nudge_text = VERIFY_CLAIM_NUDGE_TEXT
-                        notice_text = "检测到验证声明但本回合未执行任何命令，已要求模型补充真实运行输出。"
+                        notice_text = "检测到验证声明但缺少可核验的检查证据，已要求模型补充真实运行验证。"
                     _notify_event(event_callback, "notice", {
                         "message": notice_text,
                     })

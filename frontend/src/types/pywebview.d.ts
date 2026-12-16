@@ -2282,7 +2282,7 @@ export interface PyWebViewAPI {
     msg?: string;
   }>;
 
-  browser_pane_open(rect: EmbeddedBrowserRect, url?: string, zoom?: number, sessionName?: string, surfaceGeneration?: number): Promise<EmbeddedBrowserPaneResult>;
+  browser_pane_open(rect: EmbeddedBrowserRect, url?: string, zoom?: number, sessionName?: string, surfaceGeneration?: number, tabId?: string): Promise<EmbeddedBrowserPaneResult>;
   browser_pane_assign(url?: string, sessionName?: string): Promise<EmbeddedBrowserPaneResult>;
   browser_pane_set_active_session(sessionName?: string): Promise<EmbeddedBrowserPaneResult>;
   browser_pane_set_bounds(rect: EmbeddedBrowserRect, zoom?: number, sessionName?: string, surfaceGeneration?: number): Promise<EmbeddedBrowserPaneResult>;
@@ -2293,6 +2293,8 @@ export interface PyWebViewAPI {
   browser_pane_stop(): Promise<EmbeddedBrowserPaneResult>;
   browser_pane_hide(sessionName?: string, surfaceGeneration?: number): Promise<EmbeddedBrowserPaneResult>;
   browser_pane_get_state(): Promise<EmbeddedBrowserPaneResult>;
+  browser_pane_tab_close?(tabId?: string, sessionName?: string): Promise<EmbeddedBrowserPaneResult>;
+  browser_pane_tab_activate?(tabId?: string, sessionName?: string): Promise<EmbeddedBrowserPaneResult>;
   write_preview_page(
     htmlText: string,
     sourcePath?: string,

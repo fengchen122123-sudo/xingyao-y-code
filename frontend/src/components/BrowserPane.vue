@@ -1,5 +1,35 @@
 <template>
   <div class="bp-root" data-test="browser-pane-root">
+    <div class="bp-tabs" data-test="bp-tabs">
+      <div class="bp-tabs-scroll">
+        <div
+          v-for="tab in store.browserTabs"
+          :key="tab.id"
+          class="bp-tab"
+          :class="{ active: tab.id === store.browserActiveTabId }"
+          :data-test="'bp-tab-' + tab.id"
+          :title="tab.title || tab.url || '新标签页'"
+          @click="activateTab(tab.id)"
+        >
+          <AppIcon name="globe" :size="12" :stroke-width="2" class="bp-tab-ico" />
+          <span class="bp-tab-title">{{ tabLabel(tab) }}</span>
+          <button
+            class="bp-tab-close"
+            :data-test="'bp-tab-close-' + tab.id"
+            title="关闭标签页"
+            @click.stop="closeTab(tab.id)"
+          ><AppIcon name="x" :size="10" :stroke-width="2" /></button>
+        </div>
+      </div>
+      <button
+        class="bp-tab-add"
+        data-test="bp-tab-add"
+        title="新建标签页"
+        :disabled="unsupported || bridgeWaiting"
+        @click="addTab"
+      ><AppIcon name="plus" :size="12" :stroke-width="2" /></button>
+    </div>
+
     <div class="bp-toolbar">
       <button
         class="bp-btn"
@@ -111,7 +141,7 @@
         <button class="bp-size-apply" data-test="bp-size-apply" @click="applyCustomSize">应用</button>
       </div>
       <p class="bp-size-hint">
-        当前 {{ sizeLabel }}<template v-if="freeSize.on">（适应窗口 · 缩放 {{ zoomPct }}%）</template>；也可拖拽视口框右下角手柄
+        当前 {{ sizeLabel }}<template v-if="freeSize.on"> · 缩放 {{ zoomPct }}%</template>；也可拖拽视口框右下角手柄
       </p>
     </div>
 
@@ -171,8 +201,14 @@
         <div class="bp-constrained-banner">
           <strong>右栏空间不足，已暂停裁切式实时原生视图</strong>
           <p class="bp-notice-sub">
-            {{ freeSize.w }} × {{ freeSize.h }} 在最小 {{ ZOOM_MIN }}× 缩放下至少需要
-            {{ viewportMinRequired.width }} × {{ viewportMinRequired.height }} px 面板空间；请手动拖宽右栏查看完整实时画面。
+            <template v-if="freeSize.fill">
+              跟随面板模式（宽 {{ freeSize.w }}）在最小 {{ ZOOM_MIN }}× 缩放下至少需要
+              {{ viewportMinRequired.width }} px 面板宽度；请手动拖宽右栏查看完整实时画面。
+            </template>
+            <template v-else>
+              {{ freeSize.w }} × {{ freeSize.h }} 在最小 {{ ZOOM_MIN }}× 缩放下至少需要
+              {{ viewportMinRequired.width }} × {{ viewportMinRequired.height }} px 面板空间；请手动拖宽右栏查看完整实时画面。
+            </template>
           </p>
         </div>
         <img
@@ -216,7 +252,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-import { useAppStore } from '../stores/appStore';
+import { useAppStore, type BrowserTabInfo } from '../stores/appStore';
 import AppIcon from './AppIcon.vue';
 import { useEmbeddedBrowserSurface } from '../composables/useEmbeddedBrowserSurface';
 import { capabilities, helloReceived } from '../transport/wsClient';
@@ -224,6 +260,76 @@ import { capabilities, helloReceived } from '../transport/wsClient';
 const props = defineProps<{ active: boolean }>();
 
 const store = useAppStore();
+
+// ── 多标签 ─────────────────────────────────────────────
+// 标签集与会话绑定（store.browserTabs / browserActiveTabId）；本组件只负责把
+// 当前活动标签的地址/标题映回 embeddedBrowser（地址栏绑定它），并把活动标签 id
+// 随 open 上报给后端（后端据此切换活动 WebView2 控件）。
+function tabLabel(tab: BrowserTabInfo): string {
+  const title = String(tab.title || '').trim();
+  if (title) return title.length > 18 ? title.slice(0, 18) + '…' : title;
+  const url = String(tab.url || '').trim();
+  if (url) {
+    try {
+      const u = new URL(url);
+      if (u.host) {
+        const path = u.pathname && u.pathname !== '/' ? u.pathname : '';
+        const text = u.host + path;
+        return text.length > 24 ? text.slice(0, 24) + '…' : text;
+      }
+    } catch { /* 非标准 URL：退回原文展示 */ }
+    return url.length > 24 ? url.slice(0, 24) + '…' : url;
+  }
+  return '新标签页';
+}
+
+function activateTab(id: string) {
+  if (!id || id === store.browserActiveTabId) return;
+  store.activateBrowserTab(id);
+}
+
+function addTab() {
+  if (unsupported.value || bridgeWaiting.value) return;
+  store.newBrowserTab();
+  void nextTick(() => addrInputRef.value?.focus());
+}
+
+function closeTab(id: string) {
+  if (!id) return;
+  store.closeBrowserTab(id);
+}
+
+watch(
+  () => store.browserActiveTabId,
+  (id, prev) => {
+    // 首个标签建立 / 会话恢复（prev 为空）不覆盖已有状态：地址/标题已由
+    // store 绑定时恢复，后退/前进可用性由后端状态事件持续刷新
+    if (!prev || !id || id === prev) return;
+    const tab = (store.browserTabs || []).find(t => t.id === id);
+    if (!tab) return;
+    // 切换标签：先把新标签的地址/标题映回地址栏（后续以后端状态事件为准）
+    editing.value = false;
+    store.embeddedBrowser.url = tab.url || '';
+    store.embeddedBrowser.title = tab.title || '';
+    store.embeddedBrowser.can_go_back = false;
+    store.embeddedBrowser.can_go_forward = false;
+    store.embeddedBrowser.loading = false;
+  },
+);
+
+// 先确保有活动标签（必须在 useEmbeddedBrowserSurface 的 onMounted 同步之前完成，
+// 否则首次 open 会以空 tab_id 落到后端默认标签，再切到真实标签时多建一个孤儿控件）
+store.ensureBrowserTab();
+
+// 切会话后目标会话可能还没有标签（从未开过浏览器页签）：补一个空白标签，
+// 避免后续 open 以空 tab_id 落到后端默认标签而不是当前会话的标签条
+watch(
+  () => [store.currentSessionName, store.browserTabs.length] as const,
+  () => {
+    if (!store.browserTabs.length) store.ensureBrowserTab();
+  },
+  { flush: 'post' },
+);
 
 function stopBrowserControl(): void {
   void store.stopComputerControl();
@@ -340,7 +446,11 @@ const FREE_RING = 16;
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 8;
 
-const freeSize = ref({ on: false, w: 1280, h: 800 });
+// fill=true：跟随面板模式（自动化视口默认）——视口框撑满可用区，缩放按面板宽度
+// 换算，逻辑高度随面板伸缩（窗口最大化/还原后不再留下大片空白）。
+// fill=false：用户手动选择的固定尺寸（设备预设/自定义/拖拽手柄）——保持严格
+// 逻辑视口语义，等比缩放后居中显示。
+const freeSize = ref({ on: false, w: 1280, h: 800, fill: false });
 const sizeMenuOpen = ref(false);
 const customW = ref<number | ''>(1280);
 const customH = ref<number | ''>(800);
@@ -350,9 +460,11 @@ const frameRenderable = computed(
   () => freeSize.value.on && !unsupported.value && !bridgeWaiting.value
     && !isStartPage.value && !officePending.value,
 );
-const sizeLabel = computed(() =>
-  freeSize.value.on ? `${freeSize.value.w} × ${freeSize.value.h}` : '适配面板',
-);
+const sizeLabel = computed(() => {
+  if (!freeSize.value.on) return '适配面板';
+  if (freeSize.value.fill) return `跟随面板（宽 ${freeSize.value.w}）`;
+  return `${freeSize.value.w} × ${freeSize.value.h}`;
+});
 
 // 适应窗口缩放：面板可绘区（扣除边距）与逻辑视口的内切比例。
 // 表面不可测量（clientWidth 为 0，如测试环境）时不缩放，保持 1:1。
@@ -374,6 +486,10 @@ const viewportConstrained = computed(() => {
   if (sw <= 0 || sh <= 0) return false;
   const availW = sw - FREE_RING * 2;
   const availH = sh - FREE_RING * 2;
+  if (freeSize.value.fill) {
+    // 跟随面板模式只受宽度约束（高度由面板高度决定逻辑视口高度，不会溢出）
+    return availW < freeSize.value.w * ZOOM_MIN;
+  }
   return availW < freeSize.value.w * ZOOM_MIN || availH < freeSize.value.h * ZOOM_MIN;
 });
 
@@ -390,6 +506,10 @@ function computeFitScale(w: number, h: number): number {
   const availW = cw - FREE_RING * 2;
   const availH = ch - FREE_RING * 2;
   if (availW <= 0 || availH <= 0 || w <= 0 || h <= 0) return 1;
+  if (freeSize.value.fill) {
+    // 跟随面板：按宽度定缩放（保持逻辑宽度不变，响应式布局稳定），高度自适应
+    return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, availW / w));
+  }
   return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.min(availW / w, availH / h)));
 }
 
@@ -403,8 +523,18 @@ function updateFitScale() {
   fitScale.value = computeFitScale(freeSize.value.w, freeSize.value.h);
 }
 
-const frameW = computed(() => Math.round(freeSize.value.w * fitScale.value));
-const frameH = computed(() => Math.round(freeSize.value.h * fitScale.value));
+const frameW = computed(() => {
+  if (freeSize.value.on && freeSize.value.fill) {
+    return Math.max(0, Math.round(surfaceSize.value.width - FREE_RING * 2));
+  }
+  return Math.round(freeSize.value.w * fitScale.value);
+});
+const frameH = computed(() => {
+  if (freeSize.value.on && freeSize.value.fill) {
+    return Math.max(0, Math.round(surfaceSize.value.height - FREE_RING * 2));
+  }
+  return Math.round(freeSize.value.h * fitScale.value);
+});
 
 const surface = useEmbeddedBrowserSurface({
   isActive: () => props.active,
@@ -422,6 +552,7 @@ const surface = useEmbeddedBrowserSurface({
   getSurfaceEl: () => frameRef.value || surfaceRef.value,
   getZoom: () => (frameRenderable.value && freeSize.value.on ? fitScale.value : 1),
   getSessionName: () => store.currentSessionName,
+  getTabId: () => store.browserActiveTabId,
   isHostReady: () => store.embeddedBrowser.ready,
   getHostPhase: () => store.embeddedBrowser.phase,
   getHostSurfaceGeneration: () => store.embeddedBrowser.surface_generation,
@@ -502,7 +633,11 @@ function normalizeUrl(input: string): string {
 
 function goTo(url: string) {
   if (!url || unsupported.value || bridgeWaiting.value) return;
+  store.ensureBrowserTab();
   store.embeddedBrowser.url = url;
+  // 地址栏导航写入当前活动标签（标签条标题/地址同步）
+  const tab = (store.browserTabs || []).find(t => t.id === store.browserActiveTabId);
+  if (tab) tab.url = url;
   surface.navigate(url);
 }
 
@@ -582,7 +717,7 @@ watch(sizeMenuOpen, (open) => {
 
 function applyFreeSize(preset: { w: number; h: number } | null) {
   if (preset) {
-    freeSize.value = { on: true, w: preset.w, h: preset.h };
+    freeSize.value = { on: true, w: preset.w, h: preset.h, fill: false };
   } else {
     freeSize.value = { ...freeSize.value, on: false };
   }
@@ -599,6 +734,7 @@ function applyCustomSize() {
     on: true,
     w: Math.min(FREE_MAX, Math.max(FREE_MIN_W, Math.round(w))),
     h: Math.min(FREE_MAX, Math.max(FREE_MIN_H, Math.round(h))),
+    fill: false,
   };
   updateFitScale();
   sizeMenuOpen.value = false;
@@ -628,6 +764,7 @@ function onGripMove(e: PointerEvent) {
   const z = dragStart.scale;
   freeSize.value = {
     on: true,
+    fill: false,
     w: Math.min(FREE_MAX, Math.max(FREE_MIN_W, Math.round(dragStart.w + (e.clientX - dragStart.x) / z))),
     h: Math.min(FREE_MAX, Math.max(FREE_MIN_H, Math.round(dragStart.h + (e.clientY - dragStart.y) / z))),
   };
@@ -650,7 +787,8 @@ watch(
   () => store.embeddedBrowser.automationViewport,
   (viewport) => {
     if (!viewport) return;
-    freeSize.value = { on: true, w: viewport[0], h: viewport[1] };
+    // 自动化视口默认「跟随面板」：铺满面板、随窗口最大化/还原缩放，不再留白
+    freeSize.value = { on: true, w: viewport[0], h: viewport[1], fill: true };
     sizeMenuOpen.value = false;
     // 事件到达时浏览器页签可能还没参与布局（面板折叠/选择页态，占位区
     // clientWidth=0），此刻计算的适应缩放会走「不可测量兜底 1」。兜底值若
@@ -691,10 +829,33 @@ async function calibrate() {
 let surfaceRo: ResizeObserver | null = null;
 const onWindowResizeMetrics = () => {
   if (!freeSize.value.on) return;
-  const prev = fitScale.value;
+  const prevScale = fitScale.value;
+  const prevW = frameW.value;
+  const prevH = frameH.value;
   updateFitScale();
-  if (fitScale.value !== prev) void nextTick(() => surface.syncNow());
+  if (fitScale.value !== prevScale || frameW.value !== prevW || frameH.value !== prevH) {
+    void nextTick(() => surface.syncNow());
+  }
 };
+
+// 窗口最大化/还原：主 webview 尺寸变化与右栏宽度按比例联动是异步布局，原生
+// 窗口动画期间还可能再触发一次——只在单次 resize 事件上同步容易落在旧布局上，
+// 让原生浏览器控件滞留在旧 bounds（表现为最大化后页面周围一圈空白）。状态翻转后
+// 在多个时点补做「重算缩放 + 强制重报矩形」，保证最终对齐到新面板。
+let windowSyncTimers: number[] = [];
+function scheduleWindowSync() {
+  if (typeof window === 'undefined') return;
+  for (const t of windowSyncTimers) window.clearTimeout(t);
+  windowSyncTimers = [];
+  const run = () => {
+    if (freeSize.value.on) updateFitScale();
+    void nextTick(() => surface.forceResync());
+  };
+  void nextTick(run);
+  windowSyncTimers.push(window.setTimeout(run, 120));
+  windowSyncTimers.push(window.setTimeout(run, 420));
+}
+watch(() => store.windowMaximized, () => { scheduleWindowSync(); });
 
 onMounted(() => {
   // 挂载前到达的外部导航请求（点击 html 时本组件可能还没挂载）统一在此消费：
@@ -730,6 +891,8 @@ onUnmounted(() => {
     document.removeEventListener('pointerdown', onDocPointerDown, true);
   }
   if (surfaceRo) { try { surfaceRo.disconnect(); } catch { } surfaceRo = null; }
+  for (const t of windowSyncTimers) window.clearTimeout(t);
+  windowSyncTimers = [];
   dragStart = null;
   if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
 });
@@ -743,6 +906,106 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   width: 100%;
+}
+.bp-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px 0;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.bp-tabs-scroll {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.bp-tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+.bp-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 168px;
+  min-width: 72px;
+  height: 26px;
+  padding: 0 6px 0 8px;
+  border-radius: 7px 7px 0 0;
+  border: 1px solid transparent;
+  border-bottom: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: 0.15s;
+}
+.bp-tab:hover {
+  background: var(--bg2);
+  color: var(--text);
+}
+.bp-tab.active {
+  background: var(--bg2);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+}
+.bp-tab-ico {
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+.bp-tab-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bp-tab-close:hover {
+  background: var(--bg3);
+  color: var(--text);
+}
+.bp-tab-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-bottom: 2px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bp-tab-add:hover:not(:disabled) {
+  background: var(--bg3);
+  color: var(--text);
+}
+.bp-tab-add:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .bp-toolbar {
   display: flex;
