@@ -221,3 +221,70 @@ def test_startup_committed_missing_target_blocks_without_creating_empty_db(tmp_p
     assert out.block_writes is True
     assert out.needs_recovery is True
     assert not (home / ".xingyaocode").exists()
+
+
+def test_failed_worker_legacy_in_use_clears_queued_marker_for_next_startup(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    legacy = home / ".ycode"
+    legacy.mkdir(parents=True)
+    (legacy / "config.json").write_text('{"providers": []}', encoding="utf-8")
+    env = {"XINGYAOCODE_MIGRATION_STATE_DIR": str(tmp_path / "mig_state")}
+
+    prep = data_migration.prepare_migration_transaction(home=home, env=env)
+    assert prep["ok"] is True
+    tx_id = prep["tx_id"]
+
+    monkeypatch.setattr(
+        data_migration,
+        "_detect_active_legacy_writer",
+        lambda *_a, **_k: "关键文件被占用: config.json",
+    )
+    out = data_migration.run_user_data_migration(
+        home=home,
+        env=env,
+        identity_checker=lambda _root: (True, ""),
+        tx_id_override=tx_id,
+    )
+    assert out.status == "legacy_in_use"
+    assert out.block_writes is True
+
+    # 失败的 QUEUED 事务不得拦截紧接着的下一次启动
+    nxt = data_migration.select_startup_data_dir(home=home, env=env)
+    assert nxt.status == "legacy_active"
+    assert nxt.block_writes is False
+
+
+def test_worker_takes_over_queued_marker_before_inventory(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    legacy = home / ".ycode"
+    legacy.mkdir(parents=True)
+    (legacy / "config.json").write_text('{"providers": []}', encoding="utf-8")
+    env = {"XINGYAOCODE_MIGRATION_STATE_DIR": str(tmp_path / "mig_state")}
+
+    prep = data_migration.prepare_migration_transaction(home=home, env=env)
+    tx_id = prep["tx_id"]
+    state_dir = data_paths.get_migration_state_dir(home=home, env=env)
+    active = state_dir / "migration_active.json"
+
+    # 模拟主程序已退出（原 pid 不再存活），worker 盘点前必须接管 QUEUED 标记
+    marker = json.loads(active.read_text(encoding="utf-8"))
+    marker["pid"] = 99999999
+    active.write_text(json.dumps(marker), encoding="utf-8")
+
+    real_inventory = data_migration._inventory_legacy_dir
+    seen = {}
+
+    def _spy_inventory(root):
+        seen.update(json.loads(active.read_text(encoding="utf-8")))
+        return real_inventory(root)
+
+    monkeypatch.setattr(data_migration, "_inventory_legacy_dir", _spy_inventory)
+    out = data_migration.run_user_data_migration(
+        home=home,
+        env=env,
+        identity_checker=lambda _root: (True, ""),
+        tx_id_override=tx_id,
+    )
+    assert out.status == "migrated"
+    assert seen.get("tx_id") == tx_id
+    assert seen.get("pid") == os.getpid()

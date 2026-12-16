@@ -756,8 +756,19 @@ def _detect_active_legacy_writer(
     pet_pid_file = legacy_root / "pet.pid"
     if pet_pid_file.is_file():
         try:
-            pid = int(pet_pid_file.read_text(encoding="utf-8").strip())
-            if pid not in self_pids and _pid_alive(pid):
+            raw = pet_pid_file.read_text(encoding="utf-8").strip()
+            pid = None
+            if raw.isdigit():
+                pid = int(raw)
+            else:
+                record = json.loads(raw)
+                if isinstance(record, dict):
+                    value = record.get("pid")
+                    if isinstance(value, int) and not isinstance(value, bool):
+                        pid = value
+                    elif isinstance(value, str) and value.strip().isdigit():
+                        pid = int(value.strip())
+            if pid and pid not in self_pids and _pid_alive(pid):
                 return f"检测到桌宠进程仍在运行 (pid={pid})"
         except Exception:
             pass
@@ -1939,6 +1950,47 @@ def _clear_active_marker(state_dir: Path) -> None:
         pass
 
 
+def _clear_queued_marker_for_tx(state_dir: Path, tx_id: str = "") -> bool:
+    """迁移提前失败退出时清理尚未执行的 QUEUED 标记（仅匹配本事务）。"""
+    marker = _read_tx_marker_lightweight(state_dir)
+    if not marker or str(marker.get("stage") or "") != STAGE_QUEUED:
+        return False
+    marker_tx = str(marker.get("tx_id") or "")
+    if marker_tx and marker_tx != str(tx_id):
+        return False
+    _clear_active_marker(state_dir)
+    return True
+
+
+def _take_over_queued_marker(state_dir: Path, tx_id: str) -> None:
+    """worker 取得执行权后刷新 QUEUED 标记的 pid/时间，防止盘点期间被误判为过期队列。"""
+    if not tx_id:
+        return
+    marker = _read_tx_marker_lightweight(state_dir)
+    if marker is not None:
+        stage = str(marker.get("stage") or "")
+        marker_tx = str(marker.get("tx_id") or "")
+        if stage != STAGE_QUEUED or (marker_tx and marker_tx != str(tx_id)):
+            return
+    try:
+        _atomic_write_json(
+            state_dir / _ACTIVE_TX_FILENAME,
+            {
+                "version": _STATE_VERSION,
+                "tx_id": str(tx_id),
+                "stage": STAGE_QUEUED,
+                "staging_name": "",
+                "updated_at": time.time(),
+                "pid": os.getpid(),
+                "expected_root_files": [],
+                "has_remaining_cleanup": False,
+                "has_skipped_items": False,
+            },
+        )
+    except Exception as exc:
+        logger.debug("刷新迁移 QUEUED 标记失败: %s", exc)
+
+
 def _read_tx_marker_lightweight(state_dir: Path) -> Optional[dict[str, Any]]:
     """启动期 O(1) 读取事务标记：优先读小文件 migration_active.json，必要时有界读取旧版大 migration_state.json。"""
     active_path = state_dir / _ACTIVE_TX_FILENAME
@@ -2641,6 +2693,7 @@ def run_user_data_migration(
     ok_id, id_reason = chk_identity(legacy_root)
     if not ok_id:
         # 身份不匹配（系统账户/管理员代输凭据）：暂缓迁移且禁止创建空库覆盖
+        _clear_queued_marker_for_tx(state_dir, str(tx_id_override or ""))
         active = legacy_root if legacy_root.exists() and not new_root.exists() else new_root
         return MigrationOutcome(
             status="deferred_elevated",
@@ -2918,18 +2971,21 @@ def _run_migration_locked(
     has_new = os.path.lexists(new_root)
 
     if not has_legacy and not has_new:
+        _clear_queued_marker_for_tx(state_dir, str(tx_id_override or ""))
         return MigrationOutcome(
             status="fresh",
             active_dir=new_root,
             source="default",
         )
     if not has_legacy and has_new:
+        _clear_queued_marker_for_tx(state_dir, str(tx_id_override or ""))
         return MigrationOutcome(
             status="already_new",
             active_dir=new_root,
             source="default",
         )
     if has_legacy and has_new:
+        _clear_queued_marker_for_tx(state_dir, str(tx_id_override or ""))
         return MigrationOutcome(
             status="dual_dir_conflict",
             active_dir=new_root,
@@ -2941,6 +2997,7 @@ def _run_migration_locked(
 
     # 3. 仅旧目录存在 -> 进入迁移事务
     if _is_reparse_or_link(legacy_root) or not legacy_root.is_dir():
+        _clear_queued_marker_for_tx(state_dir, str(tx_id_override or ""))
         return MigrationOutcome(
             status="blocked",
             active_dir=legacy_root,
@@ -2951,6 +3008,7 @@ def _run_migration_locked(
 
     busy_reason = _detect_active_legacy_writer(legacy_root)
     if busy_reason:
+        _clear_queued_marker_for_tx(state_dir, str(tx_id_override or ""))
         return MigrationOutcome(
             status="legacy_in_use",
             active_dir=legacy_root,
@@ -2959,6 +3017,9 @@ def _run_migration_locked(
             block_writes=True,
             detail=busy_reason,
         )
+
+    # worker 接管后立即把 QUEUED 归属刷新为本进程，避免盘点/等待期间被并发启动误判为过期队列
+    _take_over_queued_marker(state_dir, str(tx_id_override or ""))
 
     # 3.1 PREPARED
     _emit_progress("checking", "正在检查数据…", None, tx_id_val=str(tx_id_override or ""), cancellable=True)

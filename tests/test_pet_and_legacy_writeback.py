@@ -64,6 +64,7 @@ console.log(JSON.stringify(out));
         ["node", "-e", js, str(script), str(home_migrated), str(home_legacy), inherited_dir, explicit_dir],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     parsed = json.loads(res.stdout.strip())

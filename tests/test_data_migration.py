@@ -1183,3 +1183,20 @@ def test_committed_with_remaining_candidate_marker_recovers_and_removes_marker(t
     assert not legacy.exists()
     assert _read_simple_wal_rows(new_root / "ycode.db") == ["before"]
 
+
+def test_active_writer_detects_pet_pid_json_and_plain_int(tmp_path, monkeypatch):
+    legacy = tmp_path / ".ycode"
+    legacy.mkdir()
+    pet_pid = legacy / "pet.pid"
+    pet_pid.write_text(
+        json.dumps({"pid": 43210, "created": 1.0, "pet_dir": "x"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(data_migration, "_pid_alive", lambda pid: pid == 43210)
+    reason = data_migration._detect_active_legacy_writer(legacy, check_host_processes=False)
+    assert "43210" in reason
+
+    pet_pid.write_text("43210", encoding="utf-8")
+    reason_int = data_migration._detect_active_legacy_writer(legacy, check_host_processes=False)
+    assert "43210" in reason_int
+

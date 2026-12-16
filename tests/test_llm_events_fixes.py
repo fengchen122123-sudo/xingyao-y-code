@@ -1234,8 +1234,16 @@ def test_imom_active_publish_root_reads_store(tmp_path, monkeypatch):
     import os as _os
 
     import core.llm as llm_mod
+    from core import data_paths
 
-    store_dir = tmp_path / ".ycode"
+    # conftest 给整个 pytest 会话设置了 YCODE_DATA_DIR，会优先于默认数据目录；
+    # 这里清掉数据目录相关环境变量并复位运行期激活目录，按默认 ~/.xingyaocode 解析。
+    monkeypatch.delenv("XINGYAOCODE_DATA_DIR", raising=False)
+    monkeypatch.delenv("YCODE_DATA_DIR", raising=False)
+    monkeypatch.delenv("XINGYAOCODE_ACTIVE_DATA_DIR", raising=False)
+    monkeypatch.setattr(data_paths, "_ACTIVE_DATA_DIR", None)
+
+    store_dir = tmp_path / ".xingyaocode"
     store_dir.mkdir()
     (store_dir / "imom_projects.json").write_text(
         _json.dumps({

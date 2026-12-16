@@ -80,40 +80,86 @@ def check_state(evidence: CheckEvidence, *, current: int) -> str:
     return "passed"
 
 
-def _has_unquoted_shell_chain(command: str) -> bool:
-    if "\n" in command or "\r" in command or "`" in command or "$(" in command:
-        return True
+_DIR_SWITCH_CMD_RE = re.compile(
+    r"^(?:cd|set-location|pushd|push-location|popd)"
+    r"(?:\s+(?:(?:/d|-path)\s+)?(?:\"[^\"]+\"|'[^']+'|[^\s]+))?$",
+    re.IGNORECASE,
+)
+
+# 命令链里不允许出现的 shell 语法字符（引号内不受限）；不支持的语法一律不认定为检查。
+_UNSUPPORTED_CHAIN_CHARS = frozenset("\n\r`$|><()[]{}")
+
+
+def _split_shell_statements(command: str) -> list[list[str]] | None:
+    """把命令按顶层 ';' 拆成语句，语句内按 '&&' 拆成命令段。
+
+    出现不支持的 shell 语法（管道、重定向、子表达式、换行等）或引号未闭合时
+    返回 None；其余情况返回语句列表（每条语句是命令段列表）。
+    """
+    text = str(command or "").strip()
+    if not text:
+        return []
+    statements: list[list[str]] = []
+    current: list[str] = []
+    buf: list[str] = []
     quote: str | None = None
     i = 0
-    n = len(command)
+    n = len(text)
     while i < n:
-        ch = command[i]
+        ch = text[i]
         if quote is not None:
             if ch == "\\" and quote == '"' and i + 1 < n:
+                buf.append(ch)
+                buf.append(text[i + 1])
                 i += 2
                 continue
             if ch == quote:
                 quote = None
+            buf.append(ch)
             i += 1
             continue
-        if ch in {"'", '"'}:
+        if ch in {'"', "'"}:
             quote = ch
+            buf.append(ch)
             i += 1
             continue
-        if ch in {";", "|"}:
-            return True
+        if ch in _UNSUPPORTED_CHAIN_CHARS:
+            return None
         if ch == "&":
-            return True
+            if i + 1 < n and text[i + 1] == "&":
+                seg = "".join(buf).strip()
+                if not seg:
+                    return None
+                current.append(seg)
+                buf = []
+                i += 2
+                continue
+            return None
+        if ch == ";":
+            seg = "".join(buf).strip()
+            if seg:
+                current.append(seg)
+            if current:
+                statements.append(current)
+            current = []
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
         i += 1
-    return False
-
-
-def classify_command_kind(command: str) -> str | None:
-    """Classify a foreground single shell command into test/build/syntax check_id or None."""
-    text = str(command or "").strip()
-    if not text or _has_unquoted_shell_chain(text):
+    if quote is not None:
         return None
-    if _QUERY_CMD_RE.match(text):
+    seg = "".join(buf).strip()
+    if seg:
+        current.append(seg)
+    if current:
+        statements.append(current)
+    return statements
+
+
+def _classify_single_check(command: str) -> str | None:
+    text = str(command or "").strip()
+    if not text or _QUERY_CMD_RE.match(text):
         return None
     if _TEST_CMD_RE.search(text):
         return "test"
@@ -124,8 +170,45 @@ def classify_command_kind(command: str) -> str | None:
     return None
 
 
+def classify_command_check_ids(command: str) -> tuple[str, ...]:
+    """返回退出码可可靠归因的检查 id 列表。
+
+    支持纯目录切换前缀（cd / Set-Location / pushd / Push-Location / popd）
+    以及由目录切换、test/build/syntax 检查命令组成的 ';'/'&&' 链：
+      * '&&' 语句：退出码 0 说明链上每条命令都成功，可同时记录多个检查；
+      * ';' 链：只有最后一条语句的退出码可归因，前面的语句不记录，
+        避免把中间失败但最后一条成功误记为通过。
+    含其他命令或不支持的 shell 语法时返回空元组（保守放弃）。
+    """
+    statements = _split_shell_statements(command)
+    if not statements:
+        return ()
+    parsed: list[list[str]] = []
+    for statement in statements:
+        ids: list[str] = []
+        for segment in statement:
+            if _DIR_SWITCH_CMD_RE.match(segment):
+                continue
+            check_id = _classify_single_check(segment)
+            if check_id is None:
+                return ()
+            ids.append(check_id)
+        parsed.append(ids)
+    result: list[str] = []
+    for check_id in parsed[-1]:
+        if check_id not in result:
+            result.append(check_id)
+    return tuple(result)
+
+
+def classify_command_kind(command: str) -> str | None:
+    """Classify a foreground shell command into test/build/syntax check_id or None."""
+    check_ids = classify_command_check_ids(command)
+    return check_ids[0] if check_ids else None
+
+
 def classify_command_check(command: str, *, run_in_background: bool = False) -> str | None:
-    """Return verifiable check_id only for non-background single check commands."""
+    """Return verifiable check_id only for non-background check commands."""
     if run_in_background:
         return None
     return classify_command_kind(command)
@@ -167,8 +250,7 @@ class TurnVerificationTracker:
                 return self.revision
         if tool_name != "execute_command":
             return None
-        check_id = classify_command_check(str(args.get("command") or ""), run_in_background=False)
-        if check_id is None:
+        if not classify_command_check_ids(str(args.get("command") or "")):
             return None
         with self._lock:
             return self.revision
@@ -192,8 +274,7 @@ class TurnVerificationTracker:
         with self._lock:
             if meta.get("execution") == "denied":
                 if tool_name == "execute_command":
-                    check_id = classify_command_kind(str(args.get("command") or ""))
-                    if check_id is not None:
+                    for check_id in classify_command_check_ids(str(args.get("command") or "")):
                         self.checks[check_id] = CheckEvidence(
                             check_id=check_id,
                             started_revision=started_revision,
@@ -248,9 +329,9 @@ class TurnVerificationTracker:
 
             cmd = str(args.get("command") or "")
             run_in_bg = bool(args.get("run_in_background") or meta.get("run_in_background"))
-            check_id = classify_command_kind(cmd)
+            check_ids = classify_command_check_ids(cmd)
 
-            if check_id is None:
+            if not check_ids:
                 # Non-check mutating shell commands advance workspace revision on confirmed exit_code == 0
                 if (
                     not run_in_bg
@@ -290,13 +371,14 @@ class TurnVerificationTracker:
             if isinstance(exit_code, bool) or (exit_code is not None and not isinstance(exit_code, int)):
                 exit_code = None
 
-            self.checks[check_id] = CheckEvidence(
-                check_id=check_id,
-                started_revision=started_revision,
-                finished_revision=self.revision,
-                execution=execution,
-                exit_code=exit_code,
-            )
+            for check_id in check_ids:
+                self.checks[check_id] = CheckEvidence(
+                    check_id=check_id,
+                    started_revision=started_revision,
+                    finished_revision=self.revision,
+                    execution=execution,
+                    exit_code=exit_code,
+                )
 
     def has_blocked_check(self) -> bool:
         with self._lock:

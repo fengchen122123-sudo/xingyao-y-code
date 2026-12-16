@@ -332,3 +332,113 @@ def test_tracker_captures_subagent_test_and_operate_evidence():
     )
     assert tracker.has_current_failure() is True
     assert tracker.has_sufficient_evidence("全部测试通过") is False
+
+
+def test_directory_switch_prefixed_check_is_classified_and_replaces_failed_evidence():
+    from core.harness.verification import TurnVerificationTracker, classify_command_kind
+
+    assert classify_command_kind("Set-Location web; npm test") == "test"
+    assert classify_command_kind("cd web && npm run build") == "build"
+    assert classify_command_kind("cd web; echo done; npm test") is None
+    assert classify_command_kind("npm test | tee test.log") is None
+
+    tracker = TurnVerificationTracker()
+    tracker.record_tool_execution(
+        "execute_command",
+        {"command": "npm test"},
+        started_revision=0,
+        ok=False,
+        content="npm error ENOENT",
+        metadata={"execution": "finished", "exit_code": 1},
+        is_error=True,
+    )
+    assert tracker.has_current_failure() is True
+
+    rev = tracker.check_revision_for_call(
+        "execute_command",
+        {"command": "Set-Location web; npm test"},
+    )
+    assert rev == 0
+    tracker.record_tool_execution(
+        "execute_command",
+        {"command": "Set-Location web; npm test"},
+        started_revision=rev,
+        ok=True,
+        content="# tests 155\n# pass 155\n# fail 0",
+        metadata={"execution": "finished", "exit_code": 0},
+    )
+    assert tracker.current_revision() == 0
+    assert tracker.has_mutations is False
+    assert tracker.has_current_failure() is False
+    assert tracker.has_current_pass("test") is True
+    assert tracker.has_sufficient_evidence("155 项测试全部通过") is True
+
+
+def test_check_chain_attribution_rules():
+    from core.harness.verification import classify_command_check_ids
+
+    assert classify_command_check_ids("cd web && npm test && npm run build") == ("test", "build")
+    assert classify_command_check_ids("Set-Location -Path web; npm test") == ("test",)
+    assert classify_command_check_ids("cd web; npm test; npm run build") == ("build",)
+    assert classify_command_check_ids("cd web; echo done && npm test") == ()
+    assert classify_command_check_ids("npm test || true") == ()
+    assert classify_command_check_ids("npm test; git status") == ()
+
+
+def test_dir_prefixed_check_rerun_pass_does_not_trigger_false_nudge(tmp_path, monkeypatch):
+    import core.app_context as app_context
+    import core.llm as llm
+    from core.tool_protocol import ToolResult
+    from core.tool_registry import ToolRegistry, ToolSpec
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(llm, "is_outside_workspace", lambda _p: False)
+    calls = []
+
+    def run_command(command):
+        calls.append(command)
+        if command == "npm test":
+            return ToolResult(
+                "npm error ENOENT",
+                is_error=True,
+                metadata={"execution": "finished", "exit_code": 1},
+            )
+        return ToolResult(
+            "# tests 155\n# pass 155\n# fail 0",
+            metadata={"execution": "finished", "exit_code": 0},
+        )
+
+    registry = ToolRegistry([
+        ToolSpec(
+            name="execute_command",
+            description="cmd",
+            input_schema={"type": "object", "properties": {"command": {"type": "string"}}},
+            execute=run_command,
+        ),
+    ])
+    monkeypatch.setattr(llm, "tool_registry", registry)
+    responses = [
+        _chunk(tool_calls=_tc("c1", "execute_command", {"command": "npm test"})),
+        _chunk(tool_calls=_tc("c2", "execute_command", {"command": "Set-Location web; npm test"})),
+        _chunk("155 项测试全部通过。"),
+        _chunk("重跑验证后 155 项测试全部通过。"),
+    ]
+    msgs = [{"role": "user", "content": "整理昨天的开发日报"}]
+    with app_context.permission_mode_scope("full"):
+        with patch.object(llm, "completion", side_effect=responses) as mocked:
+            events = list(
+                llm.chat_with_model_events(
+                    "fake-model",
+                    "fake-key",
+                    msgs,
+                    persist=False,
+                    turn_id="t-dir-prefixed-rerun",
+                    consume_background_notifications=False,
+                )
+            )
+    assert calls == ["npm test", "Set-Location web; npm test"]
+    assert mocked.call_count == 3
+    assert not any(
+        e.kind == "notice" and "验证声明" in str(e.payload.get("message") or "")
+        for e in events
+    )
