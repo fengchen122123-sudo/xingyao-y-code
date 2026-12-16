@@ -3967,6 +3967,142 @@ class MemoryManager:
         self._post_rename_runtime(old_name, final_name)
         return True, final_name
 
+    def list_sessions_page(
+        self,
+        *,
+        cursor: Optional[str] = None,
+        limit: int = 200,
+        include_archived: bool = False,
+        exclude_session: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Parameterized keyset-paginated session query ordered by (updated_at DESC, id DESC)."""
+        from core.automation.archive_policy import decode_cursor, encode_cursor
+
+        page_limit = max(1, min(int(limit), 500))
+        decoded_cursor = decode_cursor(cursor) if cursor else None
+        where_clauses = ["1=1"]
+        count_params: list[Any] = []
+        if not include_archived:
+            where_clauses.append("s.archived_at IS NULL")
+        excluded = str(exclude_session or "").strip()
+        if excluded:
+            where_clauses.append("s.session_name <> ?")
+            count_params.append(excluded)
+
+        base_where = " AND ".join(where_clauses)
+        query_where = base_where
+        query_params = list(count_params)
+        if decoded_cursor is not None:
+            cursor_ts, cursor_id = decoded_cursor
+            query_where += " AND (s.updated_at < ? OR (s.updated_at = ? AND s.id < ?))"
+            query_params.extend([cursor_ts, cursor_ts, cursor_id])
+
+        with self._lock:
+            cursor_db = self.conn.cursor()
+            total_row = cursor_db.execute(
+                f"SELECT COUNT(*) FROM sessions s WHERE {base_where}",
+                tuple(count_params),
+            ).fetchone()
+            total = int(total_row[0]) if total_row else 0
+            rows = cursor_db.execute(
+                f"""
+                SELECT s.id, s.session_name, s.workdir, s.updated_at, s.created_at,
+                       s.source, s.archived_at, s.session_uuid,
+                       (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS msg_count
+                FROM sessions s
+                WHERE {query_where}
+                ORDER BY s.updated_at DESC, s.id DESC
+                LIMIT ?
+                """,
+                (*query_params, page_limit + 1),
+            ).fetchall()
+
+        has_more = len(rows) > page_limit
+        page_rows = rows[:page_limit]
+        items = [
+            {
+                "id": int(row[0]),
+                "name": str(row[1] or ""),
+                "workdir": row[2] or "",
+                "updated_at": str(row[3] or ""),
+                "created_at": str(row[4] or ""),
+                "source": str(row[5] or "GUI"),
+                "archived": bool(row[6]),
+                "archived_at": row[6],
+                "uid": row[7],
+                "messages": int(row[8] or 0),
+            }
+            for row in page_rows
+        ]
+        next_cursor = ""
+        if has_more and items:
+            last = items[-1]
+            next_cursor = encode_cursor(last["updated_at"], last["id"])
+        return {
+            "sessions": items,
+            "total": total,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+        }
+
+    def archive_session_conditional(
+        self,
+        *,
+        session_id: int,
+        expected_name: str,
+        expected_updated_at: str,
+        cutoff: str,
+        current_session: str,
+        archived_at: Optional[str] = None,
+    ) -> tuple[bool, str]:
+        """Atomically archive a session only when identity, freshness, and cutoff still hold."""
+        stamp = (
+            str(archived_at).strip()
+            if archived_at
+            else datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        )
+        cur_name = str(current_session or "").strip()
+        exp_name = str(expected_name or "")
+        exp_updated = str(expected_updated_at or "")
+        cutoff_str = str(cutoff or "")
+        with self._lock:
+            cursor = self.conn.cursor()
+            try:
+                cursor.execute(
+                    """
+                    UPDATE sessions
+                    SET archived_at = ?
+                    WHERE id = ?
+                      AND session_name = ?
+                      AND archived_at IS NULL
+                      AND updated_at = ?
+                      AND updated_at < ?
+                      AND session_name <> ?
+                    """,
+                    (stamp, int(session_id), exp_name, exp_updated, cutoff_str, cur_name),
+                )
+                if cursor.rowcount == 1:
+                    self.conn.commit()
+                    return True, "archived"
+                row = cursor.execute(
+                    "SELECT session_name, archived_at, updated_at FROM sessions WHERE id = ?",
+                    (int(session_id),),
+                ).fetchone()
+                self.conn.rollback()
+                if row is None:
+                    return False, "missing"
+                actual_name, actual_archived_at, actual_updated_at = row[0], row[1], row[2]
+                if cur_name and str(actual_name or "") == cur_name:
+                    return False, "current_session"
+                if actual_archived_at:
+                    return False, "already_archived"
+                if str(actual_name or "") != exp_name or str(actual_updated_at or "") != exp_updated:
+                    return False, "changed"
+                return False, "not_eligible"
+            except Exception:
+                self.conn.rollback()
+                raise
+
     def archive_session(self, session_name, archived_at=None) -> bool:
         stamp = (
             str(archived_at).strip()

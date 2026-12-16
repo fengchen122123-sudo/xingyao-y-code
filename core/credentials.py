@@ -142,11 +142,10 @@ def _protect_dpapi(plain: str, entropy: bytes | None) -> str:
 
 
 def _local_key_path() -> str:
-    """无桌面凭据环时的本机对称密钥路径（优先读取 YCODE_DATA_DIR）。"""
-    data_dir = (os.environ.get("YCODE_DATA_DIR") or "").strip()
-    if not data_dir:
-        data_dir = os.path.join(os.path.expanduser("~"), ".ycode")
-    return os.path.join(data_dir, "secrets", ".master.key")
+    """无桌面凭据环时的本机对称密钥路径（优先读取 XINGYAOCODE_DATA_DIR / YCODE_DATA_DIR）。"""
+    from core.data_paths import get_data_dir_str
+
+    return os.path.join(get_data_dir_str(), "secrets", ".master.key")
 
 
 def _load_or_create_local_key(create: bool) -> bytes:

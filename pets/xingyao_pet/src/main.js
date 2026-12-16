@@ -3,17 +3,17 @@ const path = require("path");
 const fs = require("fs");
 const { pathToFileURL } = require("url");
 const platform = require("./platform");
+const { resolveUserDataRoot } = require("./data_root");
 
 // 回归自检开关：PET_SELFTEST=1 时隔离 userData，避免与正在运行的桌宠抢单实例锁
 if (process.env.PET_SELFTEST === "1") {
   app.setPath("userData", path.join(require("os").tmpdir(), "xingyao-pet-selftest"));
 }
-// 星瑶集成版：userData 固定到 ~/.ycode/xingyao-pet-data。
-// 桌面宠物随星瑶一起分发，不能和开发目录里的同名实例共用单实例锁与位置设置，
-// 否则彼此一启动就互相顶掉。PET_SELFTEST 分支的临时目录优先级更高，不受影响。
+// 星瑶集成版：userData 跟随本次选定的用户数据根目录（默认 ~/.xingyaocode 或未迁移时的 ~/.ycode）。
+// PET_SELFTEST 分支的临时目录优先级更高，不受影响。
 if (process.env.PET_SELFTEST !== "1") {
   try {
-    app.setPath("userData", path.join(require("os").homedir(), ".ycode", "xingyao-pet-data"));
+    app.setPath("userData", path.join(resolveUserDataRoot(), "xingyao-pet-data"));
   } catch { /* 路径不可写时退回 Electron 默认值，不让桌宠起不来 */ }
 }
 
@@ -439,9 +439,9 @@ function dockToBottomRight() {
   saveState({ x, y });
 }
 
-// 打开用户宠物目录（~/.ycode/pets）：不存在就先建出来，否则 shell.openPath 会失败
+// 打开用户宠物目录（<data_dir>/pets）：不存在就先建出来，否则 shell.openPath 会失败
 function openPetsDir() {
-  const dir = path.join(require("os").homedir(), ".ycode", "pets");
+  const dir = path.join(resolveUserDataRoot(), "pets");
   try {
     fs.mkdirSync(dir, { recursive: true });
     shell.openPath(dir);

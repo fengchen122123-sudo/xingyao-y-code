@@ -19,14 +19,13 @@ _logger = logging.getLogger("ycode.hooks")
 
 
 def _ycode_dir() -> Path:
-    env_dir = os.environ.get("YCODE_DATA_DIR")
-    if env_dir:
-        return Path(env_dir)
-    return Path.home() / ".ycode"
+    from core.data_paths import get_data_dir
+
+    return get_data_dir()
 
 
 def default_user_hooks_path() -> Path:
-    """用户级配置文件路径：~/.ycode/hooks.json。"""
+    """用户级配置文件路径：~/.xingyaocode/hooks.json。"""
     return _ycode_dir() / "hooks.json"
 
 

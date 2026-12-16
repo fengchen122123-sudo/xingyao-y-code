@@ -25,10 +25,9 @@ def _store_path():
         return config.YCODE_DIR / "persona.json" if hasattr(config.YCODE_DIR, "__truediv__") else config.YCODE_DIR + "/persona.json"
     except Exception:
         import os
-        from pathlib import Path
+        from core.data_paths import get_data_dir_str
 
-        data_dir = os.environ.get("YCODE_DATA_DIR") or os.path.join(str(Path.home()), ".ycode")
-        return os.path.join(data_dir, "persona.json")
+        return os.path.join(get_data_dir_str(), "persona.json")
 
 
 def _defaults() -> dict[str, Any]:

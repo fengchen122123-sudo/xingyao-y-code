@@ -578,17 +578,72 @@ def _install_would_block_retry(client: httpx.Client) -> None:
             pool._network_backend = _WouldBlockRetryBackend()
 
 
+_PROXY_ENV_KEYS = (
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+)
+
+
+def _has_active_proxy() -> bool:
+    """检测当前进程或系统是否配置了 HTTP/HTTPS/ALL 代理。"""
+    for key in _PROXY_ENV_KEYS:
+        if os.environ.get(key, "").strip():
+            return True
+    try:
+        import urllib.request
+
+        proxies = urllib.request.getproxies() or {}
+        return bool(
+            proxies.get("https") or proxies.get("http") or proxies.get("all")
+        )
+    except Exception:
+        return False
+
+
 def _http2_enabled() -> bool:
+    """默认关闭 HTTP/2（使用 HTTP/1.1 连接池），仅在显式开启时启用。
+
+    同步 httpx/httpcore 的 HTTP2Connection 会将多个并发长流式请求与大请求体
+    （如 cache_keepalive、多会话并发）复用到同一条 TCP/TLS 连接上：
+    1) 跨线程并发读写同一 SSLSocket 并交替 settimeout，易触发 WinError 10035；
+    2) 经由 HTTP 代理（如 Clash/v2ray）或部分网关并发大包流控时，对端断开会通过
+       connection 级 _read_exception 同毫秒毒死共享该连接的全部在飞流。
+
+    启用规则：
+    - 环境变量 YCODE_HTTP2=0/false/no/off 强制关闭；
+    - 环境变量 YCODE_HTTP2=1/true/yes/on 强制开启（需已安装 h2）；
+    - 配置 native_http2=true 在无代理环境下开启（检测到代理时自动降级 HTTP/1.1）；
+    - 默认关闭（HTTP/1.1 仍支持 keep-alive 连接池复用，且并发请求天然连接隔离）。
+    """
     env_flag = os.environ.get("YCODE_HTTP2", "").strip().lower()
     if env_flag in ("0", "false", "no", "off"):
         return False
-    try:
-        import config
 
-        if (config._load() or {}).get("native_http2") is False:
-            return False
-    except Exception:
-        pass
+    explicit_env_on = env_flag in ("1", "true", "yes", "on")
+    explicit_cfg_on = False
+    if not explicit_env_on:
+        try:
+            import config
+
+            if (config._load() or {}).get("native_http2") is True:
+                explicit_cfg_on = True
+        except Exception:
+            pass
+
+    if not explicit_env_on and not explicit_cfg_on:
+        return False
+
+    if explicit_cfg_on and not explicit_env_on and _has_active_proxy():
+        logger.warning(
+            "检测到系统/环境代理，已忽略 native_http2=true 并自动降级为 HTTP/1.1，"
+            "避免代理隧道上 HTTP/2 并发复用导致在飞流连带断连（如需强制启用请设置 YCODE_HTTP2=1）"
+        )
+        return False
+
     try:
         import importlib.util
 

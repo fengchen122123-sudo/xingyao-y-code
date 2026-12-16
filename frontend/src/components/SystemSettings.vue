@@ -146,6 +146,109 @@
           </div>
         </div>
 
+        <div v-if="showDataDirRow" class="setting-row data-dir-row" data-test="data-dir-row">
+          <div class="setting-copy">
+            <div class="data-dir-title-line">
+              <h2>数据目录</h2>
+              <span
+                v-if="dataDirStatusBadge"
+                class="data-dir-badge"
+                :class="dataDirStatusBadgeClass"
+                data-test="data-dir-badge"
+              >{{ dataDirStatusBadge }}</span>
+            </div>
+            <p data-test="data-dir-description">{{ dataDirDescription }}</p>
+            <div class="data-dir-path-line">
+              <span
+                class="data-dir-path mono"
+                :title="dataDirInfo?.active_dir || ''"
+                data-test="data-dir-active-path"
+              >{{ dataDirInfo?.active_dir || '' }}</span>
+              <button
+                v-if="dataDirInfo?.active_dir"
+                type="button"
+                class="data-dir-copy"
+                :title="copiedDataDir ? '已复制' : '复制路径'"
+                data-test="data-dir-copy"
+                @click="copyActiveDataDir"
+              >
+                <AppIcon :name="copiedDataDir ? 'check' : 'copy'" :size="12" />
+              </button>
+            </div>
+            <p v-if="dataDirInfo?.state === 'legacy_active' && dataDirInfo?.target_dir" class="data-dir-subpath" data-test="data-dir-target-path">
+              迁移后目录：<span class="mono" :title="dataDirInfo.target_dir">{{ dataDirInfo.target_dir }}</span>
+            </p>
+            <p v-if="dataDirInfo?.notice || dataDirInfo?.detail" class="setting-warning" data-test="data-dir-detail">
+              {{ dataDirInfo.notice || dataDirInfo.detail }}
+            </p>
+          </div>
+          <div class="data-dir-actions">
+            <button
+              v-if="dataDirInfo?.in_progress"
+              type="button"
+              class="setting-save"
+              data-test="data-dir-progress-btn"
+              @click="store.openMigrationProgress()"
+            >
+              查看进度
+            </button>
+            <button
+              v-else-if="dataDirInfo?.state === 'legacy_active'"
+              type="button"
+              class="setting-save"
+              data-test="data-dir-migrate-btn"
+              @click="store.openMigrationPreflight()"
+            >
+              迁移数据
+            </button>
+            <button
+              v-else-if="dataDirInfo?.state === 'rolled_back'"
+              type="button"
+              class="setting-save"
+              data-test="data-dir-retry-btn"
+              @click="store.openMigrationPreflight()"
+            >
+              重试
+            </button>
+            <button
+              v-else-if="dataDirInfo?.state === 'cleanup_pending'"
+              type="button"
+              class="setting-save"
+              data-test="data-dir-retry-cleanup-btn"
+              @click="store.retryMigrationCleanup()"
+            >
+              重试清理
+            </button>
+            <button
+              v-else-if="dataDirInfo?.state === 'dual_dir_conflict'"
+              type="button"
+              class="setting-save"
+              data-test="data-dir-conflict-btn"
+              @click="store.openDualDirConflictModal()"
+            >
+              核对并选择目录
+            </button>
+            <button
+              v-else-if="dataDirInfo?.state === 'recovery_needed' || dataDirInfo?.state === 'target_missing_recovery'"
+              type="button"
+              class="setting-save"
+              data-test="data-dir-recovery-btn"
+              @click="store.openRecoveryModal()"
+            >
+              检查恢复
+            </button>
+            <button
+              v-else-if="(dataDirInfo?.state === 'already_new' && dataDirInfo?.has_legacy_remnants) && !dataDirInfo?.is_custom"
+              type="button"
+              class="setting-save"
+              data-test="data-dir-check-remnants-btn"
+              @click="store.openLegacyRemnantsInspector()"
+            >
+              检查旧目录
+            </button>
+          </div>
+        </div>
+
         <div class="setting-row">
           <div class="setting-copy">
             <h2>远程控制 token 过期时间</h2>
@@ -450,6 +553,89 @@ onMounted(() => {
   void store.refreshSystemSettings({ silent: true });
   void store.refreshPlaywrightComponentStatus();
   void store.refreshSearchComponentStatus();
+  if (store.isLocalDesktopClient()) {
+    void store.refreshDataMigrationStatus({ silent: true });
+  }
+});
+
+const showDataDirRow = computed(
+  () => store.isLocalDesktopClient() && !!(store.dataMigrationStatus || store.systemSettings.data_dir),
+);
+const dataDirInfo = computed(
+  () => store.dataMigrationStatus || store.systemSettings.data_dir || null,
+);
+const copiedDataDir = ref(false);
+
+async function copyActiveDataDir() {
+  const text = dataDirInfo.value?.active_dir || '';
+  if (!text) return;
+  try {
+    await navigator.clipboard?.writeText(text);
+    copiedDataDir.value = true;
+    window.setTimeout(() => { copiedDataDir.value = false; }, 1500);
+  } catch {
+    // ignore
+  }
+}
+
+const dataDirStatusBadge = computed(() => {
+  const info = dataDirInfo.value;
+  if (!info) return '';
+  if (info.is_custom) return `由环境变量指定 (${info.custom_env_var || 'CUSTOM'})`;
+  if (info.in_progress) return info.progress?.stage || '迁移中';
+  if (info.state === 'cleanup_pending' || (info.state === 'already_new' && info.has_legacy_remnants)) {
+    return '新目录已启用 · 尚有旧文件待核对';
+  }
+  if (info.state === 'already_new' || info.state === 'fresh') {
+    return info.tx_stage === 'DONE' ? '新目录已启用 · 清理完成' : '新目录已启用';
+  }
+  if (info.state === 'legacy_active') return '使用旧目录';
+  if (info.state === 'dual_dir_conflict') return '需要核对目录';
+  if (info.state === 'rolled_back') return '已回滚至原目录';
+  if (info.state === 'recovery_needed' || info.state === 'target_missing_recovery') return '需要恢复核对';
+  return '';
+});
+
+const dataDirStatusBadgeClass = computed(() => {
+  const info = dataDirInfo.value;
+  if (!info) return '';
+  if (info.state === 'dual_dir_conflict' || info.state === 'recovery_needed' || info.state === 'target_missing_recovery' || info.state === 'rolled_back') {
+    return 'warn';
+  }
+  if (info.state === 'already_new' && !info.has_legacy_remnants) return 'ok';
+  return '';
+});
+
+const dataDirDescription = computed(() => {
+  const info = dataDirInfo.value;
+  if (!info) return '';
+  if (info.is_custom) {
+    return `当前目录由环境变量 ${info.custom_env_var || 'XINGYAOCODE_DATA_DIR / YCODE_DATA_DIR'} 指定，不执行迁移或清理。`;
+  }
+  if (info.in_progress) {
+    return info.progress?.label || '正在迁移数据目录…';
+  }
+  switch (info.state) {
+    case 'legacy_active':
+      return '当前正在使用旧目录 (.ycode)，可继续正常使用，或迁移至新目录 (.xingyaocode)。';
+    case 'cleanup_pending':
+      return '已迁移并启用新目录，部分旧文件因被占用暂时保留，可直接重试清理（不会重新导入整库）。';
+    case 'already_new':
+      return info.has_legacy_remnants
+        ? '正在使用新目录。发现旧目录内容，检查后可补齐遗漏文件或清理相同副本。'
+        : '正在使用新目录，会话、配置与凭据已就绪。';
+    case 'fresh':
+      return '正在使用新目录。';
+    case 'rolled_back':
+      return '上次迁移未完成，已回滚并保留原旧目录数据，可正常使用或重试迁移。';
+    case 'dual_dir_conflict':
+      return '新旧目录均存在独立业务数据，两边均已保留、不自动合并，请核对来源后选择使用目录。';
+    case 'recovery_needed':
+    case 'target_missing_recovery':
+      return '检测到未完成的迁移状态或目标文件异常，已暂停自动写入并保留源数据。';
+    default:
+      return '管理 星瑶Code 的本地数据存储目录。';
+  }
 });
 
 const playwrightComponent = computed(() => store.playwrightComponent);
@@ -873,5 +1059,18 @@ async function selectComputerBrowser(browser: string) {
   .setting-select { flex-basis: auto; max-width: none; width: 100%; }
   .setting-number-group { flex-wrap: wrap; width: 100%; }
   .setting-number[data-test="ai-output-dir-input"] { flex: 1 1 160px; width: auto; min-width: 0; }
+  .data-dir-actions { width: 100%; justify-content: flex-start; }
 }
+
+.data-dir-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.data-dir-title-line h2 { margin: 0; }
+.data-dir-badge { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg2); color: var(--text-dim); font-size: 11px; }
+.data-dir-badge.ok { color: var(--green, #22c55e); border-color: color-mix(in srgb, var(--green, #22c55e) 35%, transparent); }
+.data-dir-badge.warn { color: var(--amber, #f59e0b); border-color: color-mix(in srgb, var(--amber, #f59e0b) 35%, transparent); }
+.data-dir-path-line { display: flex; align-items: center; gap: 6px; margin-top: 6px; min-width: 0; }
+.data-dir-path { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-dim); }
+.data-dir-copy { flex: 0 0 auto; width: 22px; height: 22px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 6px; background: var(--bg2); color: var(--text-dim); cursor: pointer; }
+.data-dir-copy:hover { color: var(--text); background: var(--bg3); }
+.data-dir-subpath { margin: 4px 0 0; font-size: 11.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.data-dir-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; flex-wrap: wrap; }
 </style>

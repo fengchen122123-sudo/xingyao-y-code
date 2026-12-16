@@ -418,7 +418,7 @@ exe_gui = EXE(
     a_gui.scripts,
     [],
     exclude_binaries=True,
-    name='Y-code',
+    name='XingYaoCode-Desktop',
     icon='assets/ycode.ico',
     debug=False,
     bootloader_ignore_signals=False,
@@ -438,12 +438,12 @@ exe_gui = EXE(
 # COLLECT 之前裁剪（合并为单载荷后只剩 GUI 这一路；CLI 走同一个入口，
 # 用的是同一份 datas，无需再裁第二遍）。
 # ============================================================================
-a_gui.datas, _gui_removed, _gui_removed_bytes = strip_unused_datas(a_gui.datas, 'GUI(Y-code.exe)')
-print(f'[ycode.spec] GUI(Y-code.exe) 裁剪 {_gui_removed} 项，约 {_gui_removed_bytes / (1024 * 1024):.1f} MB')
-a_gui.datas, _bloat_removed, _bloat_removed_bytes = strip_bloat_datas(a_gui.datas, 'GUI(Y-code.exe)')
-print(f'[ycode.spec] GUI(Y-code.exe) 冗余数据裁剪 {_bloat_removed} 项，约 {_bloat_removed_bytes / (1024 * 1024):.1f} MB')
-a_gui.binaries, _bin_removed, _bin_removed_bytes = strip_unused_binaries(a_gui.binaries, 'GUI(Y-code.exe)')
-print(f'[ycode.spec] GUI(Y-code.exe) 冗余二进制裁剪 {_bin_removed} 项，约 {_bin_removed_bytes / (1024 * 1024):.1f} MB')
+a_gui.datas, _gui_removed, _gui_removed_bytes = strip_unused_datas(a_gui.datas, 'GUI(XingYaoCode-Desktop.exe)')
+print(f'[ycode.spec] GUI(XingYaoCode-Desktop.exe) 裁剪 {_gui_removed} 项，约 {_gui_removed_bytes / (1024 * 1024):.1f} MB')
+a_gui.datas, _bloat_removed, _bloat_removed_bytes = strip_bloat_datas(a_gui.datas, 'GUI(XingYaoCode-Desktop.exe)')
+print(f'[ycode.spec] GUI(XingYaoCode-Desktop.exe) 冗余数据裁剪 {_bloat_removed} 项，约 {_bloat_removed_bytes / (1024 * 1024):.1f} MB')
+a_gui.binaries, _bin_removed, _bin_removed_bytes = strip_unused_binaries(a_gui.binaries, 'GUI(XingYaoCode-Desktop.exe)')
+print(f'[ycode.spec] GUI(XingYaoCode-Desktop.exe) 冗余二进制裁剪 {_bin_removed} 项，约 {_bin_removed_bytes / (1024 * 1024):.1f} MB')
 
 
 # ============================================================================

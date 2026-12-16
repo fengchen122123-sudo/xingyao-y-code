@@ -19,7 +19,9 @@ _DAEMON_INFO_FILENAME = "daemon.json"
 
 
 def _data_dir() -> Path:
-    return Path(os.environ.get("YCODE_DATA_DIR") or (Path.home() / ".ycode"))
+    from core.data_paths import get_data_dir
+
+    return get_data_dir()
 
 
 def daemon_info_path() -> Path:
@@ -219,7 +221,7 @@ def run_daemon(
         prewarm_runtime()
     except Exception:
         pass
-    logger.info("Y-CODE Daemon 已就绪: %s (PID=%s)", gw.base_url(), os.getpid())
+    logger.info("星瑶Code Daemon 已就绪: %s (PID=%s)", gw.base_url(), os.getpid())
 
     prev_sigint = None
     prev_sigterm = None
@@ -284,10 +286,16 @@ def spawn_daemon_process(
     if with_lan:
         cmd.append("--lan")
 
+    env = os.environ.copy()
+    from core.data_paths import ACTIVE_DATA_DIR_ENV, get_explicit_data_dir
+
+    if get_explicit_data_dir(env) is None:
+        env[ACTIVE_DATA_DIR_ENV] = str(_data_dir())
     popen_kwargs: Dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
+        "env": env,
     }
     if sys.platform == "win32":
         flags = (

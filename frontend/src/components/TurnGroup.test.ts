@@ -38,6 +38,65 @@ function finishedGroup(): TurnGroupInfo {
 }
 
 describe('TurnGroup', () => {
+  it('T09 界面行为中立回归：先错后修 / 未解决错误 / 未测三种场景不新增状态徽章或验收卡片', () => {
+    const scenarios: Array<{ label: string; group: TurnGroupInfo; expectedTail: string }> = [
+      {
+        label: 'fail-then-fix',
+        expectedTail: '问题已修复并通过复测。',
+        group: {
+          userMsg: user('修复单测'),
+          middle: [
+            assistant({ content: '运行 pytest 失败：AssertionError', tool_calls: [{ id: 'tc1', name: 'execute_command' } as any] }),
+            assistant({ content: '修改 core/foo.py 并重新运行', tool_calls: [{ id: 'tc2', name: 'edit_file' } as any, { id: 'tc3', name: 'execute_command' } as any] }),
+          ],
+          tail: [assistant({ content: '问题已修复并通过复测。' })],
+          running: false,
+          state: 'completed',
+          turnId: 'turn-fix',
+        },
+      },
+      {
+        label: 'unresolved-error',
+        expectedTail: '仍有 1 个环境依赖错误未能消除，已在正文说明。',
+        group: {
+          userMsg: user('修好构建'),
+          middle: [
+            assistant({ content: '构建失败：缺少外部驱动', tool_calls: [{ id: 'tc4', name: 'execute_command' } as any] }),
+          ],
+          tail: [assistant({ content: '仍有 1 个环境依赖错误未能消除，已在正文说明。' })],
+          running: false,
+          state: 'completed',
+          turnId: 'turn-err',
+        },
+      },
+      {
+        label: 'untested',
+        expectedTail: '已按要求完成静态说明调整。',
+        group: {
+          userMsg: user('调整注释'),
+          middle: [
+            assistant({ content: '更新注释内容', tool_calls: [{ id: 'tc5', name: 'edit_file' } as any] }),
+          ],
+          tail: [assistant({ content: '已按要求完成静态说明调整。' })],
+          running: false,
+          state: 'completed',
+          turnId: 'turn-untested',
+        },
+      },
+    ];
+
+    for (const sc of scenarios) {
+      const wrapper = mount(TurnGroup, { props: { group: sc.group } });
+      const head = wrapper.get('.fold-head');
+      expect(head.text()).toContain(`${sc.group.middle.reduce((n, m) => n + (m.tool_calls?.length || 0), 0)} 个工具调用`);
+      expect(head.text()).toContain('已完成');
+      expect(head.text()).not.toMatch(/通过率|验收通过|部分完成|关键受阻|红灯|pass rate/i);
+      expect(wrapper.find('[data-test="acceptance-card"]').exists()).toBe(false);
+      expect(wrapper.find('[data-test="test-pass-rate"]').exists()).toBe(false);
+      expect(wrapper.text()).toContain(sc.expectedTail);
+    }
+  });
+
   it('回合结束后中间过程默认折叠，只显示摘要头与最终总结', () => {
     const wrapper = mount(TurnGroup, { props: { group: finishedGroup() } });
 

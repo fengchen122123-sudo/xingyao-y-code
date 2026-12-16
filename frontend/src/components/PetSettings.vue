@@ -79,7 +79,7 @@
         >{{ installing ? '正在准备…' : '一键下载并启用' }}</button>
       </div>
       <p class="pet-warn-sub">
-        按需安装到 <code>~/.ycode/pet-runtime</code>（可在底部高级设置指定本地 electron.exe）。
+        按需安装到 <code>~/.xingyaocode/pet-runtime</code>（可在底部高级设置指定本地 electron.exe）。
       </p>
     </section>
 

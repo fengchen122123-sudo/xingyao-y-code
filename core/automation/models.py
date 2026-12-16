@@ -121,6 +121,13 @@ def validate_task(task: dict) -> list[str]:
     if trigger_type not in TRIGGER_TYPES and not trigger_errors:
         # validate_trigger 已覆盖未知类型；此处兜底防御空配置意外放行
         errors.append("触发器：触发类型不能为空")
+
+    archive_policy = task.get("archive_policy")
+    if archive_policy not in (None, ""):
+        from core.automation.archive_policy import normalize_archive_policy
+
+        _, policy_errors = normalize_archive_policy(archive_policy)
+        errors.extend(policy_errors)
     return errors
 
 

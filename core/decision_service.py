@@ -79,7 +79,9 @@ def _ycode_dir() -> str:
             return str(base)
     except Exception:
         pass
-    return os.environ.get("YCODE_DATA_DIR") or os.path.join(os.path.expanduser("~"), ".ycode")
+    from core.data_paths import get_data_dir_str
+
+    return get_data_dir_str()
 
 
 def _decision_config_path() -> str:

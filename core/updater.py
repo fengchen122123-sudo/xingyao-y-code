@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 GITEE_REPO = "feng-chenhao/xingyao-y-code"
 GITEE_API_URL = f"https://gitee.com/api/v5/repos/{GITEE_REPO}/releases/latest"
-HTTP_USER_AGENT = f"ycode-updater/{YCODE_VERSION} (Windows)"
+HTTP_USER_AGENT = f"XingYaoCode-Updater/{YCODE_VERSION} (Windows)"
 
 RETRY_DELAYS = (2, 5, 10)
 
@@ -32,7 +32,9 @@ _SHA256_RE = re.compile(r"SHA256\s*[:：]\s*([0-9a-fA-F]{64})", re.IGNORECASE)
 
 _PART_SUFFIX_RE = re.compile(r"\.part(\d+)$", re.IGNORECASE)
 
-_INSTALLER_NAME_RE = re.compile(r"^Y-CODE-Setup-v(.+)\.exe$", re.IGNORECASE)
+_INSTALLER_NAME_RE = re.compile(
+    r"^(?:XingYaoCode|Y-CODE)-Setup-v(.+)\.exe$", re.IGNORECASE
+)
 
 # 复用缓存安装包的最小体积兜底（字节）：Release 既无 SHA256 也无 size 时，
 # 仅凭文件名无法识别半截下载/HTML 错误页，至少要像正常安装包（与下载器
@@ -73,20 +75,27 @@ def _collect_split_parts(assets: List[Dict[str, Any]]) -> Dict[str, List[Dict[st
     return complete
 
 
+def _is_cli_asset_name(name: str) -> bool:
+    return "cli" in str(name or "").lower()
+
+
 def _pick_main_installer_group(
     complete: Dict[str, List[Dict[str, Any]]], version: str
 ) -> Optional[Tuple[str, List[Dict[str, Any]]]]:
     if not complete:
         return None
+    non_cli = {k: v for k, v in complete.items() if not _is_cli_asset_name(k)}
+    if not non_cli:
+        return None
     for exact in (f"XingYaoCode-{version}.exe", f"Y-code-{version}.exe"):
-        if exact in complete:
-            return exact, complete[exact]
-    for stem in complete:
+        if exact in non_cli:
+            return exact, non_cli[exact]
+    for stem in non_cli:
         low = stem.lower()
-        if (low.startswith("xingyaocode") or low.startswith("y-code")) and "cli" not in low:
-            return stem, complete[stem]
-    stem = next(iter(complete))
-    return stem, complete[stem]
+        if low.startswith(("xingyaocode", "y-code")):
+            return stem, non_cli[stem]
+    stem = next(iter(non_cli))
+    return stem, non_cli[stem]
 
 
 def _pick_main_installer_exe(
@@ -95,6 +104,7 @@ def _pick_main_installer_exe(
     exe_assets = [
         a for a in (assets or [])
         if str(a.get("name") or "").lower().endswith(".exe")
+        and not _is_cli_asset_name(a.get("name"))
     ]
     if not exe_assets:
         return None
@@ -104,7 +114,7 @@ def _pick_main_installer_exe(
                 return asset
     for asset in exe_assets:
         low = str(asset.get("name") or "").lower()
-        if (low.startswith("xingyaocode") or low.startswith("y-code")) and "cli" not in low:
+        if low.startswith(("xingyaocode", "y-code")):
             return asset
     return exe_assets[0]
 
@@ -230,8 +240,16 @@ def find_cached_installer(
             logger.warning("非法目标版本号，跳过缓存查找: %r", target_version)
             return ""
         cache_dir = get_update_cache_dir()
-        cached_path = os.path.join(cache_dir, f"Y-CODE-Setup-v{target_version}.exe")
-        if not os.path.isfile(cached_path):
+        cached_path = ""
+        for candidate_name in (
+            f"XingYaoCode-Setup-v{target_version}.exe",
+            f"Y-CODE-Setup-v{target_version}.exe",
+        ):
+            candidate = os.path.join(cache_dir, candidate_name)
+            if os.path.isfile(candidate):
+                cached_path = candidate
+                break
+        if not cached_path:
             return ""
 
         try:
@@ -490,7 +508,7 @@ class UpdateDownloader:
             self._cancel_event.clear()
 
         cache_dir = get_update_cache_dir()
-        filename = f"Y-CODE-Setup-v{target_version}.exe"
+        filename = f"XingYaoCode-Setup-v{target_version}.exe"
         dest_path = os.path.join(cache_dir, filename)
         tmp_path = os.path.join(cache_dir, f"{filename}.downloading")
         self._current_dest_path = dest_path

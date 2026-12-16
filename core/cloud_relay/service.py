@@ -18,8 +18,10 @@ _STATUS_FILENAME = "cloud_relay_status.json"
 
 def runtime_status_path() -> Path:
     """运行态快照文件（不含密钥，供安装版 CLI / 自动部署流程探测 GUI 连接状态）。"""
+    from core.data_paths import get_data_dir
+
     cfg_file = getattr(config, "_CONFIG_FILE", "") or ""
-    base = Path(cfg_file).parent if cfg_file else Path(getattr(config, "YCODE_DIR", Path.home() / ".ycode"))
+    base = Path(cfg_file).parent if cfg_file else Path(getattr(config, "YCODE_DIR", get_data_dir()))
     return base / _STATUS_FILENAME
 
 

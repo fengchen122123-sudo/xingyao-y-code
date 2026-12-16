@@ -72,6 +72,67 @@ def classify_undo_action(before_kind: NodeKind, after_kind: NodeKind) -> Rollbac
     )
 
 
+def resolve_managed_undo_target(
+    canonical_path: str,
+    *,
+    allow_missing_leaf: bool = False,
+) -> tuple[str, bool]:
+    """将已迁移旧数据目录内的受管撤销路径安全重定位到新数据目录（绝不修改历史表与外部项目路径）。"""
+    if not canonical_path:
+        return canonical_path, False
+    if os.path.lexists(canonical_path):
+        return canonical_path, False
+
+    try:
+        from core.data_migration import (
+            STAGE_CLEANUP_PENDING,
+            STAGE_COMMITTED,
+            STAGE_DONE,
+            _is_within_root,
+            _read_tx_marker_lightweight,
+            _safe_child_path,
+        )
+        from core.data_paths import (
+            get_data_dir,
+            get_default_data_dir,
+            get_explicit_data_dir,
+            get_legacy_data_dir,
+            get_migration_state_dir,
+        )
+        from core.self_protect import is_install_path, is_protected_credential_path
+
+        if get_explicit_data_dir() is not None:
+            return canonical_path, False
+        active_root = get_data_dir()
+        new_root = get_default_data_dir()
+        legacy_root = get_legacy_data_dir()
+        if os.path.normcase(os.path.abspath(active_root)) != os.path.normcase(os.path.abspath(new_root)):
+            return canonical_path, False
+
+        marker = _read_tx_marker_lightweight(get_migration_state_dir())
+        if not marker or marker.get("stage") not in (
+            STAGE_COMMITTED,
+            STAGE_CLEANUP_PENDING,
+            STAGE_DONE,
+        ):
+            return canonical_path, False
+
+        rel = _is_within_root(canonical_path, legacy_root)
+        if not rel:
+            return canonical_path, False
+
+        mapped = _safe_child_path(new_root, rel)
+        if mapped is None:
+            return canonical_path, False
+        if is_install_path(mapped) or is_protected_credential_path(mapped):
+            return canonical_path, False
+        if os.path.lexists(mapped) or (allow_missing_leaf and mapped.parent.is_dir()):
+            return str(mapped), True
+    except Exception:
+        return canonical_path, False
+    return canonical_path, False
+
+
 def _node_from_file_row_side(row, side: str):
     kind_value = getattr(row, f"{side}_kind")
     if not kind_value:
@@ -171,9 +232,13 @@ def preview_revert(
             skipped_files.append(row.display_path)
             continue
         expected = recorder_mod.state_from_row_side(row, "after")
-        actual = recorder_mod.capture_node_state(row.canonical_path)
-        pairs.append((row.canonical_path, actual))
-        reasons = _compare_states(expected, actual)
+        target_path, remapped = resolve_managed_undo_target(
+            row.canonical_path,
+            allow_missing_leaf=(expected.kind is NodeKind.MISSING),
+        )
+        actual = recorder_mod.capture_node_state(target_path)
+        pairs.append((target_path, actual))
+        reasons = _compare_states(expected, actual, ignore_identity=remapped)
         if reasons:
             conflicts.append(FileConflict(
                 file_id=row.file_id,
@@ -278,7 +343,7 @@ def preview_revert(
     return preview, token
 
 
-def _compare_states(expected, actual) -> list[str]:
+def _compare_states(expected, actual, *, ignore_identity: bool = False) -> list[str]:
     reasons: list[str] = []
     if expected.kind is not actual.kind:
         reasons.append(f"节点类型不一致: 预期 {expected.kind.value} 实际 {actual.kind.value}")
@@ -290,7 +355,7 @@ def _compare_states(expected, actual) -> list[str]:
     if expected.sha256 and actual.sha256:
         if actual.sha256 != expected.sha256:
             reasons.append("内容哈希不一致")
-    if expected.identity and actual.identity and actual.identity != expected.identity:
+    if not ignore_identity and expected.identity and actual.identity and actual.identity != expected.identity:
         reasons.append("文件身份（卷/File ID）变化")
     if expected.link_count is not None and actual.link_count is not None \
             and actual.link_count != expected.link_count:
@@ -322,8 +387,8 @@ def _rollback_plan_for_row(row) -> tuple[RollbackKind, str | None, int | None, N
 
 
 def _write_stage_file(storage: TurnUndoStorage, operation_id: str, ordinal: int,
-                      row, blob_sha: str) -> Path:
-    target = Path(row.canonical_path)
+                      row, blob_sha: str, target_override: str | None = None) -> Path:
+    target = Path(target_override or row.canonical_path)
     data = storage.blob_store.read_bytes(blob_sha)
     stage_path = target.parent / f"{_STAGE_PREFIX}{operation_id}-{ordinal}{target.suffix}"
     try:
@@ -471,11 +536,16 @@ def execute_revert(
             )
 
         files = storage.list_files(checkpoint.checkpoint_id)
-        pairs = [
-            (row.canonical_path, recorder_mod.capture_node_state(row.canonical_path))
-            for row in files
-            if row.undo_result != UNDO_RESULT_SKIPPED
-        ]
+        pairs = []
+        for row in files:
+            if row.undo_result == UNDO_RESULT_SKIPPED:
+                continue
+            expected_after = recorder_mod.state_from_row_side(row, "after")
+            target_path, _remapped = resolve_managed_undo_target(
+                row.canonical_path,
+                allow_missing_leaf=(expected_after.kind is NodeKind.MISSING),
+            )
+            pairs.append((target_path, recorder_mod.capture_node_state(target_path)))
         actual_set = fingerprint_set_sha256(pairs)
         if actual_set != confirmation["fingerprint_set_sha256"]:
             storage.transition_checkpoint(
@@ -540,6 +610,10 @@ def _run_revert_transaction(storage, coordinator, checkpoint, operation, files) 
     try:
         for ordinal, (row, action, rollback_blob, rollback_mode, expected) in enumerate(entries):
             op_file = op_files[row.file_id]
+            target_path, _remapped = resolve_managed_undo_target(
+                row.canonical_path,
+                allow_missing_leaf=(action is RollbackKind.RESTORE_DELETED),
+            )
             if action in (RollbackKind.RESTORE_CONTENT, RollbackKind.RESTORE_DELETED):
                 if not row.before_blob_sha256:
                     raise TurnUndoError(
@@ -548,6 +622,7 @@ def _run_revert_transaction(storage, coordinator, checkpoint, operation, files) 
                     )
                 stage = _write_stage_file(
                     storage, operation_id, ordinal, row, row.before_blob_sha256,
+                    target_override=target_path,
                 )
                 stages[row.file_id] = stage
         storage.transition_operation(operation_id, OperationStatus.PREPARED)
@@ -601,8 +676,12 @@ def _run_revert_transaction(storage, coordinator, checkpoint, operation, files) 
     try:
         for row, action, rollback_blob, rollback_mode, expected in entries:
             op_file = op_files[row.file_id]
-            actual = recorder_mod.capture_node_state(row.canonical_path)
-            if _compare_states(expected, actual):
+            target_path, remapped = resolve_managed_undo_target(
+                row.canonical_path,
+                allow_missing_leaf=(action is RollbackKind.RESTORE_DELETED),
+            )
+            actual = recorder_mod.capture_node_state(target_path)
+            if _compare_states(expected, actual, ignore_identity=remapped):
                 raise _interrupt(TurnUndoError(
                     UndoErrorCode.FILE_CONFLICT,
                     f"应用前发现文件被外部修改: {row.display_path}",
@@ -613,13 +692,13 @@ def _run_revert_transaction(storage, coordinator, checkpoint, operation, files) 
                 try:
                     if isolated.exists():
                         isolated.unlink()
-                    shutil.move(row.canonical_path, str(isolated))
+                    shutil.move(target_path, str(isolated))
                 except OSError as exc:
                     raise _interrupt(TurnUndoError(
                         UndoErrorCode.IO_ERROR,
                         f"隔离新建文件失败 {row.display_path}: {exc}",
                     )) from exc
-                after = recorder_mod.capture_node_state(row.canonical_path)
+                after = recorder_mod.capture_node_state(target_path)
                 if after.kind is not NodeKind.MISSING:
                     raise _interrupt(TurnUndoError(
                         UndoErrorCode.FILE_CONFLICT,
@@ -634,8 +713,8 @@ def _run_revert_transaction(storage, coordinator, checkpoint, operation, files) 
                         f"阶段文件缺失: {row.display_path}",
                     ))
                 try:
-                    Path(row.canonical_path).parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(stage, row.canonical_path)
+                    Path(target_path).parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(stage, target_path)
                 except OSError as exc:
                     stage.unlink(missing_ok=True)
                     raise _interrupt(TurnUndoError(
@@ -643,7 +722,7 @@ def _run_revert_transaction(storage, coordinator, checkpoint, operation, files) 
                         f"恢复文件失败 {row.display_path}: {exc}",
                     )) from exc
                 verified = recorder_mod.verify_target_state(
-                    row.canonical_path, row.before_blob_sha256, row.before_mode,
+                    target_path, row.before_blob_sha256, row.before_mode,
                 )
                 if verified is not None:
                     raise _interrupt(TurnUndoError(

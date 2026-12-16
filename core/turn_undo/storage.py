@@ -237,10 +237,9 @@ def create_turn_undo_tables(cursor: sqlite3.Cursor) -> None:
 
 
 def _default_data_dir() -> Path:
-    data_dir = os.environ.get("YCODE_DATA_DIR")
-    if data_dir:
-        return Path(data_dir)
-    return Path.home() / ".ycode"
+    from core.data_paths import get_data_dir
+
+    return get_data_dir()
 
 
 class BlobStore:

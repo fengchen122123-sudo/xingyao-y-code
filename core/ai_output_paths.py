@@ -101,7 +101,7 @@ def set_ai_output_dir_setting(value: str) -> Path:
     text = _strip_outer_quotes(value)
     if not text:
         if not _write_setting(text):
-            raise AiOutputDirError("配置写入失败（~/.ycode/config.json）")
+            raise AiOutputDirError("配置写入失败（~/.xingyaocode/config.json）")
         return resolve_ai_output_dir()
     try:
         expanded = os.path.expandvars(os.path.expanduser(text))
@@ -113,7 +113,7 @@ def set_ai_output_dir_setting(value: str) -> Path:
         raise AiOutputDirError(f"目录不可写或无法创建：{target}")
     stored_value = text if is_abs else str(target)
     if not _write_setting(stored_value):
-        raise AiOutputDirError("配置写入失败（~/.ycode/config.json）")
+        raise AiOutputDirError("配置写入失败（~/.xingyaocode/config.json）")
     return target
 
 

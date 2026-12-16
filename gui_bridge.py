@@ -452,7 +452,9 @@ def _global_workspace_root() -> str:
         os.makedirs(root, exist_ok=True)
         return _resolve_real_path(root)
     except Exception:
-        fallback = os.path.join(os.path.expanduser("~"), ".ycode", "tmp")
+        from core.data_paths import get_data_dir_str
+
+        fallback = os.path.join(get_data_dir_str(), "tmp")
         try:
             os.makedirs(fallback, exist_ok=True)
             return _resolve_real_path(fallback)
@@ -4085,6 +4087,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
     def get_initial_state(self) -> Dict[str, Any]:
         logger.info("get_initial_state 入口被调用（前端桥已打通）")
+        # 启动后不往聊天流插入任何迁移消息；由前端主窗口在可交互后通过独立提醒认领。
         # 前端桥已打通：后台惰性启动局域网手机远程控制服务（不阻塞初始化），
         # 同一线程里紧接着启动局域网 MCP 服务（手机一打开星瑶就能连上手机端
         # MCP 客户端；MCP 复用 LAN 的配对 token，故必须排在 LAN 之后）。
@@ -4240,6 +4243,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 "gui_theme_list_error": gui_theme_list_error,
                 "native_titlebar_color_capability": self._native_titlebar_capability(),
                 "version": str(YCODE_VERSION),
+                "data_migration": self.get_data_migration_status(),
             }
         except Exception as e:
             logger.exception("get_initial_state 失败")
@@ -5613,7 +5617,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             with self._turn_start_lock:
                 if self._is_turn_active(session_name):
                     return {"ok": False, "success": False, "msg": "该会话正在运行回合，请先停止或等待完成后再删除"}
-                self._message_queues.pop(session_name, None)
+                dropped = self._message_queues.pop(session_name, None) or []
+            self._cancel_dropped_automation_runs(dropped, "目标会话已删除")
 
             self._memory.delete_session(session_name)
             # 会话没了，身份缓存必须跟着失效：否则将来复用到同名会话名时
@@ -5768,7 +5773,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                                 "msg": "该会话正在运行回合，请先停止或等待完成后再删除",
                             })
                             continue
-                        self._message_queues.pop(name, None)
+                        dropped = self._message_queues.pop(name, None) or []
+                    self._cancel_dropped_automation_runs(dropped, "归档会话已删除")
                     self._memory.delete_session(name)
                     # 与单条删除同口径：会话没了，身份缓存不能留
                     secretary.invalidate_secretary_cache(name)
@@ -5810,9 +5816,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             ]
             self._memory.delete_sessions_by_workdir(workdir)
             self._memory.delete_workspace(workdir)
+            dropped_all: List[Dict[str, Any]] = []
             with self._turn_start_lock:
                 for name in group_sessions:
-                    self._message_queues.pop(name, None)
+                    dropped_all.extend(self._message_queues.pop(name, None) or [])
+            self._cancel_dropped_automation_runs(dropped_all, "工作区会话分组已删除")
             from core import permission_grants
             from core.tools import clear_session_sandbox_bypass
 
@@ -6229,6 +6237,397 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 "msg": str(error),
                 "settings": self.get_system_settings(),
             }
+
+    # -----------------------------------------------------------------------
+    # 桌面端用户数据迁移、版本提醒与旧目录残留检查（仅供桌面本机调用）
+    # -----------------------------------------------------------------------
+
+    def _migration_state_lock(self) -> threading.Lock:
+        lock = getattr(self, "_mig_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._mig_lock = lock
+        return lock
+
+    def _blocking_migration_reasons(self) -> List[str]:
+        reasons: List[str] = []
+        if self.has_active_turns():
+            reasons.append("当前仍有对话回合正在执行，请等待完成或停止后再迁移")
+        try:
+            from core.tools import subagent_manager
+
+            if any(
+                getattr(t, "status", "") in ("queued", "running")
+                for t in subagent_manager.list_tasks()
+            ):
+                reasons.append("仍有后台子代理任务正在运行")
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_automation_storage", None) is not None:
+                active_runs = self._automation_storage.list_active_runs()
+                if active_runs:
+                    reasons.append("仍有自动化任务正在运行")
+        except Exception:
+            pass
+        return reasons
+
+    def get_data_migration_status(self) -> Dict[str, Any]:
+        from core.data_migration import get_data_dir_status_snapshot
+
+        snap = get_data_dir_status_snapshot()
+        with self._migration_state_lock():
+            preflight = dict(getattr(self, "_mig_preflight", None) or {})
+            remnant = dict(getattr(self, "_mig_remnant_state", None) or {})
+        snap["preflight"] = preflight if preflight else None
+        snap["remnant_scan"] = remnant if remnant else None
+        return snap
+
+    def claim_migration_reminder(self, window_id: str = "") -> Dict[str, Any]:
+        from core.data_migration import claim_migration_reminder
+
+        return claim_migration_reminder(window_id=str(window_id or f"gui-{os.getpid()}"))
+
+    def ack_migration_reminder_shown(self, claim_id: str) -> Dict[str, Any]:
+        from core.data_migration import ack_migration_reminder_shown
+
+        return ack_migration_reminder_shown(str(claim_id or ""))
+
+    def dismiss_migration_reminder(self, action: str = "dismiss_version", claim_id: str = "") -> Dict[str, Any]:
+        from core.data_migration import dismiss_migration_reminder
+
+        return dismiss_migration_reminder(action=str(action or "dismiss_version"), claim_id=str(claim_id or ""))
+
+    def start_migration_preflight(self) -> Dict[str, Any]:
+        import shutil
+        import uuid as _uuid
+        from core.data_migration import (
+            _detect_active_legacy_writer,
+            _default_identity_checker,
+            _inventory_legacy_dir,
+            _MIN_SPACE_MARGIN_BYTES,
+            select_startup_data_dir,
+        )
+        from core.data_paths import get_default_data_dir, get_legacy_data_dir, get_user_home
+
+        preflight_id = _uuid.uuid4().hex
+        cancel_ev = threading.Event()
+        with self._migration_state_lock():
+            old_ev = getattr(self, "_mig_preflight_cancel", None)
+            if old_ev is not None:
+                old_ev.set()
+            self._mig_preflight_cancel = cancel_ev
+            self._mig_preflight = {
+                "preflight_id": preflight_id,
+                "status": "checking",
+                "message": "正在检查数据…",
+            }
+
+        def _worker():
+            try:
+                outcome = select_startup_data_dir()
+                if cancel_ev.is_set():
+                    return
+                if outcome.status != "legacy_active":
+                    res = {
+                        "preflight_id": preflight_id,
+                        "status": "blocked",
+                        "can_start": False,
+                        "blocking_reasons": [outcome.detail or f"当前状态无需迁移（{outcome.status}）"],
+                        "current_dir": str(outcome.active_dir),
+                        "target_dir": str(get_default_data_dir()),
+                    }
+                else:
+                    home = get_user_home()
+                    legacy_root = get_legacy_data_dir(home)
+                    new_root = get_default_data_dir(home)
+                    db_rels, file_rels, skipped_items, total_bytes = _inventory_legacy_dir(legacy_root)
+                    if cancel_ev.is_set():
+                        return
+                    required_bytes = int(total_bytes * 1.2) + _MIN_SPACE_MARGIN_BYTES
+                    try:
+                        usage = shutil.disk_usage(home)
+                        free_bytes = int(getattr(usage, "free", usage[2]))
+                    except Exception:
+                        free_bytes = required_bytes
+                    blocking = self._blocking_migration_reasons()
+                    ok_id, id_reason = _default_identity_checker(legacy_root)
+                    if not ok_id:
+                        blocking.append(id_reason)
+                    busy = _detect_active_legacy_writer(
+                        legacy_root,
+                        skip_probe_rels={
+                            "ycode_gui.db",
+                            "ycode_gui.db-wal",
+                            "ycode_gui.db-shm",
+                            "ycode_gui.db-journal",
+                        },
+                    )
+                    if busy:
+                        blocking.append(busy)
+                    if free_bytes < required_bytes:
+                        blocking.append(f"磁盘可用空间不足（需要约 {required_bytes} 字节，可用 {free_bytes} 字节）")
+                    res = {
+                        "preflight_id": preflight_id,
+                        "status": "blocked" if blocking else "ready",
+                        "can_start": len(blocking) == 0,
+                        "blocking_reasons": blocking,
+                        "current_dir": str(legacy_root),
+                        "target_dir": str(new_root),
+                        "db_count": len(db_rels),
+                        "file_count": len(file_rels),
+                        "skipped_count": len(skipped_items),
+                        "total_bytes": total_bytes,
+                        "required_bytes": required_bytes,
+                        "free_bytes": free_bytes,
+                        "paused_features": ["新对话与后台任务发送", "自动化计划调度", "桌面宠物与内嵌浏览器"],
+                        "cleanup_scope": "切换验证成功后立即清理已核验的旧文件；未识别的个人文件保留在原目录。",
+                        "restart_notice": "完成后星瑶会自动重启一次。",
+                    }
+                if cancel_ev.is_set():
+                    return
+                with self._migration_state_lock():
+                    if getattr(self, "_mig_preflight", {}).get("preflight_id") == preflight_id:
+                        self._mig_preflight = res
+                self.emit_event("data_migration_updated", {"preflight": res})
+            except Exception as exc:
+                if cancel_ev.is_set():
+                    return
+                err_res = {
+                    "preflight_id": preflight_id,
+                    "status": "error",
+                    "can_start": False,
+                    "blocking_reasons": [f"数据检查失败: {exc}"],
+                }
+                with self._migration_state_lock():
+                    if getattr(self, "_mig_preflight", {}).get("preflight_id") == preflight_id:
+                        self._mig_preflight = err_res
+                self.emit_event("data_migration_updated", {"preflight": err_res})
+
+        threading.Thread(target=_worker, daemon=True, name="migration-preflight").start()
+        return {"ok": True, "preflight_id": preflight_id, "status": "checking"}
+
+    def cancel_migration_preflight(self, preflight_id: str = "") -> Dict[str, Any]:
+        with self._migration_state_lock():
+            ev = getattr(self, "_mig_preflight_cancel", None)
+            if ev is not None:
+                ev.set()
+            cur = getattr(self, "_mig_preflight", None)
+            if not preflight_id or (cur and cur.get("preflight_id") == preflight_id):
+                self._mig_preflight = None
+        return {"ok": True}
+
+    def start_data_migration(self, preflight_id: str = "") -> Dict[str, Any]:
+        from core.data_migration import (
+            _detect_active_legacy_writer,
+            prepare_migration_transaction,
+        )
+        from core.data_paths import get_legacy_data_dir
+
+        with self._migration_state_lock():
+            pf = getattr(self, "_mig_preflight", None)
+            if preflight_id and pf and pf.get("preflight_id") != preflight_id:
+                return {"ok": False, "msg": "预检状态已过期，请重新检查"}
+            if getattr(self, "_migration_quiesced", False):
+                return {"ok": False, "msg": "迁移已在准备或执行中"}
+
+        blocking = self._blocking_migration_reasons()
+        legacy_root = get_legacy_data_dir()
+        busy = _detect_active_legacy_writer(
+            legacy_root,
+            skip_probe_rels={
+                "ycode_gui.db",
+                "ycode_gui.db-wal",
+                "ycode_gui.db-shm",
+                "ycode_gui.db-journal",
+            },
+        )
+        if busy:
+            blocking.append(busy)
+        if blocking:
+            return {"ok": False, "msg": "；".join(blocking), "blocking_reasons": blocking}
+
+        prep = prepare_migration_transaction()
+        if not prep.get("ok"):
+            return prep
+        tx_id = str(prep["tx_id"])
+
+        with self._migration_state_lock():
+            self._migration_quiesced = True
+
+        # 安全停止调度、桌宠与内嵌浏览器，并释放 SQLite/日志句柄（不强杀用户活跃回合）
+        try:
+            if getattr(self, "_automation_engine", None) is not None:
+                self._automation_engine.stop()
+        except Exception:
+            pass
+        try:
+            from core import pet_manager
+
+            pet_manager.stop()
+        except Exception:
+            pass
+        try:
+            embedded = getattr(self, "_embedded_browser", None)
+            if embedded is not None:
+                embedded.shutdown()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_mcp", None) is not None:
+                self._mcp.close()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_memory", None) is not None:
+                self._memory.close()
+        except Exception:
+            pass
+        try:
+            root_logger = logging.getLogger()
+            legacy_norm = os.path.normcase(os.path.abspath(legacy_root))
+            for handler in list(root_logger.handlers):
+                base_fn = getattr(handler, "baseFilename", None)
+                if not base_fn:
+                    continue
+                try:
+                    if os.path.commonpath((os.path.normcase(os.path.abspath(base_fn)), legacy_norm)) == legacy_norm:
+                        root_logger.removeHandler(handler)
+                        handler.close()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        # 允许测试注入轻量 worker_runner 而不退出测试进程
+        injected_runner = getattr(self, "_migration_worker_runner", None)
+        if callable(injected_runner):
+            threading.Thread(
+                target=injected_runner,
+                args=(tx_id,),
+                daemon=True,
+                name="test-migration-worker",
+            ).start()
+            return {"ok": True, "tx_id": tx_id, "restarting": False}
+
+        def _spawn_and_exit():
+            time.sleep(0.25)
+            root_dir = os.path.dirname(os.path.abspath(__file__))
+            if getattr(sys, "frozen", False):
+                cmd = [sys.executable, "--ycode-migrate-worker", "--tx-id", tx_id, "--parent-pid", str(os.getpid()), "--relaunch"]
+            else:
+                cmd = [
+                    sys.executable,
+                    os.path.join(root_dir, "gui_main.py"),
+                    "--ycode-migrate-worker",
+                    "--tx-id", tx_id,
+                    "--parent-pid", str(os.getpid()),
+                    "--relaunch",
+                ]
+            kwargs: Dict[str, Any] = {"env": os.environ.copy()}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+                    subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+                )
+            else:
+                kwargs["start_new_session"] = True
+            try:
+                subprocess.Popen(cmd, **kwargs)
+            except Exception as exc:
+                logger.exception("拉起独立迁移工作进程失败: %s", exc)
+                return
+            exit_fn = getattr(self, "_exit_application", None)
+            if callable(exit_fn):
+                try:
+                    exit_fn()
+                    return
+                except Exception:
+                    pass
+            try:
+                self.shutdown()
+            except Exception:
+                pass
+            os._exit(0)
+
+        threading.Thread(target=_spawn_and_exit, daemon=True, name="migration-handoff").start()
+        return {"ok": True, "tx_id": tx_id, "restarting": True}
+
+    def cancel_data_migration(self, tx_id: str = "") -> Dict[str, Any]:
+        from core.data_migration import request_migration_cancel
+
+        return request_migration_cancel(str(tx_id or ""))
+
+    def get_migration_progress(self) -> Dict[str, Any]:
+        from core.data_migration import get_data_dir_status_snapshot
+
+        snap = get_data_dir_status_snapshot()
+        with self._migration_state_lock():
+            preflight = dict(getattr(self, "_mig_preflight", None) or {})
+        return {
+            "ok": True,
+            "status": snap,
+            "progress": snap.get("progress"),
+            "preflight": preflight if preflight else None,
+        }
+
+    def retry_migration_cleanup(self) -> Dict[str, Any]:
+        from core.data_migration import retry_migration_cleanup
+
+        res = retry_migration_cleanup()
+        return {
+            "ok": not res.block_writes,
+            "status": res.status,
+            "notice": res.notice,
+            "detail": res.detail,
+            "remaining_cleanup": list(res.remaining_cleanup),
+            "snapshot": self.get_data_migration_status(),
+        }
+
+    def resolve_dual_dir_conflict(self, choice: str) -> Dict[str, Any]:
+        from core.data_migration import set_selected_data_root
+
+        try:
+            res = set_selected_data_root(str(choice or "").strip())
+            res["snapshot"] = self.get_data_migration_status()
+            return res
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
+    def recover_interrupted_migration(self) -> Dict[str, Any]:
+        from core.data_migration import recover_interrupted_migration
+
+        res = recover_interrupted_migration()
+        return {
+            "ok": not res.block_writes,
+            "status": res.status,
+            "notice": res.notice,
+            "detail": res.detail,
+            "snapshot": self.get_data_migration_status(),
+        }
+
+    def inspect_legacy_remnants(self) -> Dict[str, Any]:
+        from core.data_migration import inspect_legacy_remnants
+
+        res = inspect_legacy_remnants()
+        with self._migration_state_lock():
+            self._mig_remnant_state = res
+        return res
+
+    def apply_legacy_remnants_plan(self, plan_id: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        from core.data_migration import apply_legacy_remnants_plan
+
+        opts = options if isinstance(options, dict) else {}
+        res = apply_legacy_remnants_plan(
+            str(plan_id or ""),
+            copy_missing=bool(opts.get("copy_missing", True)),
+            clean_identical=bool(opts.get("clean_identical", True)),
+            clean_caches=bool(opts.get("clean_caches", False)),
+            preserve_unknown=bool(opts.get("preserve_unknown", False)),
+        )
+        with self._migration_state_lock():
+            self._mig_remnant_state = None
+        res["snapshot"] = self.get_data_migration_status()
+        return res
 
     def run_doctor(self, skip_network: bool = False) -> Dict[str, Any]:
         try:
@@ -7355,13 +7754,19 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         # 归属会话：提示只进任务自己的会话，避免串到用户正在看的其他窗口
         # （空串与 post_notice 一致：前端视作缺省，落当前会话）
         notice_session = str(label.get("session_name") or "")
+        permission_mode = str(label.get("permission_mode") or "")
         try:
-            if request.function_name == "ask_user":
-                # 提问类没有"拒绝项"概念：与人工回合超时语义一致走取消，
-                # 绝不能把任意回答项当成"自动作答第 2 项"（P2-4）
-                from core.permission_broker import CANCELLED_RESULT
+            from core.permission_feedback import (
+                format_automation_denial_notice,
+                resolve_unattended_request,
+            )
 
-                permission_broker.resolve(request.request_id, CANCELLED_RESULT)
+            outcome = resolve_unattended_request(
+                permission_broker,
+                request,
+                decision_source="automation",
+            )
+            if outcome == "cancelled_ask_user":
                 logger.info(
                     "星轨自动化任务「%s」无人值守已自动取消 ask_user 提问", task_name
                 )
@@ -7373,32 +7778,20 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     "session_name": notice_session,
                 })
                 return
-            deny_key = next(
-                (
-                    key
-                    for key in (request.option_keys or ())
-                    if str(key).lower() in {"deny", "reject", "no", "cancel", "disallow"}
-                ),
-                None,
-            )
-            if deny_key is not None:
-                permission_broker.resolve_by_key(request.request_id, deny_key)
-            elif len(request.options or ()) >= 2:
-                permission_broker.resolve(request.request_id, 1)
-            else:
-                from core.permission_broker import CANCELLED_RESULT
-
-                permission_broker.resolve(request.request_id, CANCELLED_RESULT)
+            cancelled = outcome == "cancelled_unknown"
             logger.info(
-                "星轨自动化任务「%s」无人值守已自动拒绝权限请求：%s",
+                "星轨自动化任务「%s」无人值守%s权限请求：%s",
                 task_name,
+                "已自动取消未识别" if cancelled else "已自动拒绝",
                 request.function_name,
             )
             self.emit_event("notice", {
-                "message": (
-                    f"星轨自动化任务「{task_name}」无人值守已自动拒绝权限请求："
-                    f"{request.function_name}。如需放行，请在任务设置中选择"
-                    "accept_edits/full 档位。"
+                "message": format_automation_denial_notice(
+                    task_name=task_name,
+                    function_name=request.function_name,
+                    arguments=request.arguments,
+                    permission_mode=permission_mode,
+                    cancelled=cancelled,
                 ),
                 "session_name": notice_session,
             })
@@ -7426,7 +7819,9 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 choice = 2
             else:
                 choice = 0
-            resolved = permission_broker.resolve(str(request_id), choice)
+            resolved = permission_broker.resolve(
+                str(request_id), choice, decision_source="human"
+            )
             if not resolved:
                 return {"ok": False, "msg": "该权限请求已失效或已被处理"}
             self._cancel_perm_timer(str(request_id))
@@ -7445,6 +7840,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 str(request_id),
                 int(choice_index),
                 custom_answer=custom or None,
+                decision_source="human",
             )
             if not resolved:
                 return {"ok": False, "msg": "该权限请求已失效或已被处理"}
@@ -7459,6 +7855,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             resolved = permission_broker.resolve_by_key(
                 str(request_id),
                 str(option_key),
+                decision_source="human",
             )
             if not resolved:
                 return {"ok": False, "msg": "该权限请求已失效、选项无效或已被处理"}
@@ -8051,6 +8448,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         try:
             if self._shutting_down:
                 return {"ok": False, "msg": "应用正在退出"}
+            if getattr(self, "_migration_quiesced", False):
+                return {"ok": False, "msg": "正在准备迁移用户数据，已暂停发送新任务"}
             clean_text = str(new_text or "").strip()
             try:
                 target_msg_id = int(msg_id)
@@ -8063,7 +8462,9 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 if not interrupt:
                     return {"ok": False, "msg": "会话正在生成，请先停止或等待完成"}
                 with self._turn_start_lock:
-                    if self._message_queues.pop(target_session, None):
+                    dropped = self._message_queues.pop(target_session, None)
+                    if dropped:
+                        self._cancel_dropped_automation_runs(dropped, "编辑历史消息中断排队")
                         self._emit_message_queue_snapshot(target_session)
                 stopped = self.stop_current_turn(target_session)
                 if not stopped.get("ok"):
@@ -8094,7 +8495,9 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 if rewound is None:
                     return {"ok": False, "msg": "目标消息不存在"}
                 self._invalidate_followup_suggestions(target_session)
-                if self._message_queues.pop(target_session, None):
+                dropped = self._message_queues.pop(target_session, None)
+                if dropped:
+                    self._cancel_dropped_automation_runs(dropped, "编辑历史消息清理排队")
                     self._emit_message_queue_snapshot(target_session)
                 try:
                     from core.llm_dialects import mark_deepseek_generation_rotation
@@ -8764,7 +9167,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     store,
                     on_event=on_event,
                     cancel_event=cancel_event,
-                    run_check=executor.run_check,
+                    run_check=getattr(executor, "run_check_result", executor.run_check),
                 )
             except Exception as exc:
                 logger.exception("目标循环异常退出")
@@ -8788,6 +9191,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         try:
             if self._shutting_down:
                 return {"ok": False, "msg": "应用正在退出"}
+            if getattr(self, "_migration_quiesced", False):
+                return {"ok": False, "msg": "正在准备迁移用户数据，已暂停发送新任务"}
             clean_text = str(text or "").strip()
             attach_list = [str(p) for p in (attachments or []) if str(p).strip()]
             if not clean_text and not attach_list:
@@ -9011,6 +9416,17 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     return
                 entry = queue.pop(0)
                 automation_run_id = str(entry.get("automation_run_id") or "")
+                builtin_archive_task = entry.get("automation_archive_task")
+                if automation_run_id and isinstance(builtin_archive_task, dict):
+                    try:
+                        self._automation_storage.mark_run_running(automation_run_id)
+                    except Exception:
+                        logger.exception("补发内置归档运行置 running 失败")
+                    self._emit_message_queue_snapshot(session_name)
+                    self._spawn_builtin_archive_worker(
+                        builtin_archive_task, automation_run_id, session_name
+                    )
+                    return
                 secretary_notify_session = str(
                     entry.get("secretary_dispatch_notify_session") or ""
                 )
@@ -9051,9 +9467,15 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                             ),
                         } if secretary_notify_session else None,
                     )
-                except Exception:
+                except Exception as exc:
                     logger.exception("补发排队消息失败")
-                    queue.insert(0, entry)
+                    if automation_run_id:
+                        self._cancel_dropped_automation_runs(
+                            [entry], f"补发排队运行失败: {exc}"[:200]
+                        )
+                    else:
+                        queue.insert(0, entry)
+                    self._emit_message_queue_snapshot(session_name)
                     return
                 if automation_run_id:
                     try:
@@ -9186,7 +9608,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         }
         with self._turn_start_lock:
             if self._is_turn_active(target_session):
-                self._message_queues.setdefault(target_session, []).append({
+                queued_item = {
                     "id": f"q_{uuid.uuid4().hex[:8]}",
                     "text": str(task.get("prompt") or ""),
                     "display_text": display_text,
@@ -9199,13 +9621,19 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     "automation_notify_success": automation_context["notify_on_success"],
                     "pending_workdir": pending_workdir,
                     "automation_model_id": task_model_id,
-                })
+                }
+                if isinstance(task.get("archive_policy"), dict):
+                    queued_item["automation_archive_task"] = dict(task)
+                self._message_queues.setdefault(target_session, []).append(queued_item)
                 self._emit_message_queue_snapshot(target_session)
                 return
             try:
                 self._automation_storage.mark_run_running(run_id)
             except Exception:
                 logger.exception("自动化运行置 running 失败")
+            if isinstance(task.get("archive_policy"), dict):
+                self._spawn_builtin_archive_worker(dict(task), run_id, target_session)
+                return
             try:
                 self._spawn_turn_worker(
                     str(task.get("prompt") or ""),
@@ -9225,6 +9653,349 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     )
                 except Exception:
                     logger.exception("自动化运行错误终态写入失败")
+
+    def _cancel_dropped_automation_runs(
+        self,
+        entries: Optional[List[Dict[str, Any]]],
+        reason: str = "排队运行已取消",
+    ) -> None:
+        storage = getattr(self, "_automation_storage", None)
+        if storage is None or not entries:
+            return
+        for entry in entries:
+            run_id = str((entry or {}).get("automation_run_id") or "").strip()
+            if run_id:
+                try:
+                    storage.finish_run(run_id, "cancelled", reason[:500])
+                except Exception:
+                    logger.debug("收口排队自动化运行 %s 失败", run_id, exc_info=True)
+
+    def _spawn_builtin_archive_worker(
+        self,
+        task: Dict[str, Any],
+        run_id: str,
+        target_session: str,
+    ) -> None:
+        """Spawn a tracked builtin archive worker sharing cancel & queue-drain invariants."""
+        cancel_event = threading.Event()
+        self._cancel_events[target_session] = cancel_event
+        worker = threading.Thread(
+            target=self._execute_builtin_archive_run,
+            args=(task, run_id, target_session),
+            kwargs={"cancel_event": cancel_event},
+            daemon=True,
+            name=f"builtin-archive-{run_id[:8]}",
+        )
+        self._active_turns[target_session] = worker
+        worker.start()
+
+    def _execute_builtin_archive_run(
+        self,
+        task: Dict[str, Any],
+        run_id: str,
+        target_session: str,
+        *,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> None:
+        """Execute structured expire-archive policy with full queue-drain and error cleanup."""
+        try:
+            self._execute_builtin_archive_run_inner(
+                task, run_id, target_session, cancel_event=cancel_event
+            )
+        except Exception as exc:
+            logger.exception("内置归档执行异常 run_id=%s", run_id)
+            try:
+                self._automation_storage.finish_run(
+                    run_id,
+                    "error",
+                    f"内置归档异常: {exc}"[:500],
+                    outcome="failed",
+                    outcome_summary=None,
+                )
+            except Exception:
+                logger.exception("内置归档异常终态写入失败")
+        finally:
+            turn_id = f"builtin-archive-{run_id}"
+            labels = getattr(self, "_automation_turn_labels", None)
+            if isinstance(labels, dict):
+                labels.pop(turn_id, None)
+            cur_thread = threading.current_thread()
+            with self._turn_start_lock:
+                if self._active_turns.get(target_session) is cur_thread:
+                    self._active_turns.pop(target_session, None)
+                if cancel_event is not None and self._cancel_events.get(target_session) is cancel_event:
+                    self._cancel_events.pop(target_session, None)
+            self._drain_message_queue(target_session)
+
+    def _execute_builtin_archive_run_inner(
+        self,
+        task: Dict[str, Any],
+        run_id: str,
+        target_session: str,
+        *,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> None:
+        """Execute structured expire-archive policy without shell time queries."""
+        from types import SimpleNamespace
+        from core import app_context
+        from core.automation.archive_policy import (
+            archive_cutoff,
+            is_eligible,
+            normalize_archive_policy,
+            parse_timestamp,
+        )
+        from core.automation.outcome import format_run_completion_notice
+        from core.permission_terminal import authorize_tool_call
+
+        task_name = str(task.get("name") or "内置归档")
+        perm_mode = str(task.get("permission_mode") or "confirm")
+        notify_success = bool(task.get("notify_on_success"))
+        policy, policy_errors = normalize_archive_policy(task.get("archive_policy"))
+        if policy is None or policy_errors:
+            err_msg = "；".join(policy_errors) or "内置归档配置无效"
+            self._automation_storage.finish_run(
+                run_id, "error", err_msg[:500], outcome="failed", outcome_summary=None
+            )
+            return
+
+        run_row = self._automation_storage.get_run(run_id)
+        started_dt = parse_timestamp((run_row or {}).get("started_at"))
+        if started_dt is None:
+            summary = {
+                "v": 1,
+                "visible": 0,
+                "total": 0,
+                "matched": 0,
+                "archived": 0,
+                "skipped": 0,
+                "failed": 0,
+                "truncated": False,
+                "scope": policy["scope"],
+                "reason": "invalid_time_source",
+                "codes": ["invalid_time_source"],
+            }
+            self._automation_storage.finish_run(
+                run_id,
+                "completed",
+                "",
+                outcome="blocked",
+                outcome_summary=json.dumps(summary, ensure_ascii=False, separators=(",", ":")),
+            )
+            return
+
+        cutoff = archive_cutoff(started_dt, days=policy["days"])
+        scanned: List[Dict[str, Any]] = []
+        total = 0
+        truncated = False
+        cancelled = bool(
+            (cancel_event is not None and cancel_event.is_set()) or self._shutting_down
+        )
+        cursor: Optional[str] = None
+        if not cancelled:
+            if policy["scope"] == "visible_page":
+                page = self._memory.list_sessions_page(
+                    limit=200,
+                    include_archived=False,
+                    exclude_session=target_session,
+                )
+                scanned.extend(page["sessions"])
+                total = int(page["total"])
+                truncated = bool(page["has_more"])
+            else:
+                while True:
+                    if (cancel_event is not None and cancel_event.is_set()) or self._shutting_down:
+                        cancelled = True
+                        break
+                    page = self._memory.list_sessions_page(
+                        cursor=cursor,
+                        limit=200,
+                        include_archived=False,
+                        exclude_session=target_session,
+                    )
+                    scanned.extend(page["sessions"])
+                    total = int(page["total"])
+                    if not page["has_more"]:
+                        break
+                    cursor = page["next_cursor"]
+
+        visible = len(scanned)
+        candidates = [
+            row for row in scanned
+            if is_eligible(row, current=target_session, cutoff=cutoff)
+        ]
+        matched = len(candidates)
+
+        if cancelled:
+            summary_json = json.dumps(
+                {
+                    "v": 1,
+                    "visible": visible,
+                    "total": total,
+                    "matched": matched,
+                    "archived": 0,
+                    "skipped": 0,
+                    "failed": 0,
+                    "truncated": truncated,
+                    "scope": policy["scope"],
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            self._automation_storage.finish_run(
+                run_id, "cancelled", "任务已取消", outcome=None, outcome_summary=summary_json
+            )
+            return
+
+        if not policy["confirmed"]:
+            summary = {
+                "v": 1,
+                "visible": visible,
+                "total": total,
+                "matched": matched,
+                "archived": 0,
+                "skipped": 0,
+                "failed": 0,
+                "truncated": truncated,
+                "scope": policy["scope"],
+                "reason": "preview_only",
+            }
+            self._automation_storage.finish_run(
+                run_id,
+                "completed",
+                "",
+                outcome="verified",
+                outcome_summary=json.dumps(summary, ensure_ascii=False, separators=(",", ":")),
+            )
+            if notify_success:
+                self.emit_event("notice", {
+                    "message": format_run_completion_notice(
+                        task_name=task_name,
+                        final_status="completed",
+                        outcome="verified",
+                    ),
+                    "session_name": target_session,
+                })
+            return
+
+        turn_id = f"builtin-archive-{run_id}"
+        labels = getattr(self, "_automation_turn_labels", None)
+        if isinstance(labels, dict):
+            labels[turn_id] = {
+                "run_id": run_id,
+                "task_name": task_name,
+                "session_name": target_session,
+                "permission_mode": perm_mode,
+            }
+        archived = 0
+        skipped = 0
+        failed = 0
+        blocked_code = ""
+        cancelled = False
+        session_spec = None
+        try:
+            import core.llm as _llm
+
+            registry = getattr(_llm, "tool_registry", None)
+            if registry is not None:
+                session_spec = registry.get("session_manage")
+        except Exception:
+            session_spec = None
+        if session_spec is None:
+            session_spec = SimpleNamespace(
+                name="session_manage",
+                read_only=False,
+                mutates_files=False,
+                requires_permission=True,
+            )
+
+        try:
+            with (
+                app_context.thread_session_scope(target_session),
+                app_context.permission_mode_scope(perm_mode),
+                app_context.automation_turn_scope(run_id),
+            ):
+                for row in candidates:
+                    if (cancel_event is not None and cancel_event.is_set()) or self._shutting_down:
+                        cancelled = True
+                        break
+                    auth = authorize_tool_call(
+                        "session_manage",
+                        {"action": "archive", "session": row["name"]},
+                        tool_spec=session_spec,
+                        outside_workspace=False,
+                        permission_owner=turn_id,
+                        parent_turn_id=turn_id,
+                        permission_source="主代理",
+                        cancel_event=cancel_event,
+                    )
+                    if auth.cancelled:
+                        cancelled = True
+                        break
+                    if not auth.allowed:
+                        blocked_code = str(auth.reason or "permission_denied_unknown")
+                        failed += 1
+                        break
+                    if self._is_turn_active(row["name"]):
+                        skipped += 1
+                        continue
+                    ok, _reason = self._memory.archive_session_conditional(
+                        session_id=int(row["id"]),
+                        expected_name=str(row["name"]),
+                        expected_updated_at=str(row["updated_at"]),
+                        cutoff=cutoff,
+                        current_session=target_session,
+                    )
+                    if ok:
+                        archived += 1
+                    else:
+                        skipped += 1
+        finally:
+            if isinstance(labels, dict):
+                labels.pop(turn_id, None)
+
+        summary = {
+            "v": 1,
+            "visible": visible,
+            "total": total,
+            "matched": matched,
+            "archived": archived,
+            "skipped": skipped,
+            "failed": failed,
+            "truncated": truncated,
+            "scope": policy["scope"],
+        }
+        if blocked_code:
+            summary["codes"] = [blocked_code]
+        summary_json = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+        if cancelled:
+            self._automation_storage.finish_run(
+                run_id, "cancelled", "任务已取消", outcome=None, outcome_summary=summary_json
+            )
+            return
+
+        if blocked_code:
+            outcome = "blocked" if archived == 0 else "partial"
+        elif failed > 0:
+            outcome = "failed" if archived == 0 else "partial"
+        else:
+            outcome = "verified"
+
+        self._automation_storage.finish_run(
+            run_id,
+            "completed",
+            "",
+            outcome=outcome,
+            outcome_summary=summary_json,
+        )
+        if notify_success:
+            self.emit_event("notice", {
+                "message": format_run_completion_notice(
+                    task_name=task_name,
+                    final_status="completed",
+                    outcome=outcome,
+                ),
+                "session_name": target_session,
+            })
 
     def _on_automation_run_updated(self, run: dict) -> None:
         try:
@@ -9621,6 +10392,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         try:
             if self._shutting_down:
                 return {"ok": False, "msg": "应用正在退出"}
+            if getattr(self, "_migration_quiesced", False):
+                return {"ok": False, "msg": "正在准备迁移用户数据，已暂停发送新任务"}
             from core.automation.models import MAX_TASKS, validate_task
 
             raw = dict(task or {})
@@ -9676,6 +10449,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         try:
             if self._shutting_down:
                 return {"ok": False, "msg": "应用正在退出"}
+            if getattr(self, "_migration_quiesced", False):
+                return {"ok": False, "msg": "正在准备迁移用户数据，已暂停发送新任务"}
             task = self._automation_storage.get_task(str(task_id or ""))
             if task is None:
                 return {"ok": False, "msg": "任务不存在"}
@@ -10023,6 +10798,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             message_id = str(message_id or "")
             with self._turn_start_lock:
                 queue = self._message_queues.get(target) or []
+                dropped = [m for m in queue if m.get("id") == message_id]
                 remaining = [m for m in queue if m.get("id") != message_id]
                 removed = len(queue) - len(remaining)
                 if removed:
@@ -10030,6 +10806,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                         self._message_queues[target] = remaining
                     else:
                         self._message_queues.pop(target, None)
+                    self._cancel_dropped_automation_runs(dropped, "用户取消排队消息")
                     self._emit_message_queue_snapshot(target)
             return {"ok": True, "removed": removed}
         except Exception as e:
@@ -10448,9 +11225,12 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             # 鉴权路径（app_context.get_permission_mode）读的是全局值，导致
             # 会话级完整访问（full）在工具调用时不被认可、反复弹确认。这里
             # 把本回合生效档位绑定到线程，回合期间冻结，退出时恢复全局值。
-            _permission_scope = app_context.permission_mode_scope(
+            _effective_turn_mode = (
                 automation_permission_mode
                 or self._effective_permission_mode(session_name)
+            )
+            _permission_scope = app_context.permission_mode_scope(
+                _effective_turn_mode
             )
             _permission_scope.__enter__()
             # 自动化回合标记（G3 防任务自我繁殖）：与权限档位同一生命周期，
@@ -10512,7 +11292,20 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     "run_id": automation_run_id,
                     "task_name": automation_task_name,
                     "session_name": session_name,
+                    "permission_mode": _effective_turn_mode,
                 }
+                try:
+                    from core.automation.outcome import run_outcome_collector
+
+                    run_outcome_collector.begin_run(
+                        run_id=automation_run_id,
+                        turn_id=turn_id,
+                        required_checks=tuple(
+                            (automation_context or {}).get("required_checks") or ()
+                        ),
+                    )
+                except Exception:
+                    logger.debug("初始化自动化验收收集器失败", exc_info=True)
                 try:
                     self._automation_storage.set_run_turn_id(automation_run_id, turn_id)
                 except Exception:
@@ -10737,9 +11530,27 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     "cancelled" if cancelled
                     else ("error" if automation_error else "completed")
                 )
+                from core.automation.outcome import (
+                    format_run_completion_notice,
+                    run_outcome_collector,
+                )
+
+                outcome_snap = run_outcome_collector.finalize(
+                    automation_run_id, turn_id or ""
+                )
+                final_outcome = (
+                    outcome_snap.get("outcome")
+                    if final_status == "completed"
+                    else None
+                )
+                final_outcome_summary = outcome_snap.get("outcome_summary")
                 try:
                     self._automation_storage.finish_run(
-                        automation_run_id, final_status, (automation_error or "")[:500]
+                        automation_run_id,
+                        final_status,
+                        (automation_error or "")[:500],
+                        outcome=final_outcome,
+                        outcome_summary=final_outcome_summary,
                     )
                 except Exception:
                     logger.exception("自动化运行 %s 终态回写失败", automation_run_id)
@@ -10747,22 +11558,16 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     notify_success = (
                         str((automation_context or {}).get("notify_on_success") or "") == "1"
                     )
-                    if final_status == "error":
+                    if final_status in {"error", "cancelled"} or (
+                        final_status == "completed" and notify_success
+                    ):
                         self.emit_event("notice", {
-                            "message": (
-                                f"星轨自动化任务「{automation_task_name}」运行失败："
-                                f"{automation_error[:120]}"
+                            "message": format_run_completion_notice(
+                                task_name=automation_task_name,
+                                final_status=final_status,
+                                outcome=final_outcome,
+                                error=automation_error,
                             ),
-                            "session_name": session_name,
-                        })
-                    elif final_status == "cancelled":
-                        self.emit_event("notice", {
-                            "message": f"星轨自动化任务「{automation_task_name}」运行已取消。",
-                            "session_name": session_name,
-                        })
-                    elif final_status == "completed" and notify_success:
-                        self.emit_event("notice", {
-                            "message": f"星轨自动化任务「{automation_task_name}」运行完成。",
                             "session_name": session_name,
                         })
                 except Exception:
@@ -13077,8 +13882,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 return {"ok": False, "msg": f"未知格式: {fmt}（支持 md / html / json）"}
             exporter, ext = exporters[fmt]
 
+            from core.data_paths import get_data_dir
+
             session_name = self._current_session
-            export_dir = Path.home() / ".ycode" / "exports"
+            export_dir = get_data_dir() / "exports"
             export_dir.mkdir(parents=True, exist_ok=True)
             timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in session_name)

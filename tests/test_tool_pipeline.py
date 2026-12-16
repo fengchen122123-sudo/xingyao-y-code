@@ -62,7 +62,7 @@ def _auto_answer_pipeline_permission(monkeypatch, choice, asked, requests):
     def activate(request):
         asked.append(request.function_name)
         requests.append(request)
-        broker.resolve(request.request_id, choice)
+        broker.resolve(request.request_id, choice, decision_source="human")
 
     broker.set_prompt_handlers(activate, lambda: None)
     monkeypatch.setattr(llm, "permission_broker", broker)
@@ -891,7 +891,8 @@ def test_direct_pipeline_enforces_sandbox_boundary(tmp_path, monkeypatch):
         context,
     )
 
-    assert result["content"] == llm.PERMISSION_DENIED_MESSAGE
+    assert result["content"] == llm.PERMISSION_UNKNOWN_DENIED_MESSAGE
+    assert "用户拒绝" not in result["content"]
 
 
 def test_project_whitelist_cannot_bypass_sandbox_boundary(tmp_path, monkeypatch):

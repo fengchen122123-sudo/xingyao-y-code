@@ -17,9 +17,11 @@ from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
+from core.data_paths import get_data_dir
+
 # ---------- 安装位置 ----------
 # 全部落在用户主目录：安装包装在 Program Files 时那里不可写，只有 home 一定可写。
-RUNTIME_ROOT = Path.home() / ".ycode" / "pet-runtime"
+RUNTIME_ROOT = get_data_dir() / "pet-runtime"
 ELECTRON_ROOT = RUNTIME_ROOT / "electron"
 DIST_DIR = ELECTRON_ROOT / "dist"
 DOWNLOAD_DIR = RUNTIME_ROOT / "download"

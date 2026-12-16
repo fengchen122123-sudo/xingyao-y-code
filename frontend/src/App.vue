@@ -284,6 +284,10 @@
 
     <UpdateModal />
 
+    <DataMigrationNotice />
+
+    <DataMigrationModal />
+
     <SessionSearchModal />
 
     <DisclaimerGate v-if="store.initialized && store.disclaimerNeedsAccept" />
@@ -359,6 +363,8 @@ import ComputerControlBar from './components/ComputerControlBar.vue';
 import GoalBar from './components/GoalBar.vue';
 import ConfirmModal from './components/ConfirmModal.vue';
 import UpdateModal from './components/UpdateModal.vue';
+import DataMigrationNotice from './components/DataMigrationNotice.vue';
+import DataMigrationModal from './components/DataMigrationModal.vue';
 import SessionSearchModal from './components/SessionSearchModal.vue';
 import TaskProgressDialog from './components/TaskProgressDialog.vue';
 import DecisionRecordPopup from './components/DecisionRecordPopup.vue';
@@ -952,6 +958,10 @@ function startInit() {
   if (initStarted) return;
   initStarted = true;
   window.removeEventListener('pywebviewready', onPywebviewReady);
+  if (migrationVisibilityHandler) {
+    document.removeEventListener('visibilitychange', migrationVisibilityHandler);
+    migrationVisibilityHandler = null;
+  }
   if (initPollTimer !== undefined) {
     clearInterval(initPollTimer);
     initPollTimer = undefined;
@@ -991,6 +1001,42 @@ function onGlobalKeydown(e: KeyboardEvent) {
 }
 
 let bgTaskPollTimer: number | undefined;
+let migrationVisibilityHandler: (() => void) | null = null;
+
+async function maybeShowMigrationReminder() {
+  if (!store.initialized || store.disclaimerNeedsAccept || store.guiThemeError) return;
+  if (!store.isLocalDesktopClient()) return;
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+    if (!migrationVisibilityHandler) {
+      migrationVisibilityHandler = () => {
+        if (document.visibilityState === 'visible') {
+          document.removeEventListener('visibilitychange', migrationVisibilityHandler!);
+          migrationVisibilityHandler = null;
+          void maybeShowMigrationReminder();
+        }
+      };
+      document.addEventListener('visibilitychange', migrationVisibilityHandler);
+    }
+    return;
+  }
+  const shown = await store.tryClaimMigrationReminder('main-window');
+  if (shown) {
+    await nextTick();
+    if (store.migrationReminder.visible) {
+      await store.ackMigrationReminder();
+    }
+  }
+}
+
+watch(
+  () => [store.initialized, store.disclaimerNeedsAccept, !!store.guiThemeError] as const,
+  ([init, needsDisclaimer, hasThemeErr]) => {
+    if (init && !needsDisclaimer && !hasThemeErr) {
+      void maybeShowMigrationReminder();
+    }
+  },
+  { immediate: true },
+);
 
 onMounted(() => {
   onViewportResize();
@@ -1021,6 +1067,10 @@ onMounted(() => {
         clearInterval(initPollTimer);
         initPollTimer = undefined;
         window.removeEventListener('pywebviewready', onPywebviewReady);
+  if (migrationVisibilityHandler) {
+    document.removeEventListener('visibilitychange', migrationVisibilityHandler);
+    migrationVisibilityHandler = null;
+  }
         startInit();
       }
     }, 100);
@@ -1037,6 +1087,10 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown);
   window.removeEventListener('focus', onWindowFocusRecalibrateComputer);
   window.removeEventListener('pywebviewready', onPywebviewReady);
+  if (migrationVisibilityHandler) {
+    document.removeEventListener('visibilitychange', migrationVisibilityHandler);
+    migrationVisibilityHandler = null;
+  }
   if (initPollTimer !== undefined) {
     clearInterval(initPollTimer);
     initPollTimer = undefined;

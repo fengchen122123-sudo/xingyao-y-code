@@ -23,8 +23,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: 相对用户主目录的数据库路径片段；实际路径由 :func:`db_path` 展开 ``~``。
-DB_RELATIVE_PATH: str = os.path.join(".ycode", "harness", "rules.db")
+#: 相对用户主目录的数据库路径片段；实际路径由 :func:`db_path` 解析。
+DB_RELATIVE_PATH: str = os.path.join(".xingyaocode", "harness", "rules.db")
 
 #: 规则类型：gate 为阻断型约束，prompt 为提示型约束。
 VALID_KINDS: tuple[str, ...] = ("gate", "prompt")
@@ -74,8 +74,10 @@ _COLUMNS: tuple[str, ...] = (
 
 
 def db_path() -> str:
-    """返回规则库数据库文件的绝对路径（展开 ``~`` 后）。不创建任何东西。"""
-    return os.path.expanduser(os.path.join("~", DB_RELATIVE_PATH))
+    """返回规则库数据库文件的绝对路径（尊重数据目录覆盖）。不创建任何东西。"""
+    from core.data_paths import get_data_dir_str
+
+    return os.path.join(get_data_dir_str(), "harness", "rules.db")
 
 
 def _connect() -> sqlite3.Connection:

@@ -186,9 +186,14 @@ def _preview_payload(preview: Any) -> dict:
 def _action_list() -> str:
     manager = _manager()
     rows = _session_records(manager)
-    rows = sorted(rows, key=lambda row: row.get("updated_at") or "", reverse=True)
+    rows = sorted(
+        rows,
+        key=lambda row: (str(row.get("updated_at") or ""), int(row.get("id") or 0)),
+        reverse=True,
+    )
     items = [
         {
+            "id": int(row.get("id") or 0),
             "name": str(row.get("name") or ""),
             "messages": int(row.get("count") or 0),
             "workdir": row.get("workdir") or "",
@@ -198,8 +203,9 @@ def _action_list() -> str:
         }
         for row in rows[:_LIST_LIMIT]
     ]
-    return _ok(count=len(items), total=len(rows), truncated=len(rows) > len(items),
-               sessions=items)
+    from core.automation.archive_policy import encode_page
+
+    return encode_page(items, total=len(rows), budget=20000)
 
 
 def _action_create(manager, session: str, workdir: str) -> str:
@@ -266,6 +272,12 @@ def _action_delete(manager, session: str) -> str:
 def _action_archive(manager, session: str) -> str:
     name = _require_session(session)
     _require_existing_session(manager, name)
+    from core import app_context
+
+    running_session = str(app_context.get_thread_session() or "").strip()
+    active_session = str(app_context.get_current_session() or "").strip()
+    if name in {running_session, active_session} - {""}:
+        return _fail(f"不能归档当前活跃会话: {name}")
     if not manager.archive_session(name):
         return _fail(f"归档失败: {name}")
     return _ok(session=name, archived=True)

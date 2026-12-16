@@ -350,7 +350,9 @@ def _dangerous_powershell_delete(segment, *, workdir=None, home=None):
     return recursive and forceful and (root_target or protected_target)
 
 
-_PROTECTED_SELF_PROCESS_NAMES = frozenset({"y-code", "ycode", "xingyaocode"})
+_PROTECTED_SELF_PROCESS_NAMES = frozenset(
+    {"y-code", "ycode", "xingyaocode", "xingyaocode-desktop"}
+)
 
 
 def _normalize_process_name(raw: str) -> str:

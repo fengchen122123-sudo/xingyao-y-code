@@ -7,13 +7,14 @@ import ycode_uninstall
 from ycode_uninstall import detect_scope_for_install, run_uninstall
 
 
-def _fake_install_dir(tmp_path):
+def _fake_install_dir(tmp_path, *, exe_name="XingYaoCode-Desktop.exe"):
     install_dir = tmp_path / "installed"
     (install_dir / "_internal" / "frontend").mkdir(parents=True)
     (install_dir / "cli").mkdir(parents=True)
     (install_dir / "tui").mkdir(parents=True)
-    (install_dir / "Y-code.exe").write_text("gui", encoding="utf-8")
-    (install_dir / "ycode.exe").write_text("cli", encoding="utf-8")
+    (install_dir / exe_name).write_text("gui", encoding="utf-8")
+    (install_dir / "xingyaocode.exe").write_text("cli", encoding="utf-8")
+    (install_dir / "ycode.exe").write_text("cli-legacy", encoding="utf-8")
     (install_dir / "ycode_uninstall.exe").write_text("uninst", encoding="utf-8")
     (install_dir / "_internal" / "version.txt").write_text("9.9.9", encoding="utf-8")
     return install_dir
@@ -41,6 +42,7 @@ def patched_env(tmp_path, monkeypatch):
             calls["registry"].append((name, hive)))
     monkeypatch.setattr(
         ycode_uninstall, "get_desktop_dir", lambda: str(tmp_path / "Desktop"))
+    monkeypatch.delenv("XINGYAOCODE_DATA_DIR", raising=False)
     monkeypatch.delenv("YCODE_DATA_DIR", raising=False)
     monkeypatch.setattr(
         ycode_uninstall, "get_common_desktop_dir", lambda: str(tmp_path / "PublicDesktop"))
@@ -56,6 +58,7 @@ def patched_env(tmp_path, monkeypatch):
 
 
 def test_shortcut_names_cover_new_brand_and_legacy():
+    assert "星瑶Code.lnk" in ycode_uninstall.SHORTCUT_NAMES
     assert "星瑶code.lnk" in ycode_uninstall.SHORTCUT_NAMES
     for legacy in ("Y-code.lnk", "Y-code CLI.lnk", "Y-code TUI.lnk"):
         assert legacy in ycode_uninstall.SHORTCUT_NAMES
@@ -63,20 +66,21 @@ def test_shortcut_names_cover_new_brand_and_legacy():
 
 def test_user_scope_uninstall_removes_everything(tmp_path, patched_env):
     install_dir = _fake_install_dir(tmp_path)
-    (tmp_path / "home" / ".ycode").mkdir(parents=True)
+    (tmp_path / "home" / ".xingyaocode").mkdir(parents=True)
     progress_log = []
 
     res = run_uninstall(str(install_dir), scope="user", delete_config=True,
                         log=lambda m: None, progress=progress_log.append)
 
     assert res["deleted_config"] is True
-    assert not (install_dir / "Y-code.exe").exists()
+    assert not (install_dir / "XingYaoCode-Desktop.exe").exists()
+    assert not (install_dir / "xingyaocode.exe").exists()
     assert not (install_dir / "ycode.exe").exists()
     assert not (install_dir / "_internal").exists()
     assert not (install_dir / "cli").exists()
     assert not (install_dir / "tui").exists()
     assert (install_dir / "ycode_uninstall.exe").exists()
-    assert not (tmp_path / "home" / ".ycode").exists()
+    assert not (tmp_path / "home" / ".xingyaocode").exists()
     assert patched_env["user_path"] == [os.path.normpath(str(install_dir))]
     assert patched_env["system_path"] == []
     assert all(hive == winreg.HKEY_CURRENT_USER for _, hive in patched_env["registry"])
@@ -91,13 +95,27 @@ def test_user_scope_uninstall_removes_everything(tmp_path, patched_env):
 
 def test_user_scope_uninstall_keeps_config_by_default(tmp_path, patched_env):
     install_dir = _fake_install_dir(tmp_path)
-    (tmp_path / "home" / ".ycode").mkdir(parents=True)
+    (tmp_path / "home" / ".xingyaocode").mkdir(parents=True)
 
     res = run_uninstall(str(install_dir), scope="user", delete_config=False,
                         log=lambda m: None)
 
     assert res["deleted_config"] is False
-    assert (tmp_path / "home" / ".ycode").exists()
+    assert (tmp_path / "home" / ".xingyaocode").exists()
+
+
+def test_user_scope_uninstall_also_removes_legacy_exe_names(tmp_path, patched_env):
+    install_dir = _fake_install_dir(tmp_path, exe_name="Y-code.exe")
+    (tmp_path / "home" / ".xingyaocode").mkdir(parents=True)
+
+    res = run_uninstall(str(install_dir), scope="user", delete_config=False,
+                        log=lambda m: None)
+
+    assert not (install_dir / "Y-code.exe").exists()
+    assert not (install_dir / "xingyaocode.exe").exists()
+    assert not (install_dir / "ycode.exe").exists()
+    assert res["deleted_config"] is False
+    assert (tmp_path / "home" / ".xingyaocode").exists()
 
 
 def test_machine_scope_uninstall_uses_system_locations(tmp_path, patched_env):

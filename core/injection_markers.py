@@ -58,6 +58,12 @@ SYSTEM_INJECTED_USER_PREFIXES: tuple[str, ...] = (
 )
 
 _HOOK_CONTEXT_HEADER_RE = re.compile(r"^【\S+ hook 追加上下文】")
+_EXTRA_SYSTEM_USER_PREFIXES: tuple[str, ...] = (
+    "你声称已完成验证，但当前版本的检查未通过",
+    "你声称已完成验证，但当前版本的检查未获批准",
+    "【循环纠偏建议】",
+    "【跨压缩交接上下文】",
+)
 
 
 def is_system_injected_user_text(text) -> bool:
@@ -67,6 +73,9 @@ def is_system_injected_user_text(text) -> bool:
     if not stripped:
         return False
     for prefix in SYSTEM_INJECTED_USER_PREFIXES:
+        if stripped.startswith(prefix):
+            return True
+    for prefix in _EXTRA_SYSTEM_USER_PREFIXES:
         if stripped.startswith(prefix):
             return True
     return bool(_HOOK_CONTEXT_HEADER_RE.match(stripped))

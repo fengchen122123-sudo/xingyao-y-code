@@ -16,7 +16,7 @@ sys.stdout.reconfigure(encoding='utf-8')
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Y-code Windows 发布打包流水线（GUI 主安装包 + 可选 CLI 组件）。"
+        description="星瑶Code (XingYaoCode) Windows 发布打包流水线（GUI 主安装包 + 可选 CLI 组件）。"
     )
     parser.add_argument(
         "--skip-frontend", action="store_true",
@@ -29,12 +29,12 @@ def parse_args():
     )
     parser.add_argument(
         "--cli-only", action="store_true",
-        help="只构建 CLI 相关产物 (dist/ycode、Y-code-cli-*.exe)，"
+        help="只构建 CLI 相关产物 (dist/ycode、XingYaoCode-CLI-*.exe)，"
              "跳过体积较大的主安装包 XingYaoCode-*.exe。",
     )
     parser.add_argument(
         "--setup-only", action="store_true",
-        help="只重建 Inno Setup 安装包 (XingYaoCode-*.exe / Y-code-cli-*.exe)："
+        help="只重建 Inno Setup 安装包 (XingYaoCode-*.exe / XingYaoCode-CLI-*.exe)："
              "复用现有 dist/ycode 载荷，适用于只改了打包脚本或向导配置后的快速重建。",
     )
     parser.add_argument(
@@ -459,7 +459,7 @@ def step0_build_frontend(project_dir, args):
         # 目录本身必须存在，否则 PyInstaller 会在 Analysis 阶段直接报错退出。
         os.makedirs(dist_dir, exist_ok=True)
         if not os.path.exists(index_html):
-            print("⚠️ frontend/dist/index.html 不存在，构建出的 GUI 版 (Y-code.exe) 启动后将无法加载界面。")
+            print("⚠️ frontend/dist/index.html 不存在，构建出的 GUI 版 (XingYaoCode-Desktop.exe) 启动后将无法加载界面。")
         return
 
     if os.path.exists(index_html) and not args.rebuild_frontend:
@@ -579,15 +579,21 @@ def find_csc():
 
 
 def build_cli_launcher(project_dir, ycode_dir):
-    print("\n[步骤 1.5/5] 正在编译 CLI 控制台启动器 ycode.exe...")
+    print("\n[步骤 1.5/5] 正在编译 CLI 控制台启动器 xingyaocode.exe (及 ycode.exe 兼容别名)...")
     source = os.path.join(project_dir, "packaging", "ycode_launcher.cs")
-    target = os.path.join(ycode_dir, "ycode.exe")
+    target = os.path.join(ycode_dir, "xingyaocode.exe")
+    alias_target = os.path.join(ycode_dir, "ycode.exe")
+
+    def _sync_alias():
+        if os.path.isfile(target):
+            shutil.copy2(target, alias_target)
 
     def _fallback(reason):
-        gui_exe = os.path.join(ycode_dir, "Y-code.exe")
+        gui_exe = os.path.join(ycode_dir, "XingYaoCode-Desktop.exe")
         shutil.copy2(gui_exe, target)
+        _sync_alias()
         print(f"⚠️ {reason}")
-        print("⚠️ 已回退为“复制 Y-code.exe 作为 ycode.exe”：CLI 将以 GUI 模式启动，")
+        print("⚠️ 已回退为“复制 XingYaoCode-Desktop.exe 作为 xingyaocode.exe / ycode.exe”：CLI 将以 GUI 模式启动，")
         print("   控制台 CLI 模式不可用（安装包体积也会多出约 31MB）。")
 
     if not os.path.isfile(source):
@@ -617,8 +623,9 @@ def build_cli_launcher(project_dir, ycode_dir):
         return target
 
     os.replace(tmp_target, target)
+    _sync_alias()
     size_kb = os.path.getsize(target) / 1024
-    print(f"✅ CLI 启动器编译成功: {target} ({size_kb:.0f} KB)")
+    print(f"✅ CLI 启动器编译成功: {target} + {alias_target} ({size_kb:.0f} KB)")
     if size_kb > 1024:
         print("⚠️ 启动器体积异常（> 1MB），请检查是否误用了回退产物。")
     return target
@@ -653,12 +660,12 @@ def verify_core_bundle_files(ycode_dir):
 
 
 def step1_build_core(pyinstaller_bin, project_dir):
-    print("\n[步骤 1/5] 正在编译核心程序包 (Y-code.exe GUI，CLI 共用同一份载荷)...")
+    print("\n[步骤 1/5] 正在编译核心程序包 (XingYaoCode-Desktop.exe GUI，CLI 共用同一份载荷)...")
     cmd = [pyinstaller_bin, "--clean", "--noconfirm", "ycode.spec"]
     run_checked(cmd, "核心程序包编译")
 
     ycode_dir = os.path.join(project_dir, "dist", "ycode")
-    gui_exe = os.path.join(ycode_dir, "Y-code.exe")
+    gui_exe = os.path.join(ycode_dir, "XingYaoCode-Desktop.exe")
     if not os.path.exists(gui_exe):
         print("❌ 核心程序包生成不完整，缺少 GUI 主程序：")
         print(f"   - {gui_exe}")
@@ -708,18 +715,18 @@ def _ensure_utf8_bom(path):
 
 
 def audit_bundle_cleanliness(ycode_dir):
-    """确认 dist/ycode 不含用户配置文件或 .ycode 运行数据目录。"""
+    """确认 dist/ycode 不含用户配置文件或 .ycode / .xingyaocode 运行数据目录。"""
     forbidden = []
     root_cfg = os.path.join(ycode_dir, "config.json")
     if os.path.exists(root_cfg):
         forbidden.append(root_cfg)
     for root, dirs, _files in os.walk(ycode_dir):
         for d in dirs:
-            if d.lower() == ".ycode":
+            if d.lower() in {".ycode", ".xingyaocode"}:
                 forbidden.append(os.path.join(root, d))
     if forbidden:
         raise RuntimeError(f"核心产物包含禁止携带的用户数据文件: {forbidden}")
-    print("✔ 洁净度检查通过: 核心产物不含用户配置或 .ycode 运行数据。")
+    print("✔ 洁净度检查通过: 核心产物不含用户配置或 .xingyaocode / .ycode 运行数据。")
 
 
 def _load_pil_font(size, *, bold=False):
@@ -853,11 +860,13 @@ def generate_inno_wizard_bitmaps(project_dir, version):
 
 def _clean_old_setups(dist_dir, mode):
     if mode == "cli":
-        patterns = ("Y-code-cli-*.exe", "ycode_cli_setup*.exe")
+        patterns = ("XingYaoCode-CLI-*.exe", "Y-code-cli-*.exe", "ycode_cli_setup*.exe")
     else:
         patterns = ("XingYaoCode-*.exe", "Y-code-[0-9]*.exe", "ycode_setup*.exe")
     for pat in patterns:
         for old in glob.glob(os.path.join(dist_dir, pat)):
+            if mode != "cli" and "-cli-" in os.path.basename(old).lower():
+                continue
             try:
                 os.remove(old)
             except OSError:
@@ -895,7 +904,7 @@ def _verify_inno_included_files(iscc_stdout, required_relpaths=INNO_REQUIRED_BUN
 
 
 def step_build_inno_setup(project_dir, version, *, mode="full"):
-    """使用 Inno Setup 6 编译正式安装包（XingYaoCode-{version}.exe / Y-code-cli-{version}.exe）。"""
+    """使用 Inno Setup 6 编译正式安装包（XingYaoCode-{version}.exe / XingYaoCode-CLI-{version}.exe）。"""
     step_label = "步骤 2/4" if mode == "cli" else "步骤 3/4"
     mode_desc = "CLI 独立安装包" if mode == "cli" else "主安装包 (GUI + 可选 CLI)"
     out_base = versioned_setup_name(
@@ -956,7 +965,7 @@ def versioned_setup_name(base, version):
     if base == "ycode_setup":
         return f"XingYaoCode-{version}"
     if base == "ycode_cli_setup":
-        return f"Y-code-cli-{version}"
+        return f"XingYaoCode-CLI-{version}"
     return f"{base}_v{version}"
 
 
@@ -1145,7 +1154,7 @@ def step4c_make_release_parts(project_dir, version, cli_only):
 
     main_entry = next((e for e in entries if "主安装包" in e[0]), entries[0])
     lines = []
-    lines.append(f"Y-CODE v{version} Gitee Release 附件上传指引")
+    lines.append(f"星瑶Code (XingYaoCode) v{version} Gitee Release 附件上传指引")
     lines.append("=" * 52)
     lines.append("")
     lines.append("1. Gitee 仓库 -> 发布 -> 新建发布，Tag 填 v" + version)
@@ -1205,8 +1214,9 @@ def step4c_make_release_parts(project_dir, version, cli_only):
 def step5_summary(project_dir, cli_only, version):
     print("\n[步骤 4/4] 校验构建产物...")
     rows = [
-        (os.path.join("dist", "ycode", "Y-code.exe"), "GUI 主程序 (窗口版)"),
-        (os.path.join("dist", "ycode", "ycode.exe"), "CLI 主程序 (控制台版)"),
+        (os.path.join("dist", "ycode", "XingYaoCode-Desktop.exe"), "GUI 主程序 (窗口版)"),
+        (os.path.join("dist", "ycode", "xingyaocode.exe"), "CLI 主程序 (控制台版)"),
+        (os.path.join("dist", "ycode", "ycode.exe"), "CLI 兼容别名 (控制台版)"),
         (os.path.join("dist", f"{versioned_setup_name('ycode_cli_setup', version)}.exe"), "CLI 独立安装包 (Inno Setup)"),
     ]
     if not cli_only:

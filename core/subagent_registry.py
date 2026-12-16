@@ -25,7 +25,6 @@ def _log_warning(message, *args):
 def get_agent_search_dirs():
     dirs = []
     seen = set()
-    user_home = os.path.expanduser("~")
 
     def _add(p):
         if not p or not os.path.exists(p):
@@ -36,7 +35,9 @@ def get_agent_search_dirs():
         seen.add(norm)
         dirs.append(p)
 
-    user_dir = os.path.join(user_home, ".ycode", "agents")
+    from core.data_paths import get_data_dir_str
+
+    user_dir = os.path.join(get_data_dir_str(), "agents")
     if not os.path.exists(user_dir):
         try:
             os.makedirs(user_dir, exist_ok=True)

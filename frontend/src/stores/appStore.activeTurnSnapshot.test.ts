@@ -159,6 +159,37 @@ describe('Active turn snapshot restore and streaming continuation', () => {
     expect(last.error_note).toBe('APIError: OpenAIException - 余额不足');
   });
 
+  it('deduplicates identical multi-line diagnostic card across error and turn_error events', () => {
+    const store = useAppStore();
+    store.currentSessionName = 'session_err_dedup';
+    store.messages = [
+      { role: 'user', content: '画一个页面' },
+      { role: 'assistant', content: '我先查看规范', execution_state: 'running' },
+    ];
+    store.running = true;
+    store.runningSessions = ['session_err_dedup'];
+
+    const multiLineMsg = [
+      '【错误诊断】网络连接失败 / 请求超时',
+      '【可能原因】与大模型 API 服务器的网络连接建立失败或中途被对端断开',
+      '【排查建议】请检查网络和代理设置',
+      '【技术明细】Server disconnected',
+    ].join('\n');
+
+    store.handleBridgeEvent(event('error', {
+      session_name: 'session_err_dedup',
+      message: multiLineMsg,
+    }));
+    store.handleBridgeEvent(event('turn_error', {
+      session_name: 'session_err_dedup',
+      message: multiLineMsg,
+    }));
+
+    const last = store.messages.at(-1)!;
+    expect(last.execution_state).toBe('error');
+    expect(last.error_note).toBe(multiLineMsg);
+  });
+
   it('creates placeholder assistant bubble with error_note if turn_error occurs before assistant message exists', () => {
     const store = useAppStore();
     store.currentSessionName = 'session_err_test2';

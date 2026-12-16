@@ -1006,11 +1006,17 @@ class _EscalationProbeBridge:
     def save_automation_task(self, *args, **kwargs):
         return self._probe("save_automation_task", {"ok": True})
 
+    def delete_automation_task(self, *args, **kwargs):
+        return self._probe("delete_automation_task", {"ok": True, "deleted": True})
+
     def set_automation_task_enabled(self, *args, **kwargs):
         return self._probe("set_automation_task_enabled", {"ok": True})
 
     def run_automation_task_now(self, *args, **kwargs):
         return self._probe("run_automation_task_now", {"ok": True})
+
+    def clear_automation_runs(self, *args, **kwargs):
+        return self._probe("clear_automation_runs", {"ok": True})
 
     def toggle_mcp_server(self, *args, **kwargs):
         return self._probe("toggle_mcp_server", {"ok": True})
@@ -1027,8 +1033,10 @@ class _EscalationProbeBridge:
 
 @pytest.mark.parametrize("method,args", [
     ("save_automation_task", [{"name": "t", "prompt": "p", "permission_mode": "full"}]),
+    ("delete_automation_task", ["t1"]),
     ("set_automation_task_enabled", ["t1", True]),
     ("run_automation_task_now", ["t1"]),
+    ("clear_automation_runs", ["t1"]),
 ])
 def test_lan_forbids_automation_escalation_chain(method, args):
     bridge = _EscalationProbeBridge()
@@ -1137,3 +1145,61 @@ def test_lan_allows_adjacent_read_only_methods():
         assert "error" not in result, method
         assert result["ok"] is True, method
     assert calls == ["tasks", "runs", "mcp", "reconnect", "layout", "model", "feishu"]
+
+
+def test_lan_forbids_automation_delete_and_clear_preserves_data_and_desktop_works(tmp_path):
+    from core.automation.storage import AutomationStorage
+    from core.memory import MemoryManager
+
+    manager = MemoryManager(db_path=str(tmp_path / "gui.db"))
+    try:
+        storage = AutomationStorage(manager)
+        task_id = storage.save_task({
+            "name": "daily-check",
+            "trigger_type": "startup",
+            "trigger_config": {},
+            "prompt": "ping",
+        })
+        task = storage.get_task(task_id)
+        assert task is not None
+        run = storage.create_run(task, trigger_kind="manual", status="completed")
+
+        bridge = ApiBridge.__new__(ApiBridge)
+        bridge._automation_storage = storage
+        bridge._automation_engine = type("Engine", (), {"notify_changed": lambda self: None})()
+        bridge._emit_automation_tasks_changed = lambda: None
+        bridge._automation_task_dtos = lambda: storage.list_tasks()
+
+        srv = LanServer(bridge=bridge)
+        fake = _FakeClient()
+        _register_client(srv, fake)
+
+        for method, args in (
+            ("delete_automation_task", [task_id]),
+            ("delete_automation_task", {"task_id": task_id}),
+            ("clear_automation_runs", [task_id]),
+            ("clear_automation_runs", {"task_id": task_id}),
+        ):
+            resp = srv.dispatch_rpc(method, args)
+            assert resp == {"error": {"code": "method_not_allowed"}}
+            srv._route_message(fake, json.dumps({"method": method, "args": args, "id": 99}))
+            wire = json.loads(fake.sent[-1])
+            assert wire == {"id": 99, "error": "method not allowed"}
+
+        # 远程拒绝后，真实数据库中的任务与运行历史毫发无损
+        assert storage.get_task(task_id) is not None
+        runs = storage.list_runs(task_id)
+        assert len(runs) == 1 and runs[0]["id"] == run["id"]
+
+        # 手机端只读查询不受影响
+        assert srv.dispatch_rpc("get_automation_tasks", [])["ok"] is True
+        assert len(srv.dispatch_rpc("get_automation_runs", [task_id])["runs"]) == 1
+
+        # 桌面端本地调用仍可正常清空历史与删除任务
+        assert bridge.clear_automation_runs(task_id)["ok"] is True
+        assert storage.list_runs(task_id) == []
+        del_res = bridge.delete_automation_task(task_id)
+        assert del_res == {"ok": True, "deleted": True}
+        assert storage.get_task(task_id) is None
+    finally:
+        manager.close()

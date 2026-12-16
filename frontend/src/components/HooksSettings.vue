@@ -87,7 +87,7 @@
       <div class="hook-list">
         <div v-if="store.hooks.length === 0" class="hook-empty">
           <div class="he-title">尚未配置钩子</div>
-          <div class="he-desc">新建钩子，以在任务生命周期事件中运行命令。（用户级 ~/.ycode/hooks.json、项目级 .ycode/hooks.json）</div>
+          <div class="he-desc">新建钩子，以在任务生命周期事件中运行命令。（用户级 ~/.xingyaocode/hooks.json、项目级 .ycode/hooks.json）</div>
           <button class="btn primary" data-test="hook-empty-new-btn" @click="openHookCreate">新建钩子</button>
         </div>
         <div v-else-if="filteredHooks.length === 0" class="sub-empty">没有符合筛选条件的钩子</div>

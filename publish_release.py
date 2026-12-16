@@ -577,7 +577,7 @@ def main():
             sys.exit(1)
         print(f"🎉 补传完成，Release {tag} 附件齐全。")
         try:
-            touch_release(token, release_id, tag, f"Y-CODE v{version}", body)
+            touch_release(token, release_id, tag, f"星瑶Code (XingYaoCode) v{version}", body)
             print("✔ 已触碰 Release，latest 指针已刷新")
         except Exception as e:
             print(f"⚠ 触碰 Release 失败（latest 指针可能滞留旧版，可网页端手动编辑一次）：{e}")
@@ -594,7 +594,7 @@ def main():
         print("✔ 旧 Release 已删除")
 
     print(f"\n🚀 创建 Release {tag} ...")
-    release = create_release(token, tag, f"Y-CODE v{version}", body)
+    release = create_release(token, tag, f"星瑶Code (XingYaoCode) v{version}", body)
     release_id = release.get("id")
     if not release_id:
         print(f"❌ 创建失败：{release}")

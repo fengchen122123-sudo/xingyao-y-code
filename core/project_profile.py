@@ -73,11 +73,10 @@ _DRIVE_RE = re.compile(r"^([A-Za-z]):")
 
 
 def _data_dir() -> Path:
-    """数据根目录：``YCODE_DATA_DIR`` 优先，否则 ``~/.ycode``（调用时解析）。"""
-    override = str(os.environ.get("YCODE_DATA_DIR") or "").strip()
-    if override:
-        return Path(override)
-    return Path(os.path.expanduser("~")) / ".ycode"
+    """数据根目录：``XINGYAOCODE_DATA_DIR`` / ``YCODE_DATA_DIR`` 优先，否则 ``~/.xingyaocode``（调用时解析）。"""
+    from core.data_paths import get_data_dir
+
+    return get_data_dir()
 
 
 def projects_root() -> Path:

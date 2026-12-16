@@ -123,3 +123,23 @@ it('loadAutomationRuns 拉取并写入对应任务历史', async () => {
   expect(api.get_automation_runs).toHaveBeenCalledWith('task-1', 50);
   expect(store.automationRuns['task-1']).toHaveLength(1);
 });
+
+it('乱序事件不把已完成运行回退为 running 或 queued，且保留 outcome 字段', () => {
+  const store = useAppStore();
+  store.handleBridgeEvent({
+    type: 'automation_run_updated',
+    data: {
+      run: {
+        ..._run('r-order', 'completed'),
+        outcome: 'verified',
+        outcome_summary: '{"v":1,"visible":159,"total":819,"matched":27,"archived":27,"truncated":true}',
+      },
+    },
+  } as any);
+  store.handleBridgeEvent({
+    type: 'automation_run_updated',
+    data: { run: _run('r-order', 'running') },
+  } as any);
+  expect(store.automationRuns['task-1'][0].status).toBe('completed');
+  expect(store.automationRuns['task-1'][0].outcome).toBe('verified');
+});

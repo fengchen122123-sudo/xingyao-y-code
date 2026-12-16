@@ -765,6 +765,8 @@ def test_sandbox_guard_rejects_unverifiable_path_without_asking(monkeypatch):
 def test_sandbox_guard_toggle_on_auto_approves_outside_paths(tmp_path, monkeypatch):
     import core.llm as llm_mod
     import core.model_manager as mm
+    import core.self_protect as self_protect
+    import core.tools as tools_mod
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -778,14 +780,61 @@ def test_sandbox_guard_toggle_on_auto_approves_outside_paths(tmp_path, monkeypat
         lambda *a, **kw: asked.append(1) or False,
     )
 
+    outside_file = str(tmp_path / "outside.txt")
+    # 1. 旧全局 allow_outside_workspace 开关不再自动放行工作区外路径
+    monkeypatch.setattr(llm_mod.app_context, "get_permission_mode", lambda: "confirm")
+    cm, err = llm_mod._sandbox_outside_guard(
+        "read_file", outside_file,
+        None, "owner", "turn", "主代理", None,
+    )
+    assert cm is None and err is not None and "拒绝" in err
+    assert len(asked) == 1
+
+    # 2. 会话级授权（thread_session_scope("sess-a")）仅放行当前会话，其他会话仍隔离受限
+    asked.clear()
+    tools_mod.set_session_sandbox_bypass(True, session_name="sess-a")
+    try:
+        with llm_mod.app_context.thread_session_scope("sess-a"):
+            for function_name in ("read_file", "write_file", "edit_file", "list_directory"):
+                cm, err = llm_mod._sandbox_outside_guard(
+                    function_name, outside_file,
+                    None, "owner", "turn", "主代理", None,
+                )
+                assert err is None, f"{function_name} 会话级放行开启时不应被拒绝"
+                assert cm is not None, f"{function_name} 会话级放行开启时应获得 bypass 上下文"
+            assert asked == [], "当前会话放行时不应触发权限询问"
+
+        with llm_mod.app_context.thread_session_scope("sess-b"):
+            cm_b, err_b = llm_mod._sandbox_outside_guard(
+                "read_file", outside_file,
+                None, "owner", "turn", "主代理", None,
+            )
+            assert cm_b is None and err_b is not None and "拒绝" in err_b
+            assert len(asked) == 1
+    finally:
+        tools_mod.set_session_sandbox_bypass(False, session_name="sess-a")
+
+    # 3. full 模式放行普通外部路径，但凭据写入与安装目录保护依然生效
+    asked.clear()
+    monkeypatch.setattr(llm_mod.app_context, "get_permission_mode", lambda: "full")
     for function_name in ("read_file", "write_file", "edit_file", "list_directory"):
         cm, err = llm_mod._sandbox_outside_guard(
-            function_name, str(tmp_path / "outside.txt"),
+            function_name, outside_file,
             None, "owner", "turn", "主代理", None,
         )
-        assert err is None, f"{function_name} 开关打开时不应被拒绝"
-        assert cm is not None, f"{function_name} 开关打开时应获得 bypass 上下文"
-    assert asked == [], "开关打开时不应触发权限询问"
+        assert err is None and cm is not None
+    assert asked == []
+
+    monkeypatch.setattr(
+        self_protect, "is_install_path",
+        lambda path: "install_dir" in str(path),
+    )
+    cm_inst, err_inst = llm_mod._sandbox_outside_guard(
+        "read_file", str(tmp_path / "install_dir" / "app.exe"),
+        None, "owner", "turn", "主代理", None,
+    )
+    assert cm_inst is None and err_inst == self_protect.SELF_PROTECT_MESSAGE
+    assert asked == []
 
 
 def test_sandbox_guard_toggle_on_still_asks_credential_writes(tmp_path, monkeypatch):
@@ -1074,11 +1123,19 @@ def test_external_missing_edit_requests_sandbox_access_before_existence_probe(tm
     )
     import os as _os
 
-    monkeypatch.setattr(
-        _os.path,
-        "isfile",
-        lambda path: probes.append(path) or False,
-    )
+    real_isfile = _os.path.isfile
+    target_norm = _os.path.normcase(_os.path.abspath(str(missing)))
+
+    def _guarded_isfile(path):
+        try:
+            if _os.path.normcase(_os.path.abspath(_os.fspath(path))) == target_norm:
+                probes.append(path)
+                return False
+        except (TypeError, ValueError, OSError):
+            pass
+        return real_isfile(path)
+
+    monkeypatch.setattr(_os.path, "isfile", _guarded_isfile)
 
     result = llm_mod._execute_single_tool_call({
         "id": "call-missing-edit",
@@ -1177,8 +1234,16 @@ def test_imom_active_publish_root_reads_store(tmp_path, monkeypatch):
     import os as _os
 
     import core.llm as llm_mod
+    from core import data_paths
 
-    store_dir = tmp_path / ".ycode"
+    # conftest 给整个 pytest 会话设置了 YCODE_DATA_DIR，会优先于默认数据目录；
+    # 这里清掉数据目录相关环境变量并复位运行期激活目录，按默认 ~/.xingyaocode 解析。
+    monkeypatch.delenv("XINGYAOCODE_DATA_DIR", raising=False)
+    monkeypatch.delenv("YCODE_DATA_DIR", raising=False)
+    monkeypatch.delenv("XINGYAOCODE_ACTIVE_DATA_DIR", raising=False)
+    monkeypatch.setattr(data_paths, "_ACTIVE_DATA_DIR", None)
+
+    store_dir = tmp_path / ".xingyaocode"
     store_dir.mkdir()
     (store_dir / "imom_projects.json").write_text(
         _json.dumps({
@@ -1192,8 +1257,10 @@ def test_imom_active_publish_root_reads_store(tmp_path, monkeypatch):
     assert llm_mod._get_imom_active_publish_root() == "/data/publish"
 
 
-def test_plan_mode_still_asks_sandbox_outside_read_access(monkeypatch):
+def test_plan_mode_still_asks_sandbox_outside_read_access(tmp_path, monkeypatch):
+    import config
     import core.llm as llm_mod
+    import core.self_protect as self_protect
 
     monkeypatch.setattr(llm_mod.app_context, "get_permission_mode", lambda: "plan")
     asked = []
@@ -1203,13 +1270,40 @@ def test_plan_mode_still_asks_sandbox_outside_read_access(monkeypatch):
         lambda: (lambda *args, **kwargs: asked.append((args, kwargs)) or True),
     )
 
+    # plan 模式下外部只读允许直接分析，无需弹确认
     assert llm_mod.check_permission_and_ask(
         "sandbox_outside_access", {"path": "/outside", "operation": "read_file"}
     ) is True
-    assert asked == [(('sandbox_outside_access', {
-        "path": "/outside",
-        "operation": "read_file",
-    }), {})]
+    assert asked == []
+
+    # plan 模式下外部写入/修改依然硬拒绝（不弹窗、不放行）
+    for op in ("write_file", "edit_file"):
+        assert llm_mod.check_permission_and_ask(
+            "sandbox_outside_access", {"path": "/outside/secret.txt", "operation": op}
+        ) is False
+    assert asked == []
+
+    # plan 模式下凭据写入同样硬拒绝
+    cred_path = str(tmp_path / "data" / "config.json")
+    monkeypatch.setattr(config, "YCODE_DIR", str(tmp_path / "data"))
+    assert llm_mod.check_permission_and_ask(
+        "sandbox_outside_access", {"path": cred_path, "operation": "write_file"}
+    ) is False
+    assert asked == []
+
+    # plan 模式下自身安装目录读取依然硬拒绝
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(
+        self_protect, "is_install_path",
+        lambda path: "install_dir" in str(path),
+    )
+    cm_inst, err_inst = llm_mod._sandbox_outside_guard(
+        "read_file", str(tmp_path / "install_dir" / "app.exe"),
+        None, "owner", "turn", "主代理", None,
+    )
+    assert cm_inst is None and err_inst == self_protect.SELF_PROTECT_MESSAGE
 
 
 def test_plan_mode_blocks_modifying_tools(monkeypatch):

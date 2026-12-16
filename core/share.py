@@ -13,7 +13,9 @@ def default_export_dir():
 
         return Path(config.YCODE_DIR) / "exports"
     except Exception:
-        return Path.home() / ".ycode" / "exports"
+        from core.data_paths import get_data_dir
+
+        return get_data_dir() / "exports"
 
 
 def _redact_export_text(value):

@@ -83,7 +83,14 @@
             <span class="ap-run-time">{{ r.queued_at }}</span>
             <span class="ap-chip dim">{{ kindLabel(r.trigger_kind) }}</span>
             <span class="ap-chip" :class="statusClass(r.status)">{{ statusLabel(r.status) }}</span>
+            <span
+              v-if="outcomeText(r)"
+              class="ap-chip"
+              :class="outcomeClass(r)"
+              data-test="automation-run-outcome"
+            >{{ outcomeText(r) }}</span>
             <span class="ap-run-dur">{{ durationText(r) }}</span>
+            <span v-if="outcomeScopeText(r)" class="ap-run-scope" data-test="automation-run-scope">{{ outcomeScopeText(r) }}</span>
             <span v-if="r.error" class="ap-run-err">⚠ {{ r.error }}</span>
           </div>
         </div>
@@ -241,6 +248,40 @@
         每次触发都会在目标会话留下完整过程，可按回合撤销。
       </div>
 
+      <div class="ap-row">
+        <span class="ap-unit">内置归档任务</span>
+        <label class="ap-weekday">
+          <input
+            type="checkbox"
+            v-model="form.archiveEnabled"
+            data-test="automation-archive-enabled"
+          /> 归档过期会话（不执行终端时间查询）
+        </label>
+      </div>
+      <div v-if="form.archiveEnabled" class="ap-row" data-test="automation-archive-options">
+        <span class="ap-unit">超过</span>
+        <input
+          v-model.number="form.archiveDays"
+          type="number"
+          min="1"
+          max="3650"
+          data-test="automation-archive-days"
+          style="width:84px"
+        />
+        <span class="ap-unit">天</span>
+        <select v-model="form.archiveScope" data-test="automation-archive-scope" title="归档扫描范围">
+          <option value="visible_page">默认可见页（前 200 条）</option>
+          <option value="all">全量扫描未归档会话</option>
+        </select>
+        <label class="ap-weekday">
+          <input
+            type="checkbox"
+            v-model="form.archiveConfirmed"
+            data-test="automation-archive-confirmed"
+          /> 确认执行归档（未勾选仅预览范围）
+        </label>
+      </div>
+
       <div class="ap-row ap-form-actions">
         <button class="ap-btn" @click="form.show = false">取消</button>
         <button class="ap-btn primary" data-test="automation-save" :disabled="form.saving" @click="onSave">
@@ -309,6 +350,10 @@ const form = reactive({
   permissionMode: 'confirm' as AutomationTaskInfo['permission_mode'],
   missedPolicy: 'run_once' as 'skip' | 'run_once',
   notifyOnSuccess: false,
+  archiveEnabled: false,
+  archiveDays: 3,
+  archiveScope: 'visible_page' as 'visible_page' | 'all',
+  archiveConfirmed: false,
   errors: [] as string[],
 });
 
@@ -363,6 +408,10 @@ function openCreate() {
   form.permissionMode = 'confirm';
   form.missedPolicy = 'run_once';
   form.notifyOnSuccess = false;
+  form.archiveEnabled = false;
+  form.archiveDays = 3;
+  form.archiveScope = 'visible_page';
+  form.archiveConfirmed = false;
   form.errors = [];
   form.show = true;
 }
@@ -394,6 +443,17 @@ function openEdit(t: AutomationTaskInfo) {
   form.permissionMode = t.permission_mode;
   form.missedPolicy = t.missed_run_policy === 'run_once' ? 'run_once' : 'skip';
   form.notifyOnSuccess = !!t.notify_on_success;
+  if (t.archive_policy && t.archive_policy.kind === 'archive_expired_sessions') {
+    form.archiveEnabled = true;
+    form.archiveDays = Number(t.archive_policy.days) || 3;
+    form.archiveScope = t.archive_policy.scope === 'all' ? 'all' : 'visible_page';
+    form.archiveConfirmed = !!t.archive_policy.confirmed;
+  } else {
+    form.archiveEnabled = false;
+    form.archiveDays = 3;
+    form.archiveScope = 'visible_page';
+    form.archiveConfirmed = false;
+  }
   form.errors = [];
   form.show = true;
 }
@@ -467,9 +527,16 @@ async function onSave() {
       return;
     }
   }
+  if (form.archiveEnabled) {
+    const days = Number(form.archiveDays);
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      form.errors = ['归档过期天数必须是 1 到 3650 之间的整数'];
+      return;
+    }
+  }
   form.saving = true;
   try {
-    const res = await store.saveAutomationTask({
+    const payload: Record<string, any> = {
       id: form.id || undefined,
       name: form.name.trim(),
       trigger_type: form.triggerType,
@@ -484,7 +551,18 @@ async function onSave() {
       missed_run_policy: form.missedPolicy,
       notify_on_success: form.notifyOnSuccess,
       enabled: editingEnabled(),
-    });
+    };
+    if (form.archiveEnabled) {
+      payload.archive_policy = {
+        kind: 'archive_expired_sessions',
+        days: Number(form.archiveDays),
+        scope: form.archiveScope,
+        confirmed: !!form.archiveConfirmed,
+      };
+    } else if (form.id) {
+      payload.archive_policy = null;
+    }
+    const res = await store.saveAutomationTask(payload);
     if (res.ok) {
       form.show = false;
     } else {
@@ -577,6 +655,63 @@ function statusClass(status: string): string {
   if (status === 'error') return 'bad';
   if (status === 'running' || status === 'queued') return 'busy';
   return 'dim';
+}
+
+function outcomeText(r: { status?: string; outcome?: string | null }): string {
+  if (r.status !== 'completed') return '';
+  if (r.outcome === undefined || r.outcome === null || r.outcome === '') {
+    return '历史记录（未核验）';
+  }
+  const map: Record<string, string> = {
+    verified: '验收通过',
+    partial: '部分完成',
+    blocked: '关键受阻',
+    failed: '验收未通过',
+    unverified: '已结束，未设置自动验收',
+  };
+  return map[r.outcome] || '未核验';
+}
+
+function outcomeClass(r: { outcome?: string | null }): string {
+  if (r.outcome === 'verified') return 'ok';
+  if (r.outcome === 'failed') return 'bad';
+  if (r.outcome === 'blocked' || r.outcome === 'partial') return 'busy';
+  return 'dim';
+}
+
+function outcomeScopeText(r: { outcome_summary?: string | null }): string {
+  if (!r.outcome_summary) return '';
+  try {
+    const obj = JSON.parse(r.outcome_summary);
+    if (!obj || typeof obj !== 'object') return '';
+    const parts: string[] = [];
+    if (typeof obj.visible === 'number' && typeof obj.total === 'number') {
+      parts.push(`范围 ${obj.visible}/${obj.total}${obj.truncated ? '（部分）' : ''}`);
+    }
+    if (typeof obj.matched === 'number') {
+      parts.push(`匹配 ${obj.matched}`);
+    }
+    if (typeof obj.archived === 'number') {
+      parts.push(`归档 ${obj.archived}`);
+    }
+    if (Array.isArray(obj.codes) && obj.codes.length > 0) {
+      const codeMap: Record<string, string> = {
+        automation_requires_confirmation: '无人值守需确认',
+        headless_requires_confirmation: '无头模式需确认',
+        user_denied: '用户拒绝',
+        invalid_time_source: '时间基准无效',
+      };
+      const labels = obj.codes
+        .map((c: unknown) => codeMap[String(c)] || String(c))
+        .filter(Boolean);
+      if (labels.length > 0) {
+        parts.push(`原因 ${labels.join('、')}`);
+      }
+    }
+    return parts.join(' · ');
+  } catch {
+    return '';
+  }
 }
 
 function durationText(r: { started_at?: string | null; finished_at?: string | null }): string {
@@ -684,9 +819,16 @@ max-width: min(960px, 100%);
 }
 .ap-run-time { font-family: var(--mono); color: var(--text-faint); }
 .ap-run-dur { color: var(--text-faint); }
+.ap-run-scope {
+  font-size: 11px;
+  color: var(--text-dim);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .ap-run-err {
   color: var(--red); font-size: 11px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 420px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .ap-form {
   margin-top: 14px;

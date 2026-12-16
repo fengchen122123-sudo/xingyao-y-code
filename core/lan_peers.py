@@ -30,7 +30,9 @@ _config_lock = threading.Lock()
 
 
 def _peers_file_path() -> str:
-    data_dir = str(getattr(config, "YCODE_DIR", "") or os.path.join(os.path.expanduser("~"), ".ycode"))
+    from core.data_paths import get_data_dir_str
+
+    data_dir = str(getattr(config, "YCODE_DIR", "") or get_data_dir_str())
     return os.path.join(data_dir, "lan_peers.json")
 
 

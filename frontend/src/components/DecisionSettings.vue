@@ -461,7 +461,7 @@
         <div class="setting-row">
           <div class="setting-copy">
             <h3>记录决策审计日志</h3>
-            <p>按天保存在 ~/.ycode/decision_audit/，用于回溯请求摘要、延迟与回退原因。</p>
+            <p>按天保存在 ~/.xingyaocode/decision_audit/，用于回溯请求摘要、延迟与回退原因。</p>
             <p v-if="auditMsg" class="field-hint" :class="{ warn: auditFailed }" data-test="decision-audit-msg">
               {{ auditMsg }}
             </p>

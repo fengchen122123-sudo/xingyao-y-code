@@ -21,7 +21,9 @@ def test_markdown_removes_source_markers_and_keeps_structure():
     assert "`core/llm.py`" not in rendered
 
 
-def test_table_fits_requested_terminal_width():
+def test_table_fits_requested_terminal_width(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("COLUMNS", raising=False)
     markdown = (
         "| 文件 | 职责 |\n"
         "| --- | --- |\n"
@@ -34,6 +36,7 @@ def test_table_fits_requested_terminal_width():
     assert "core/llm.py" in rendered
     assert "模型调用和工具编排" in rendered
     assert max(len(line) for line in lines) <= 48
+    assert max(Text(line).cell_len for line in lines) <= 48
 
 
 def test_invalid_markdown_type_fails_early():

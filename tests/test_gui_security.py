@@ -30,6 +30,12 @@ def test_vite_identity_requires_ycode_marker(monkeypatch):
     )
     assert gui_main._is_ycode_vite_dev_server() is True
 
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda *args, **kwargs: Response(b'<meta name="application-name" content="XingYaoCode">'),
+    )
+    assert gui_main._is_ycode_vite_dev_server() is True
+
 
 def test_file_preview_rejects_path_outside_current_workspace(tmp_path):
     workspace = tmp_path / "workspace"
