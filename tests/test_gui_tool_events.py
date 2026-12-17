@@ -1113,6 +1113,55 @@ def test_computer_event_bridge_established_once_idempotent(fake_controller, monk
     assert instance.drain_js_queue()["type"] == "computer_observation"
 
 
+def test_bridge_forwards_ask_user_arguments_only_in_tool_finish(monkeypatch):
+    ask_args = {"question": "选择哪个方案？", "options": ["方案 A", "方案 B"]}
+    ask_start = {
+        "id": "ask-1",
+        "name": "ask_user",
+        "summary": "等待用户回答：选择哪个方案？",
+        "display": {
+            "category": "other",
+            "action": "等待用户回答",
+            "target": "选择哪个方案？",
+            "command": "",
+            "metrics": {},
+            "error_summary": "",
+            "is_skill": False,
+        },
+    }
+    ask_finish = {
+        **ask_start,
+        "arguments": ask_args,
+        "ok": True,
+        "duration_ms": 4200,
+        "summary": "已获得用户回答：选择哪个方案？",
+        "result": '{"question": "选择哪个方案？", "selected_index": 1, "selected": "方案 B"}',
+        "error": "",
+    }
+    command_finish = {
+        **finish_payload("cmd-1", ok=True, duration_ms=10),
+        "arguments": {"command": "pytest -q"},
+    }
+
+    events = make_events([
+        ("tool_started", ask_start),
+        ("tool_finished", ask_finish),
+        ("tool_started", start_payload("cmd-1")),
+        ("tool_finished", command_finish),
+        ("turn_finished", {}),
+    ])
+
+    emitted = consume_bridge_events(monkeypatch, events)
+
+    starts = {data["id"]: data for kind, data in emitted if kind == "tool_start"}
+    finishes = {data["id"]: data for kind, data in emitted if kind == "tool_finish"}
+    # 仅 ask_user 在 tool_finish 事件里带 arguments，其余工具一律不回传
+    assert "arguments" not in starts["ask-1"]
+    assert finishes["ask-1"]["arguments"] == ask_args
+    assert finishes["ask-1"]["result"] == ask_finish["result"]
+    assert "arguments" not in finishes["cmd-1"]
+
+
 def test_bridge_pause_emits_state_event_to_js_queue(fake_controller, bridge):
     fake_controller.start_run(run_id="run-a")
 

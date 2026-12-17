@@ -1237,6 +1237,8 @@ export interface ToolFinishEventData {
   error?: string;
   duration_ms?: number | null;
   display?: ToolDisplayPayload;
+  /** 仅 ask_user：回传 question/options 供已回答记录渲染 */
+  arguments?: Record<string, unknown>;
 }
 
 export interface DiffReadyEventData {

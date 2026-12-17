@@ -508,6 +508,23 @@ function normalizeHistoryCall(raw: any, toolMessages: Map<string, ChatMessage>):
     }
   }
   const call: ToolExecutionCall = { id: String(raw?.id || ''), name, label };
+  if (name === 'ask_user') {
+    const rawArgs = raw?.function?.arguments;
+    let args: Record<string, unknown> | null = null;
+    if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+      args = rawArgs as Record<string, unknown>;
+    } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
+      try {
+        const parsed = JSON.parse(rawArgs);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          args = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // 参数损坏时忽略：已回答记录仍可仅凭结果 JSON 渲染
+      }
+    }
+    if (args) call.arguments = args;
+  }
   const toolMsg = call.id ? toolMessages.get(call.id) : undefined;
   if (toolMsg) {
     const content = String(toolMsg.content || '');
@@ -1781,6 +1798,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
             label: String(tc.label || tc.name || 'tool'),
             started_at_ms: tc.started_at_ms || Date.now(),
             display: normalizeToolDisplay(tc.display),
+            ...(String(tc.name || '') === 'ask_user' && tc.arguments && typeof tc.arguments === 'object' && !Array.isArray(tc.arguments)
+              ? { arguments: tc.arguments as Record<string, unknown> }
+              : {}),
             result: (tc.summary || tc.result || tc.error) ? {
               ok: !!tc.ok,
               summary: String(tc.summary || ''),
@@ -7091,12 +7111,17 @@ navItems: [] as Array<{ id: number; preview: string }>,
         };
         const id = String(d.id || '');
         const idx = id ? calls.findIndex(c => c.id === id) : -1;
+        const askArgs = String(d.name || '') === 'ask_user'
+          && d.arguments && typeof d.arguments === 'object' && !Array.isArray(d.arguments)
+          ? { arguments: d.arguments as Record<string, unknown> }
+          : {};
         if (idx >= 0) {
           calls[idx] = {
             ...calls[idx],
             name: String(d.name || calls[idx].name),
             label: String(d.label || calls[idx].label),
             result,
+            ...askArgs,
           };
         } else {
           console.error('tool_finish 事件没有匹配的 tool_start，已创建孤儿记录:', d);
@@ -7105,6 +7130,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
             name: String(d.name || 'tool'),
             label: String(d.label || d.name || 'tool'),
             result,
+            ...askArgs,
           });
         }
       } else if (type === 'plan_updated') {

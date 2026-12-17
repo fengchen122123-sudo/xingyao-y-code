@@ -12195,6 +12195,11 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 tool_id = str(data.get("id") or "")
                 name = str(data.get("name") or "tool")
                 label = tool_labels.get(tool_id) or str(data.get("summary") or name)
+                # ask_user 已回答记录需要原始选项列表；仅该工具回传参数，
+                # 其他工具参数一律不进事件/快照（避免扩大 IPC 与快照载荷）。
+                finish_extra = {}
+                if name == "ask_user" and isinstance(data.get("arguments"), dict):
+                    finish_extra["arguments"] = data["arguments"]
                 self.emit_event("tool_finish", {
                     "id": tool_id,
                     "name": name,
@@ -12206,6 +12211,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     "duration_ms": data.get("duration_ms"),
                     "display": dict(data.get("display") or {}),
                     "session_name": session_name,
+                    **finish_extra,
                 })
                 with self._active_turn_lock:
                     snap = self._active_turn_snapshots.get(session_name)
@@ -12220,6 +12226,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                                 "error": str(data.get("error") or ""),
                                 "duration_ms": data.get("duration_ms"),
                                 "display": dict(data.get("display") or {}),
+                                **finish_extra,
                             })
             elif kind == "diff_ready":
                 self.emit_event("diff_ready", {

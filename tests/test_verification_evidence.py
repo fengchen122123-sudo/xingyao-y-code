@@ -589,6 +589,9 @@ def test_verify_nudges_forbid_pasting_raw_output():
     for text in (
         llm_execution.VERIFY_CLAIM_NUDGE_TEXT,
         llm_execution.VERIFY_FAILURE_NUDGE_TEXT,
+        llm_execution.VERIFY_BLOCKED_NUDGE_TEXT,
     ):
-        assert "不要粘贴原始输出" in text
+        assert "不要粘贴原始输出" in text or "请勿重试受阻命令" in text
         assert "贴出原始输出" not in text
+        # 续跑后最终可见输出必须是结论，不能只剩验证摘要
+        assert "最终结论" in text

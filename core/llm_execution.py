@@ -271,15 +271,18 @@ VERIFY_CLAIM_NUDGE_TEXT = (
     "你声称已完成验证，但本回合没有执行任何命令。"
     "请立即用工具真实运行验证，并用一两句话概括验证命令与结果（不要粘贴原始输出）；"
     "若未验证，请如实说明未验证。"
+    "最后请重新完整给出你对用户问题的最终结论，不要只回验证摘要。"
 )
 VERIFY_FAILURE_NUDGE_TEXT = (
     "你声称已完成验证，但当前版本的检查未通过或缺少有效退出码。"
     "请根据真实失败原因修复后重新验证，并用一两句话概括验证命令与结果（不要粘贴原始输出），"
     "或如实说明未通过/未验证项。"
+    "最后请重新完整给出你对用户问题的最终结论，不要只回验证摘要。"
 )
 VERIFY_BLOCKED_NUDGE_TEXT = (
     "你声称已完成验证，但当前版本的检查未获批准或未能执行。"
     "请勿重试受阻命令，如实向用户说明当前未验证或受阻原因。"
+    "最后请重新完整给出你对用户问题的最终结论，不要只回验证摘要。"
 )
 COMMAND_TOOL_NAME_MARKERS = (
     "execute_command",
@@ -332,6 +335,42 @@ def _subagent_counts_as_command_evidence(subagent_type, result_content):
     return payload.get("status") == _SUBAGENT_STATUS_COMPLETED
 
 
+_CLAIM_QUOTE_PAIRS = {
+    "「": "」", "『": "』", "“": "”", "‘": "’", '"': '"', "`": "`",
+}
+_CLAIM_CONDITIONAL_AFTER = ("才", "方", "为准")
+_CLAIM_REQUIREMENT_BEFORE = (
+    "如果", "若", "如要", "如需", "需要", "须", "必须", "只有", "直到", "待",
+    "验收标准", "验收条件", "达标条件",
+)
+_CLAIM_CLAUSE_BREAKS = "。！？；\n，,;.!?：:"
+
+
+def _is_inside_quote_span(text, idx):
+    """判断 idx 是否落在成对引号/反引号包住的片段内（引号内可含标点）。"""
+    stack = []
+    for ch in text[:idx]:
+        if stack and ch == stack[-1]:
+            stack.pop()
+        elif ch in _CLAIM_QUOTE_PAIRS:
+            stack.append(_CLAIM_QUOTE_PAIRS[ch])
+    return bool(stack)
+
+
+def _claim_match_is_non_assertive(text, idx, marker_len):
+    """命中词若只是被引用/举例，或处在条件、验收要求表述里，不构成“声称已验证”。"""
+    if _is_inside_quote_span(text, idx):
+        return True
+    after = text[idx + marker_len:idx + marker_len + 2]
+    if after.startswith(_CLAIM_CONDITIONAL_AFTER):
+        return True
+    clause_start = idx
+    while clause_start > 0 and text[clause_start - 1] not in _CLAIM_CLAUSE_BREAKS:
+        clause_start -= 1
+    lead = text[clause_start:idx]
+    return any(word in lead for word in _CLAIM_REQUIREMENT_BEFORE)
+
+
 def _claims_verification_without_evidence(
     final_text, used_write_tools, used_command_tools
 ):
@@ -351,7 +390,11 @@ def _claims_verification_without_evidence(
                 break
             window = text[max(0, idx - 4):idx]
             following = text[idx + len(marker):idx + len(marker) + 1]
-            if not any(neg in window for neg in CLAIM_NEGATION_PREFIXES) and following != "率":
+            if (
+                not any(neg in window for neg in CLAIM_NEGATION_PREFIXES)
+                and following != "率"
+                and not _claim_match_is_non_assertive(text, idx, len(marker))
+            ):
                 return True
             start = idx + 1
     return False
