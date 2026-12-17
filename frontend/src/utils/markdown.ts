@@ -48,6 +48,7 @@ function fileLinkHtml(path: string): string {
 const MEDIA_SYNTAX_RE = /!\[([^\]]*)\]\(([^)\s]+)\)|\[(?:video|视频)[ \t]*[:：][ \t]*([^\]]*)\]\(([^)\s]+)\)/gi;
 
 const REMOTE_LINK_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+const PLACEHOLDER_TOKEN_RE = /\uE000(CB|IC|FL|L|MD)(\d+)\uE000/g;
 
 function isLocalMediaPath(path: string): boolean {
   const s = (path || '').trim();
@@ -122,11 +123,62 @@ export function renderMarkdownDetailed(
   const PH = '\uE000';
 
   const codeBlocks: string[] = [];
+  const codeBlockTexts: string[] = [];
+  const inlineCodes: string[] = [];
+  const inlineCodeTexts: string[] = [];
   const fileLinks: string[] = [];
+  const fileLinkTexts: string[] = [];
   const links: string[] = [];
+  const mediaItems: string[] = [];
+  const mediaCaptionTexts: string[] = [];
+
+  // 链接文字与媒体 caption 在抽取阶段可能夹带更早生成的占位符（如
+  // [`docs/a.md`](docs/a.md) 里的行内代码占位符）。这里把占位符展开成纯文本，
+  // 供 alt / data-save-name 等纯文本属性使用。
+  const resolvePlaceholdersToText = (s: string): string => s.replace(
+    PLACEHOLDER_TOKEN_RE,
+    (_m, kind, rawIdx) => {
+      const idx = Number(rawIdx);
+      switch (kind) {
+        case 'CB': return codeBlockTexts[idx] ?? '';
+        case 'IC': return inlineCodeTexts[idx] ?? '';
+        case 'FL': return fileLinkTexts[idx] ?? '';
+        case 'MD': return mediaCaptionTexts[idx] ?? '';
+        default: return '';
+      }
+    },
+  );
+
+  // 链接文字需要安全 HTML：行内代码保留 <code> 样式；文件链接占位符降级为
+  // <code>路径</code>（不能嵌套 <a>，否则产生非法 HTML）；其余占位符展开为文本。
+  const resolvePlaceholdersToLabelHtml = (s: string): string => {
+    let out = '';
+    let last = 0;
+    const re = new RegExp(PLACEHOLDER_TOKEN_RE.source, 'g');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(s)) !== null) {
+      out += escapeHtml(s.slice(last, m.index));
+      const idx = Number(m[2]);
+      if (m[1] === 'IC') {
+        out += inlineCodes[idx] ?? '';
+      } else if (m[1] === 'FL') {
+        const path = fileLinkTexts[idx] ?? '';
+        out += path ? `<code>${escapeHtml(path)}</code>` : '';
+      } else if (m[1] === 'CB') {
+        out += escapeHtml(codeBlockTexts[idx] ?? '');
+      } else if (m[1] === 'MD') {
+        out += escapeHtml(mediaCaptionTexts[idx] ?? '');
+      }
+      last = m.index + m[0].length;
+    }
+    out += escapeHtml(s.slice(last));
+    return out;
+  };
+
   text = text.replace(new RegExp(CODE_BLOCK_PATTERN, 'g'), (_, lang, rawCode) => {
     const code = String(rawCode ?? '').replace(/\r\n?/g, '\n');
     const idx = codeBlocks.length;
+    codeBlockTexts.push(code);
     // mermaid 块：renderMarkdown 保持纯同步——这里只产出带缓存 key 的占位
     // 容器 + 隐藏源码（均已转义），SVG 渲染由 mermaidRenderer 在 DOM 挂载后
     // 异步完成（与文件链接后置校验同一模式）。渲染失败时降级显示源码。
@@ -150,15 +202,16 @@ export function renderMarkdownDetailed(
   // 关键约束：[^`\n] 禁止跨行匹配。行内代码语义上属于单行；若允许跨行，
   // 某行的孤立/空反引号（如上游占位符被清理后残留的 ``）会与数行之后的
   // 反引号错误配对，把中间的整张表格/列表吞进一个 <code> 里（2026-08-30 事故）。
-  const inlineCodes: string[] = [];
   text = text.replace(/`([^`\n]+)`/g, (_, code) => {
     if (isLocalFileLink(code, { allowBareFilename: false })) {
       const idx = fileLinks.length;
       fileLinks.push(fileLinkHtml(code));
+      fileLinkTexts.push(code);
       return `${PH}FL${idx}${PH}`;
     }
     const idx = inlineCodes.length;
     inlineCodes.push(`<code>${escapeHtml(code)}</code>`);
+    inlineCodeTexts.push(code);
     return `${PH}IC${idx}${PH}`;
   });
 
@@ -166,10 +219,10 @@ export function renderMarkdownDetailed(
   // 第 3 步被渲染成蓝色链接（图片显示不出来一直就是这个根因）。按出现顺序维护
   // ordinal 与 mediaCtx.items 对齐；无清单（旧消息/迁移前）或 ordinal 越界时退回
   // 文件链接渲染。远程 URL 不是媒体项，原样返回走普通链接管线。
-  const mediaItems: string[] = [];
   let mediaOrdinal = startMediaOrdinal;
   text = text.replace(MEDIA_SYNTAX_RE, (_m, imgCaption, imgPath, vidCaption, vidPath) => {
-    const caption = String(imgCaption ?? vidCaption ?? '').trim();
+    // caption 里的行内代码占位符先展开成纯文本，避免 \uE000IC0\uE000 泄漏进 alt。
+    const caption = resolvePlaceholdersToText(String(imgCaption ?? vidCaption ?? '')).trim();
     const path = String(imgPath ?? vidPath ?? '').trim();
     if (!isLocalMediaPath(path)) return _m;
     const ordinal = mediaOrdinal++;
@@ -177,20 +230,23 @@ export function renderMarkdownDetailed(
     if (!item) {
       const idx = fileLinks.length;
       fileLinks.push(fileLinkHtml(path));
+      fileLinkTexts.push(path);
       return `${PH}FL${idx}${PH}`;
     }
     const idx = mediaItems.length;
+    mediaCaptionTexts[idx] = caption || item.caption || item.source_name || '';
     mediaItems.push(mediaItemHtml(item, caption, ordinal));
     return `${PH}MD${idx}${PH}`;
   });
 
   text = text.replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, label, url) => {
     const idx = links.length;
+    const labelHtml = resolvePlaceholdersToLabelHtml(String(label));
     if (isLocalFileLink(url)) {
-      links.push(`<a href="#" data-file-link="${escapeHtml(url)}" data-file-local="1">${escapeHtml(label)}</a>`);
+      links.push(`<a href="#" data-file-link="${escapeHtml(url)}" data-file-local="1">${labelHtml}</a>`);
     } else {
       const safeHref = sanitizeHref(url);
-      links.push(`<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`);
+      links.push(`<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`);
     }
     return `${PH}L${idx}${PH}`;
   });
@@ -200,6 +256,7 @@ export function renderMarkdownDetailed(
     if (!isLocalFileLink(m)) return m;
     const idx = fileLinks.length;
     fileLinks.push(fileLinkHtml(m));
+    fileLinkTexts.push(m);
     return `${PH}FL${idx}${PH}`;
   });
 
@@ -312,6 +369,9 @@ export function renderMarkdownDetailed(
   mediaItems.forEach((mi, idx) => {
     html = html.replace(`${PH}MD${idx}${PH}`, () => mi);
   });
+
+  // 兜底：任何仍未展开的内部占位符都不能以 \uE000FL0\uE000 这类方框乱码出现在界面。
+  html = html.replace(/\uE000(?:CB|IC|FL|L|MD)\d+\uE000/g, '');
 
   return { html, mediaCount: mediaOrdinal - startMediaOrdinal };
 }
