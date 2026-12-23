@@ -1200,3 +1200,54 @@ def test_active_writer_detects_pet_pid_json_and_plain_int(tmp_path, monkeypatch)
     reason_int = data_migration._detect_active_legacy_writer(legacy, check_host_processes=False)
     assert "43210" in reason_int
 
+
+def test_staging_name_regex_supports_legacy_and_short_formats():
+    assert data_migration._STAGING_NAME_RE.match(".xingyaocode.migrating-0123456789abcdef-12345678")
+    assert data_migration._STAGING_NAME_RE.match(".xy-mig-0123456789ab-123456")
+    assert not data_migration._STAGING_NAME_RE.match("../outside")
+    assert not data_migration._STAGING_NAME_RE.match(".xy-mig-BAD")
+
+
+def test_long_path_file_migrates_cleanly_over_max_path(tmp_path):
+    home = tmp_path / "home"
+    legacy = home / ".ycode"
+    legacy.mkdir(parents=True)
+    (legacy / "config.json").write_text('{"providers": []}', encoding="utf-8")
+
+    # 构造绝对路径 > 280 字符（在 Windows MAX_PATH=260 下普通 API 会报 WinError 3）
+    nested_parts = [
+        "skills",
+        "baoyu-post-to-wechat",
+        "node_modules",
+        "@jimp",
+        "plugin-print",
+        "src",
+        "__image_snapshots__",
+    ]
+    long_dir = legacy.joinpath(*nested_parts)
+    long_name = (
+        "index-node-test-ts-write-text-over-image-middle-align-text-when-passing-"
+        "object-with-alignment-y-can-offset-y-extra-padding-1-snap.png"
+    )
+    src_file = long_dir / long_name
+    while len(str(src_file)) < 285:
+        nested_parts.append("deep_subdir_segment")
+        long_dir = legacy.joinpath(*nested_parts)
+        src_file = long_dir / long_name
+
+    payload = b"\x89PNG\r\n\x1a\nlong-path-test-payload"
+    src_parent_fs = data_migration._fs_path(src_file.parent)
+    os.makedirs(src_parent_fs, exist_ok=True)
+    with open(data_migration._fs_path(src_file), "wb") as f:
+        f.write(payload)
+
+    outcome = data_migration.run_user_data_migration(home=home, env={})
+    assert outcome.status == "migrated", outcome.detail
+    new_root = home / ".xingyaocode"
+    dst_file = new_root.joinpath(*nested_parts, long_name)
+    dst_fs = data_migration._fs_path(dst_file)
+    assert os.path.isfile(dst_fs)
+    with open(dst_fs, "rb") as f:
+        assert f.read() == payload
+    assert not os.path.lexists(data_migration._fs_path(legacy))
+

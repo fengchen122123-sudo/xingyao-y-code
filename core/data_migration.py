@@ -84,7 +84,9 @@ _PROGRESS_FILENAME = "migration_progress.json"
 _CANCEL_FLAG_FILENAME = "migration_cancel.flag"
 _LOCK_FILENAME = "migration.lock"
 _CANDIDATE_MARKER_FILENAME = ".migration_candidate.json"
-_STAGING_NAME_RE = re.compile(r"^\.xingyaocode\.migrating-[0-9a-f]{8,32}-[0-9a-f]{6,16}$")
+_STAGING_NAME_RE = re.compile(
+    r"^(?:\.xingyaocode\.migrating-[0-9a-f]{8,32}-[0-9a-f]{6,16}|\.xy-mig-[0-9a-f]{8,32}-[0-9a-f]{6,16})$"
+)
 
 # ---------------------------------------------------------------------------
 # 已知用户数据白名单（未知文件与用户自定义目录一律保留，绝不自动删除）
@@ -278,15 +280,41 @@ class MigrationOutcome:
 # 基础路径、安全与文件工具
 # ---------------------------------------------------------------------------
 
-def _is_reparse_or_link(path: Path) -> bool:
+def _fs_path(path: Path | str) -> str:
+    """Windows 下转为扩展长度路径（\\\\?\\...），规避 MAX_PATH=260 触发 WinError 3。"""
+    raw = str(path)
+    if sys.platform != "win32":
+        return raw
+    if raw.startswith("\\\\?\\"):
+        return raw
+    abs_p = os.path.abspath(raw)
+    if abs_p.startswith("\\\\?\\"):
+        return abs_p
+    if abs_p.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + abs_p[2:]
+    return "\\\\?\\" + abs_p
+
+
+def _strip_fs_prefix(path: Path | str) -> str:
+    raw = str(path)
+    if sys.platform == "win32":
+        if raw.startswith("\\\\?\\UNC\\"):
+            return "\\\\" + raw[8:]
+        if raw.startswith("\\\\?\\"):
+            return raw[4:]
+    return raw
+
+
+def _is_reparse_or_link(path: Path | str) -> bool:
+    fp = _fs_path(path)
     try:
-        if os.path.islink(path):
+        if os.path.islink(fp):
             return True
         isjunction = getattr(os.path, "isjunction", None)
-        if callable(isjunction) and isjunction(path):
+        if callable(isjunction) and isjunction(fp):
             return True
         if sys.platform == "win32":
-            st = os.lstat(path)
+            st = os.lstat(fp)
             attrs = getattr(st, "st_file_attributes", 0)
             if attrs & 0x0400:  # FILE_ATTRIBUTE_REPARSE_POINT
                 return True
@@ -295,9 +323,9 @@ def _is_reparse_or_link(path: Path) -> bool:
     return False
 
 
-def _has_suspicious_hardlink(path: Path) -> bool:
+def _has_suspicious_hardlink(path: Path | str) -> bool:
     try:
-        st = os.lstat(path)
+        st = os.lstat(_fs_path(path))
         return st.st_nlink > 1
     except OSError:
         return False
@@ -321,7 +349,7 @@ def _safe_child_path(root: Path, rel: str) -> Optional[Path]:
         cur = root
         for part in parts:
             cur = cur / part
-            if os.path.lexists(cur) and _is_reparse_or_link(cur):
+            if os.path.lexists(_fs_path(cur)) and _is_reparse_or_link(cur):
                 return None
         cand_norm = os.path.normcase(os.path.abspath(candidate))
         root_norm = os.path.normcase(os.path.abspath(root_resolved))
@@ -334,9 +362,9 @@ def _safe_child_path(root: Path, rel: str) -> Optional[Path]:
         return None
 
 
-def _sha256_file(path: Path) -> str:
+def _sha256_file(path: Path | str) -> str:
     h = hashlib.sha256()
-    with open(path, "rb") as f:
+    with open(_fs_path(path), "rb") as f:
         while True:
             chunk = f.read(256 * 1024)
             if not chunk:
@@ -345,8 +373,8 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _stat_identity(path: Path) -> dict[str, Any]:
-    st = os.lstat(path)
+def _stat_identity(path: Path | str) -> dict[str, Any]:
+    st = os.lstat(_fs_path(path))
     return {
         "size": int(st.st_size),
         "mtime_ns": int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))),
@@ -374,12 +402,14 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
 
 
 def _copy_file_preserving(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
+    src_fs = _fs_path(src)
+    dst_fs = _fs_path(dst)
+    os.makedirs(_fs_path(dst.parent), exist_ok=True)
+    shutil.copy2(src_fs, dst_fs)
     if os.name == "posix":
         try:
-            mode = os.lstat(src).st_mode & 0o777
-            os.chmod(dst, mode)
+            mode = os.lstat(src_fs).st_mode & 0o777
+            os.chmod(dst_fs, mode)
         except OSError:
             pass
 
@@ -402,9 +432,10 @@ def _sqlite_ro_uri(db_path: Path) -> str:
     return f"{db_path.resolve().as_uri()}?mode=ro"
 
 
-def _is_file_open_elsewhere(path: Path) -> bool:
+def _is_file_open_elsewhere(path: Path | str) -> bool:
     """Windows 下零修改探测文件是否正被其他进程以共享冲突模式打开。"""
-    if sys.platform != "win32" or not path.is_file() or _is_reparse_or_link(path):
+    fp = _fs_path(path)
+    if sys.platform != "win32" or not os.path.isfile(fp) or _is_reparse_or_link(fp):
         return False
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -414,7 +445,7 @@ def _is_file_open_elsewhere(path: Path) -> bool:
         INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
         kernel32.CreateFileW.restype = ctypes.c_void_p
         handle = kernel32.CreateFileW(
-            str(path),
+            fp,
             GENERIC_READ,
             0,
             None,
@@ -440,7 +471,7 @@ def _is_db_group_busy(root: Path, db_rel: str) -> bool:
 
 
 def _file_fingerprint(path: Path) -> Optional[dict[str, Any]]:
-    if not os.path.lexists(path):
+    if not os.path.lexists(_fs_path(path)):
         return None
     if _is_reparse_or_link(path):
         raise RuntimeError(f"检测到符号链接或重解析点: {path.name}")
@@ -512,7 +543,7 @@ def _detect_source_drift(
 
     for rel, meta in files_manifest.items():
         src = _safe_child_path(legacy_root, rel)
-        if src is None or not os.path.lexists(src) or _is_reparse_or_link(src):
+        if src is None or not os.path.lexists(_fs_path(src)) or _is_reparse_or_link(src):
             return f"源文件缺失或变为链接: {rel}"
         try:
             cur_stat = _stat_identity(src)
@@ -833,10 +864,11 @@ def _inventory_legacy_dir(legacy_root: Path) -> tuple[list[str], list[str], list
     total_bytes = 0
 
     try:
-        entries = sorted(os.scandir(legacy_root), key=lambda e: e.name)
+        entries = sorted(os.scandir(_fs_path(legacy_root)), key=lambda e: e.name)
     except OSError as exc:
         raise RuntimeError(f"无法读取旧数据目录: {exc}") from exc
 
+    legacy_root_clean = _strip_fs_prefix(legacy_root)
     for entry in entries:
         name = entry.name
         child = legacy_root / name
@@ -848,12 +880,13 @@ def _inventory_legacy_dir(legacy_root: Path) -> tuple[list[str], list[str], list
             if name not in _KNOWN_TOP_DIRS:
                 skipped.append(name)
                 continue
-            for root_str, dirnames, filenames in os.walk(child, followlinks=False):
-                root_path = Path(root_str)
+            for root_str, dirnames, filenames in os.walk(_fs_path(child), followlinks=False):
+                root_clean = _strip_fs_prefix(root_str)
+                root_path = Path(root_clean)
                 kept_dirs: list[str] = []
                 for dname in sorted(dirnames):
                     dpath = root_path / dname
-                    rel_d = _normalize_rel(os.path.relpath(dpath, legacy_root))
+                    rel_d = _normalize_rel(os.path.relpath(dpath, legacy_root_clean))
                     if _is_reparse_or_link(dpath):
                         skipped.append(rel_d)
                     else:
@@ -862,21 +895,22 @@ def _inventory_legacy_dir(legacy_root: Path) -> tuple[list[str], list[str], list
 
                 for fname in sorted(filenames):
                     fpath = root_path / fname
-                    rel_f = _normalize_rel(os.path.relpath(fpath, legacy_root))
-                    if _is_reparse_or_link(fpath) or _has_suspicious_hardlink(fpath):
+                    fpath_fs = _fs_path(fpath)
+                    rel_f = _normalize_rel(os.path.relpath(fpath, legacy_root_clean))
+                    if _is_reparse_or_link(fpath_fs) or _has_suspicious_hardlink(fpath_fs):
                         skipped.append(rel_f)
                         continue
                     if rel_f in _KNOWN_SQLITE_DBS:
                         db_rels.append(rel_f)
                         try:
-                            total_bytes += os.lstat(fpath).st_size
+                            total_bytes += os.lstat(fpath_fs).st_size
                         except OSError:
                             pass
                         for suf in _SQLITE_SIDECAR_SUFFIXES:
-                            sc = Path(str(fpath) + suf)
-                            if sc.exists():
+                            sc_fs = _fs_path(str(fpath) + suf)
+                            if os.path.lexists(sc_fs):
                                 try:
-                                    total_bytes += os.lstat(sc).st_size
+                                    total_bytes += os.lstat(sc_fs).st_size
                                 except OSError:
                                     pass
                         continue
@@ -884,7 +918,7 @@ def _inventory_legacy_dir(legacy_root: Path) -> tuple[list[str], list[str], list
                         continue
                     file_rels.append(rel_f)
                     try:
-                        total_bytes += os.lstat(fpath).st_size
+                        total_bytes += os.lstat(fpath_fs).st_size
                     except OSError:
                         pass
             continue
@@ -1596,13 +1630,15 @@ def _verify_committed_target_integrity(
         if _safe_child_path(legacy_root, rel) is None:
             continue
         dst = _safe_child_path(new_root, rel)
-        if dst is None or _is_reparse_or_link(dst) or not dst.is_file():
+        dst_fs = _fs_path(dst) if dst is not None else ""
+        if dst is None or _is_reparse_or_link(dst_fs) or not os.path.isfile(dst_fs):
             return False, f"目标文件缺失: {rel}"
         try:
             if rel in _json_verify_names:
-                json.loads(dst.read_text(encoding="utf-8"))
+                with open(dst_fs, "r", encoding="utf-8") as f:
+                    json.loads(f.read())
             else:
-                with open(dst, "rb") as f:
+                with open(dst_fs, "rb") as f:
                     f.read(1)
         except Exception as exc:
             return False, f"目标文件不可读或损坏 ({rel}): {exc}"
@@ -1617,15 +1653,15 @@ def _verify_committed_target_integrity(
 def _remove_empty_dirs_bottom_up(root: Path, allowed_subdirs: set[str]) -> None:
     for rel_dir in sorted(allowed_subdirs, key=lambda s: s.count("/"), reverse=True):
         d = _safe_child_path(root, rel_dir)
-        if d is None or not d.is_dir() or _is_reparse_or_link(d):
+        if d is None or not os.path.isdir(_fs_path(d)) or _is_reparse_or_link(d):
             continue
         try:
-            os.rmdir(d)
+            os.rmdir(_fs_path(d))
         except OSError:
             pass
     try:
-        if root.is_dir() and not _is_reparse_or_link(root):
-            os.rmdir(root)
+        if os.path.isdir(_fs_path(root)) and not _is_reparse_or_link(root):
+            os.rmdir(_fs_path(root))
     except OSError:
         pass
 
@@ -1649,18 +1685,19 @@ def _cleanup_manifest_items(
         src = _safe_child_path(legacy_root, rel)
         if src is None:
             continue
-        if not os.path.lexists(src):
+        src_fs = _fs_path(src)
+        if not os.path.lexists(src_fs):
             continue
-        if _is_reparse_or_link(src) or _has_suspicious_hardlink(src):
+        if _is_reparse_or_link(src_fs) or _has_suspicious_hardlink(src_fs):
             continue
         try:
-            cur_stat = _stat_identity(src)
+            cur_stat = _stat_identity(src_fs)
             exp_stat = meta.get("stat") or {}
-            if cur_stat.get("size") != exp_stat.get("size") or _sha256_file(src) != meta.get("sha256"):
+            if cur_stat.get("size") != exp_stat.get("size") or _sha256_file(src_fs) != meta.get("sha256"):
                 # 文件内容已被用户/外部进程改写：保留，不误删
                 modified_items.append(rel)
                 continue
-            os.remove(src)
+            os.remove(src_fs)
         except OSError:
             remaining_files.append(rel)
 
@@ -1781,9 +1818,12 @@ def _safe_staging_dir(home: Path, staging_name: str) -> Optional[Path]:
 
 
 def _remove_staging_dir(staging_dir: Optional[Path]) -> None:
-    if staging_dir is None or not staging_dir.exists() or _is_reparse_or_link(staging_dir):
+    if staging_dir is None:
         return
-    shutil.rmtree(staging_dir, ignore_errors=True)
+    staging_fs = _fs_path(staging_dir)
+    if not os.path.lexists(staging_fs) or _is_reparse_or_link(staging_fs):
+        return
+    shutil.rmtree(staging_fs, ignore_errors=True)
 
 
 def _read_candidate_marker(target_dir: Path) -> Optional[dict[str, Any]]:
@@ -3056,7 +3096,7 @@ def _run_migration_locked(
 
     tx_id = str(tx_id_override or "").strip() or uuid.uuid4().hex
     staging_marker = uuid.uuid4().hex
-    staging_name = f".xingyaocode.migrating-{tx_id[:16]}-{uuid.uuid4().hex[:8]}"
+    staging_name = f".xy-mig-{tx_id[:12]}-{uuid.uuid4().hex[:6]}"
     staging_dir = base_home / staging_name
 
     state_payload: dict[str, Any] = {
@@ -3245,13 +3285,15 @@ def _run_migration_locked(
         for rel, meta in files_manifest.items():
             _check_cancelled(tx_id)
             dst = _safe_child_path(staging_dir, rel)
-            if dst is None or not dst.is_file():
+            dst_fs = _fs_path(dst) if dst is not None else ""
+            if dst is None or not os.path.isfile(dst_fs):
                 raise RuntimeError(f"暂存文件缺失: {rel}")
             expected_hash = meta.get("staged_sha256") if meta.get("rewritten") else meta.get("sha256")
-            if _sha256_file(dst) != expected_hash:
+            if _sha256_file(dst_fs) != expected_hash:
                 raise RuntimeError(f"暂存文件校验和不一致: {rel}")
             if rel in _json_validate_files:
-                json.loads(dst.read_text(encoding="utf-8"))
+                with open(dst_fs, "r", encoding="utf-8") as _jf:
+                    json.loads(_jf.read())
 
         for db_rel, meta in dbs_manifest.items():
             _check_cancelled(tx_id)
@@ -3514,21 +3556,23 @@ def _count_subtree_files(path: Path) -> tuple[int, int]:
     total_bytes = 0
     if _is_reparse_or_link(path):
         return 0, 0
-    if path.is_file():
+    path_fs = _fs_path(path)
+    if os.path.isfile(path_fs):
         try:
-            return 1, int(os.lstat(path).st_size)
+            return 1, int(os.lstat(path_fs).st_size)
         except OSError:
             return 1, 0
-    for root_str, dirnames, filenames in os.walk(path, followlinks=False):
-        root_p = Path(root_str)
+    for root_str, dirnames, filenames in os.walk(path_fs, followlinks=False):
+        root_p = Path(_strip_fs_prefix(root_str))
         dirnames[:] = [d for d in dirnames if not _is_reparse_or_link(root_p / d)]
         for fname in filenames:
             fp = root_p / fname
-            if _is_reparse_or_link(fp):
+            fp_fs = _fs_path(fp)
+            if _is_reparse_or_link(fp_fs):
                 continue
             files += 1
             try:
-                total_bytes += int(os.lstat(fp).st_size)
+                total_bytes += int(os.lstat(fp_fs).st_size)
             except OSError:
                 pass
     return files, total_bytes
@@ -3594,7 +3638,7 @@ def inspect_legacy_remnants(
             unsafe_items.append({"rel": rel, "reason": "链接或硬链接"})
             return
         try:
-            st = os.lstat(src)
+            st = os.lstat(_fs_path(src))
             sz = int(st.st_size)
         except OSError:
             in_use_items.append({"rel": rel, "reason": "无法读取文件信息"})
@@ -3613,10 +3657,10 @@ def inspect_legacy_remnants(
         if dst is None:
             unsafe_items.append({"rel": rel, "reason": "目标路径不安全"})
             return
-        if not os.path.lexists(dst):
+        if not os.path.lexists(_fs_path(dst)):
             missing_files.append({"rel": rel, "size": sz, "sha256": src_sha})
             return
-        if _is_reparse_or_link(dst) or not dst.is_file():
+        if _is_reparse_or_link(dst) or not os.path.isfile(_fs_path(dst)):
             conflict_files.append({"rel": rel, "size": sz, "reason": "目标路径存在非普通文件"})
             return
         try:
@@ -3649,12 +3693,13 @@ def inspect_legacy_remnants(
                 unknown_items.append({"rel": name, "is_dir": True, "file_count": cnt, "size": b_sz})
                 continue
 
-            for root_str, dirnames, filenames in os.walk(child, followlinks=False):
-                root_p = Path(root_str)
+            for root_str, dirnames, filenames in os.walk(_fs_path(child), followlinks=False):
+                root_p = Path(_strip_fs_prefix(root_str))
+                legacy_clean = _strip_fs_prefix(legacy_root)
                 kept_dirs: list[str] = []
                 for dname in sorted(dirnames):
                     dp = root_p / dname
-                    rel_d = _normalize_rel(os.path.relpath(dp, legacy_root))
+                    rel_d = _normalize_rel(os.path.relpath(dp, legacy_clean))
                     if _is_reparse_or_link(dp):
                         unsafe_items.append({"rel": rel_d, "reason": "符号链接目录"})
                     else:
@@ -3663,10 +3708,10 @@ def inspect_legacy_remnants(
 
                 for fname in sorted(filenames):
                     fp = root_p / fname
-                    rel_f = _normalize_rel(os.path.relpath(fp, legacy_root))
+                    rel_f = _normalize_rel(os.path.relpath(fp, legacy_clean))
                     if rel_f in _KNOWN_SQLITE_DBS:
                         try:
-                            sz = int(os.lstat(fp).st_size)
+                            sz = int(os.lstat(_fs_path(fp)).st_size)
                         except OSError:
                             sz = 0
                         total_bytes += sz
@@ -3822,12 +3867,12 @@ def apply_legacy_remnants_plan(
                 exp_sha = str(item.get("sha256") or "")
                 src = _safe_child_path(legacy_root, rel)
                 dst = _safe_child_path(new_root, rel)
-                if src is None or dst is None or not src.is_file():
+                if src is None or dst is None or not os.path.isfile(_fs_path(src)):
                     continue
                 if _is_reparse_or_link(src) or _has_suspicious_hardlink(src) or _is_file_open_elsewhere(src):
                     still_in_use.append(rel)
                     continue
-                if os.path.lexists(dst):
+                if os.path.lexists(_fs_path(dst)):
                     # 幂等保护：目标已经出现，不再覆盖
                     continue
                 try:
@@ -3838,7 +3883,7 @@ def apply_legacy_remnants_plan(
                     _copy_file_preserving(src, dst)
                     if _sha256_file(dst) != cur_sha:
                         try:
-                            dst.unlink(missing_ok=True)
+                            os.remove(_fs_path(dst))
                         except OSError:
                             pass
                         still_in_use.append(rel)
@@ -3860,7 +3905,7 @@ def apply_legacy_remnants_plan(
                         warnings.extend(w)
 
                     if _sha256_file(src) == cur_sha:
-                        os.remove(src)
+                        os.remove(_fs_path(src))
                         cleaned.append(rel)
                         _track_dir(rel)
                 except OSError:
@@ -3873,14 +3918,14 @@ def apply_legacy_remnants_plan(
                 exp_sha = str(item.get("sha256") or "")
                 src = _safe_child_path(legacy_root, rel)
                 dst = _safe_child_path(new_root, rel)
-                if src is None or dst is None or not src.is_file() or not dst.is_file():
+                if src is None or dst is None or not os.path.isfile(_fs_path(src)) or not os.path.isfile(_fs_path(dst)):
                     continue
                 if _is_reparse_or_link(src) or _has_suspicious_hardlink(src) or _is_file_open_elsewhere(src):
                     still_in_use.append(rel)
                     continue
                 try:
                     if _sha256_file(src) == exp_sha and _sha256_file(dst) == exp_sha:
-                        os.remove(src)
+                        os.remove(_fs_path(src))
                         cleaned.append(rel)
                         _track_dir(rel)
                 except OSError:
@@ -3891,82 +3936,88 @@ def apply_legacy_remnants_plan(
             for grp in plan.get("cache_groups") or []:
                 rel = str(grp.get("rel") or "")
                 src = _safe_child_path(legacy_root, rel)
-                if src is None or not os.path.lexists(src) or _is_reparse_or_link(src):
+                if src is None or not os.path.lexists(_fs_path(src)) or _is_reparse_or_link(src):
                     continue
-                if src.is_file():
+                src_fs = _fs_path(src)
+                if os.path.isfile(src_fs):
                     if _is_file_open_elsewhere(src):
                         still_in_use.append(rel)
                         continue
                     try:
-                        os.remove(src)
+                        os.remove(src_fs)
                         cleaned.append(rel)
                     except OSError:
                         still_in_use.append(rel)
-                elif src.is_dir():
-                    for root_str, dirnames, filenames in os.walk(src, topdown=False, followlinks=False):
-                        root_p = Path(root_str)
+                elif os.path.isdir(src_fs):
+                    legacy_clean = _strip_fs_prefix(legacy_root)
+                    for root_str, dirnames, filenames in os.walk(src_fs, topdown=False, followlinks=False):
+                        root_p = Path(_strip_fs_prefix(root_str))
                         for fname in filenames:
                             fp = root_p / fname
-                            if _is_reparse_or_link(fp) or _has_suspicious_hardlink(fp) or _is_file_open_elsewhere(fp):
-                                still_in_use.append(_normalize_rel(os.path.relpath(fp, legacy_root)))
+                            fp_fs = _fs_path(fp)
+                            if _is_reparse_or_link(fp_fs) or _has_suspicious_hardlink(fp_fs) or _is_file_open_elsewhere(fp_fs):
+                                still_in_use.append(_normalize_rel(os.path.relpath(fp, legacy_clean)))
                                 continue
                             try:
-                                os.remove(fp)
-                                cleaned.append(_normalize_rel(os.path.relpath(fp, legacy_root)))
+                                os.remove(fp_fs)
+                                cleaned.append(_normalize_rel(os.path.relpath(fp, legacy_clean)))
                             except OSError:
-                                still_in_use.append(_normalize_rel(os.path.relpath(fp, legacy_root)))
+                                still_in_use.append(_normalize_rel(os.path.relpath(fp, legacy_clean)))
                         for dname in dirnames:
                             dp = root_p / dname
                             if not _is_reparse_or_link(dp):
                                 try:
-                                    os.rmdir(dp)
+                                    os.rmdir(_fs_path(dp))
                                 except OSError:
                                     pass
                     try:
-                        os.rmdir(src)
+                        os.rmdir(src_fs)
                     except OSError:
                         pass
 
         # 4. 可选：将未知用户文件迁入新目录独立保留区 legacy_preserved/
         if preserve_unknown:
             preserve_root = new_root / "legacy_preserved"
+            legacy_clean = _strip_fs_prefix(legacy_root)
             for item in plan.get("unknown_items") or []:
                 rel = str(item.get("rel") or "")
                 src = _safe_child_path(legacy_root, rel)
-                if src is None or not os.path.lexists(src) or _is_reparse_or_link(src):
+                if src is None or not os.path.lexists(_fs_path(src)) or _is_reparse_or_link(src):
                     continue
-                if src.is_file():
+                src_fs = _fs_path(src)
+                if os.path.isfile(src_fs):
                     dst = _safe_child_path(preserve_root, rel)
-                    if dst is None or os.path.lexists(dst) or _has_suspicious_hardlink(src):
+                    if dst is None or os.path.lexists(_fs_path(dst)) or _has_suspicious_hardlink(src_fs):
                         continue
                     try:
-                        cur_sha = _sha256_file(src)
+                        cur_sha = _sha256_file(src_fs)
                         _copy_file_preserving(src, dst)
                         if _sha256_file(dst) == cur_sha:
                             preserved.append(rel)
-                            if _sha256_file(src) == cur_sha:
-                                os.remove(src)
+                            if _sha256_file(src_fs) == cur_sha:
+                                os.remove(src_fs)
                                 cleaned.append(rel)
                     except OSError:
                         still_in_use.append(rel)
-                elif src.is_dir():
-                    for root_str, dirnames, filenames in os.walk(src, topdown=False, followlinks=False):
-                        root_p = Path(root_str)
+                elif os.path.isdir(src_fs):
+                    for root_str, dirnames, filenames in os.walk(src_fs, topdown=False, followlinks=False):
+                        root_p = Path(_strip_fs_prefix(root_str))
                         for fname in filenames:
                             fp = root_p / fname
-                            if _is_reparse_or_link(fp) or _has_suspicious_hardlink(fp):
+                            fp_fs = _fs_path(fp)
+                            if _is_reparse_or_link(fp_fs) or _has_suspicious_hardlink(fp_fs):
                                 continue
-                            sub_rel = _normalize_rel(os.path.relpath(fp, legacy_root))
+                            sub_rel = _normalize_rel(os.path.relpath(fp, legacy_clean))
                             dst = _safe_child_path(preserve_root, sub_rel)
-                            if dst is None or os.path.lexists(dst):
+                            if dst is None or os.path.lexists(_fs_path(dst)):
                                 continue
                             try:
-                                cur_sha = _sha256_file(fp)
+                                cur_sha = _sha256_file(fp_fs)
                                 _copy_file_preserving(fp, dst)
                                 if _sha256_file(dst) == cur_sha:
                                     preserved.append(sub_rel)
-                                    if _sha256_file(fp) == cur_sha:
-                                        os.remove(fp)
+                                    if _sha256_file(fp_fs) == cur_sha:
+                                        os.remove(fp_fs)
                                         cleaned.append(sub_rel)
                             except OSError:
                                 still_in_use.append(sub_rel)
@@ -3974,11 +4025,11 @@ def apply_legacy_remnants_plan(
                             dp = root_p / dname
                             if not _is_reparse_or_link(dp):
                                 try:
-                                    os.rmdir(dp)
+                                    os.rmdir(_fs_path(dp))
                                 except OSError:
                                     pass
                     try:
-                        os.rmdir(src)
+                        os.rmdir(src_fs)
                     except OSError:
                         pass
 
