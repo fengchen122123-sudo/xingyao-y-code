@@ -126,6 +126,7 @@ def test_system_injected_prefixes_frozen():
         "请汇总所有后台子代理任务的结果并告诉我",
         "有一个后台命令任务执行完毕",
         "远程节点任务已返回结果",
+        "你刚才的回复把工具返回的原始输出整段搬进了正文",
     )
 
 
@@ -137,6 +138,7 @@ def test_all_generation_points_are_registered():
     from core.tools import SubagentManager
 
     assert is_system_injected_user_text(llm._ORCHESTRATION_NUDGE_TEXT) is True
+    assert is_system_injected_user_text(llm.RAW_OUTPUT_ECHO_NUDGE_TEXT) is True
 
     assert is_system_injected_user_text(llm.SLOW_STEP_NUDGE_TEXT) is True
     assert is_system_injected_user_text(llm.SUMMARY_NUDGE_TOOL_DONE_TEXT) is True
@@ -211,6 +213,8 @@ def test_all_generation_points_are_registered():
         "  【循环纠偏建议】换一个方案",
         "【跨压缩交接上下文】\n当前目标：完成迁移。",
         "\n  【跨压缩交接上下文】目标列表",
+        "你刚才的回复把工具返回的原始输出整段搬进了正文（原始日志/JSON/哈希清单/"
+        "字符画或色块图都属于），用户不需要在正文里看到这些内容。",
     ],
 )
 def test_system_injected_user_text_detected(text):

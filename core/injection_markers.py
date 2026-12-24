@@ -55,6 +55,7 @@ SYSTEM_INJECTED_USER_PREFIXES: tuple[str, ...] = (
     BG_SUMMARY_INJECTION_PREFIX,
     BG_COMMAND_SUMMARY_INJECTION_PREFIX,
     LAN_PEER_SUMMARY_INJECTION_PREFIX,
+    "你刚才的回复把工具返回的原始输出整段搬进了正文",
 )
 
 _HOOK_CONTEXT_HEADER_RE = re.compile(r"^【\S+ hook 追加上下文】")

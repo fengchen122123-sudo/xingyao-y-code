@@ -71,6 +71,12 @@ from core.tools import (
 )
 from core.turn_events import TurnEventFactory
 from core.injection_markers import ORCHESTRATION_NUDGE_TEXT as _ORCHESTRATION_NUDGE_TEXT
+from core.raw_output_echo_guard import (
+    RAW_OUTPUT_ECHO_MAX_NUDGES,
+    RAW_OUTPUT_ECHO_NUDGE_TEXT,
+    collect_recent_tool_outputs,
+    detect_raw_output_echo,
+)
 
 # 电脑操控（Task 10，设计 9.3/19）：这里是轻量依赖，不碰键鼠也不碰浏览器；
 # controller 顶层也不反过来 import core.llm，不会循环导入。测试时通过 monkeypatch
@@ -1559,6 +1565,7 @@ def _chat_with_model_generator(
     recent_content_fingerprints = deque(maxlen=_DEGENERATE_WINDOW)
     degenerate_nudge_count = 0
     verify_claim_nudge_count = 0
+    raw_echo_nudge_count = 0
     turn_tool_call_count = 0
     # 本回合是否出现过写入类/命令执行类工具（按工具名累计，只读不写请求）。
     used_write_tools = False
@@ -3173,6 +3180,38 @@ def _chat_with_model_generator(
                     if current_step is not None and turn + 1 < max_turns:
                         current_step.complete()
                     continue
+                # 正文「整段复制工具原始输出」护栏（纯代码层兜底，最多催一次）：
+                # 提示词里已有“不要粘贴命令原始输出”的软约束，但长回合末尾注意力
+                # 稀释时模型仍可能把 stdout/JSON/字符画贴进正文当交付，这里检测到
+                # 就注入一次催促要求改写成简短中文结论后重试。
+                if (
+                    raw_echo_nudge_count < RAW_OUTPUT_ECHO_MAX_NUDGES
+                    and turn + 1 < max_turns
+                    and not (cancel_event is not None and cancel_event.is_set())
+                ):
+                    _recent_tool_outputs = collect_recent_tool_outputs(messages)
+                    _raw_echo_reason = detect_raw_output_echo(
+                        public_content, _recent_tool_outputs
+                    )
+                    if _raw_echo_reason:
+                        raw_echo_nudge_count += 1
+                        _notify_event(event_callback, "notice", {
+                            "message": "检测到正文直接粘贴了工具原始输出，已要求模型改写成简短中文结论。",
+                        })
+                        echo_nudge = {
+                            "role": "user",
+                            "content": RAW_OUTPUT_ECHO_NUDGE_TEXT,
+                        }
+                        messages.append(echo_nudge)
+                        # 催促消息同样需要持久化，否则下一轮重建历史时上下文会缺失
+                        pending_persistence.append(("user", echo_nudge))
+                        flush_persistence()
+                        progress_guard.observe(
+                            _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
+                        )
+                        if current_step is not None and turn + 1 < max_turns:
+                            current_step.complete()
+                        continue
                 if allow_orchestration and parent_session and plan_continue_nudges < 2:
                     try:
                         from core.plan import get_default_plan_manager as _get_plan_for_nudge
