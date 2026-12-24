@@ -486,3 +486,51 @@ def test_blocked_command_reason_unc_allows_unrelated(packaged_install):
     """无关扩展盘符与普通网络共享路径不受安装目录保护影响。"""
     _assert_allowed(r"dir \\?\C:\Users\someone")
     _assert_allowed(r"dir \\server\share\folder")
+
+
+# ---------------------------------------------------------------------------
+# 相对路径展开基准：会话 workdir，不是进程 cwd（GUI 进程 cwd 是安装根）
+# ---------------------------------------------------------------------------
+
+
+def test_blocked_command_reason_relative_path_uses_session_cwd(packaged_install, monkeypatch, tmp_path):
+    """进程 cwd=安装根、命令在项目目录执行时，普通相对 exe 路径不得被误拒。"""
+    project = tmp_path / "workspace"
+    project.mkdir()
+    monkeypatch.setattr(self_protect.os, "getcwd", lambda: str(packaged_install))
+    assert self_protect.blocked_command_reason(
+        r"venv\Scripts\python.exe -m pytest tests -q", cwd=str(project)
+    ) is None
+    assert self_protect.blocked_command_reason(
+        r"Join-Path $goDir 'bin\go.exe'", cwd=str(project)
+    ) is None
+    # cwd 就是安装根时，相对路径指向 _internal 仍要拦
+    assert self_protect.blocked_command_reason(
+        "python _internal/extract.py", cwd=str(packaged_install)
+    ) == self_protect.SELF_PROTECT_COMMAND_MESSAGE
+
+
+def test_is_install_path_relative_base_uses_session_cwd(packaged_install, monkeypatch, tmp_path):
+    """注册表路径/相对路径按会话 workdir 展开，不因进程 cwd 在安装根而被误判。"""
+    project = tmp_path / "workspace"
+    project.mkdir()
+    monkeypatch.setattr(self_protect.os, "getcwd", lambda: str(packaged_install))
+    # windows_registry 的 path 参数是注册表路径，不是文件路径
+    assert self_protect.is_install_path(
+        r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\go.exe",
+        base=str(project),
+    ) is False
+    # 相对路径按 base 展开后确实落进安装根时仍要拦
+    assert self_protect.is_install_path(r"_internal\x.dll", base=str(packaged_install)) is True
+
+
+def test_guard_relative_path_uses_workdir(packaged_install, monkeypatch, tmp_path):
+    """guard 层：进程 cwd=安装根、workdir=项目目录时，普通相对路径不得被拒。"""
+    from core.workspace_context import workspace_scope
+
+    project = tmp_path / "workspace"
+    project.mkdir()
+    monkeypatch.setattr(self_protect.os, "getcwd", lambda: str(packaged_install))
+    with workspace_scope(str(project)):
+        bypass, error, asked = _run_guard("read_file", r"venv\Scripts\python.exe")
+    assert error is None

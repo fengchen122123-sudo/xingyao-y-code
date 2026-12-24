@@ -1072,7 +1072,7 @@ def execute_command(
     try:
         from core.self_protect import blocked_command_reason
 
-        self_protect_reason = blocked_command_reason(command)
+        self_protect_reason = blocked_command_reason(command, cwd=get_workdir())
     except Exception:
         # 安全边界：命令层判定本身失败时保守拒绝（fail-closed），与工作目录层
         # 及 tool_adapters 的路径校验同口径。判定正常返回 None 时不受影响。

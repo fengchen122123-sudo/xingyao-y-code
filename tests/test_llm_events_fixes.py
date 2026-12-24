@@ -827,7 +827,7 @@ def test_sandbox_guard_toggle_on_auto_approves_outside_paths(tmp_path, monkeypat
 
     monkeypatch.setattr(
         self_protect, "is_install_path",
-        lambda path: "install_dir" in str(path),
+        lambda path, base=None: "install_dir" in str(path),
     )
     cm_inst, err_inst = llm_mod._sandbox_outside_guard(
         "read_file", str(tmp_path / "install_dir" / "app.exe"),
@@ -1297,7 +1297,7 @@ def test_plan_mode_still_asks_sandbox_outside_read_access(tmp_path, monkeypatch)
     monkeypatch.chdir(workspace)
     monkeypatch.setattr(
         self_protect, "is_install_path",
-        lambda path: "install_dir" in str(path),
+        lambda path, base=None: "install_dir" in str(path),
     )
     cm_inst, err_inst = llm_mod._sandbox_outside_guard(
         "read_file", str(tmp_path / "install_dir" / "app.exe"),
@@ -1328,7 +1328,8 @@ def test_plan_mode_blocks_modifying_tools(monkeypatch):
     for name, args in (
         ("write_file", {"file_path": "a.txt", "content": "x"}),
         ("edit_file", {"file_path": "a.txt", "old_string": "a", "new_string": "b"}),
-        ("execute_command", {"command": "echo hi"}),
+        # 只读命令（echo）在 plan 模式已按 QUERY 放行，这里用真正的写命令验证拦截
+        ("execute_command", {"command": "mkdir out"}),
     ):
         result = llm_mod._execute_single_tool_call(_tc(name, args))
         assert result["content"] == llm_mod.PLAN_MODE_DENIED_MESSAGE, name

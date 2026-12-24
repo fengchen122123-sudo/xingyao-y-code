@@ -91,10 +91,17 @@ def _win32_long_path(path: str) -> str:
     return path
 
 
-def _normalize_path(value) -> str:
-    """展开 ~ / 相对结构 / 符号链接 / 8.3 短名，再 normpath + normcase。"""
+def _normalize_path(value, base=None) -> str:
+    """展开 ~ / 相对结构 / 符号链接 / 8.3 短名，再 normpath + normcase。
+
+    相对路径按 ``base`` 展开（调用方应传命令/工具实际执行的工作目录）；
+    ``base`` 为 None 时沿用 os.path.realpath 的进程 cwd 语义。不要把进程 cwd
+    当作会话工作目录：GUI 进程 cwd 是安装根，普通相对路径会被误判进安装目录。
+    """
     text = os.fspath(value) if hasattr(value, "__fspath__") else str(value)
     expanded = os.path.expanduser(text)
+    if base is not None and not os.path.isabs(expanded):
+        expanded = os.path.join(os.fspath(base), expanded)
     resolved = os.path.realpath(expanded)
     expanded_long = _win32_long_path(resolved)
     return os.path.normcase(os.path.normpath(expanded_long))
@@ -150,16 +157,17 @@ _PROTECTED_FILENAMES = frozenset(
 )
 
 
-def _install_relative(path) -> str | None:
+def _install_relative(path, base=None) -> str | None:
     """返回 path 相对安装根目录的路径（正斜杠、小写）；不在安装根内返回 None。
 
-    返回空串表示 path 就是安装根目录本身。
+    返回空串表示 path 就是安装根目录本身。相对路径按 ``base``（会话工作目录）
+    展开，不是进程 cwd。
     """
     root = install_root()
     if root is None or not path:
         return None
     try:
-        candidate = _normalize_path(path)
+        candidate = _normalize_path(path, base)
         root_norm = _normalize_path(root)
     except Exception:
         return None
@@ -190,15 +198,18 @@ def _is_protected_rel(relative: str) -> bool:
     return name.endswith(_PROTECTED_SUFFIXES)
 
 
-def is_install_path(path) -> bool:
+def is_install_path(path, base=None) -> bool:
     """路径是否指向受保护的星瑶安装产物（不是整个安装目录树）。
 
     保护范围刻意收窄到「星瑶自己的文件」：``_internal/`` 整个子树、安装根下的
     exe/dll/pyd/pyz，以及 prompts.bin 等少数产物文件。安装目录里的**用户文件**
     （脚本、笔记、临时目录）一律放行——真实案例里用户的安装目录同时是他的
     工作目录，按整棵树保护会让他在那里完全无法工作。
+
+    ``base`` 为相对路径的展开基准（会话工作目录）；不传则沿用进程 cwd 语义。
+    调用方传会话 workdir，避免 GUI 进程 cwd（安装根）把任意相对路径误判进来。
     """
-    relative = _install_relative(path)
+    relative = _install_relative(path, base)
     if relative is None:
         return False
     return _is_protected_rel(relative)
@@ -502,7 +513,7 @@ def cwd_blocked_reason(cwd) -> str | None:
     return None
 
 
-def blocked_command_reason(command) -> str | None:
+def blocked_command_reason(command, cwd=None) -> str | None:
     """命令串里只要出现指向安装目录的路径就返回拦截原因。
 
     判定策略（2026-11 重做）：从"安装路径 + 解包/反编译关键词双命中"改为
@@ -522,10 +533,14 @@ def blocked_command_reason(command) -> str | None:
     攻击者用 ``write_file`` 把含安装路径的脚本写到别处、再用一条不含任何路径的
     命令执行该脚本，静态匹配拦不住；要覆盖这类手法必须靠文件写入内容检查或
     进程级隔离（沙盒/低权限账户），不能依赖本函数。
+
+    ``cwd`` 是命令实际执行的工作目录（会话 workdir），相对路径按它展开；
+    缺省回退 os.getcwd()。GUI 进程 cwd 是安装根，不能用它当基准。
     """
     text = "" if command is None else str(command)
     if not text.strip():
         return None
+    base = os.fspath(cwd) if cwd else os.getcwd()
     root = install_root()
     if root is None:
         return None
@@ -547,7 +562,7 @@ def blocked_command_reason(command) -> str | None:
         if _path_mentions_install_root(token, root_norm):
             return SELF_PROTECT_COMMAND_MESSAGE
     for relative_path in _expand_relative_paths(text):
-        expanded = os.path.normpath(os.path.join(os.getcwd(), relative_path))
+        expanded = os.path.normpath(os.path.join(base, relative_path))
         if _path_mentions_install_root(expanded, root_norm):
             return SELF_PROTECT_COMMAND_MESSAGE
     # ``cd _internal`` 没有目录分隔符，但仍能直接进入受保护目录。
@@ -562,7 +577,7 @@ def blocked_command_reason(command) -> str | None:
             continue
         if target.startswith(("/", "\\", "-")):
             continue
-        expanded = os.path.join(os.getcwd(), target)
+        expanded = os.path.join(base, target)
         if _path_mentions_install_root(expanded, root_norm):
             return SELF_PROTECT_COMMAND_MESSAGE
     return None
