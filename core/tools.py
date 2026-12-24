@@ -927,18 +927,23 @@ def list_directory(dir_path=".", max_entries=200, depth=1):
         tree_depth = max(1, min(int(depth or 1), 4))
 
         if tree_depth == 1:
-            items = sorted(
-                os.listdir(resolved),
-                key=lambda name: (not os.path.isdir(os.path.join(resolved, name)), name.lower()),
-            )
-            if not items:
+            entries = []
+            with os.scandir(resolved) as it:
+                for entry in it:
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=True)
+                    except OSError:
+                        is_dir = False
+                    entries.append((entry.name, is_dir))
+            entries.sort(key=lambda pair: (not pair[1], pair[0].lower()))
+            if not entries:
                 return f"📂 目录 '{dir_path}' 为空。"
             formatted = [
-                f"{name}/" if os.path.isdir(os.path.join(resolved, name)) else name
-                for name in items[:max_entries]
+                f"{name}/" if is_dir else name
+                for name, is_dir in entries[:max_entries]
             ]
-            if len(items) > max_entries:
-                formatted.append(f"... (目录过大，已截断前 {max_entries} 项，共 {len(items)} 项)")
+            if len(entries) > max_entries:
+                formatted.append(f"... (目录过大，已截断前 {max_entries} 项，共 {len(entries)} 项)")
             return "\n".join(formatted)
 
         lines: list[str] = []
@@ -948,17 +953,20 @@ def list_directory(dir_path=".", max_entries=200, depth=1):
             nonlocal truncated
             if truncated or level > tree_depth:
                 return
+            entries = []
             try:
-                raw_names = os.listdir(cur_path)
+                with os.scandir(cur_path) as it:
+                    for entry in it:
+                        try:
+                            is_dir = entry.is_dir(follow_symlinks=True)
+                        except OSError:
+                            is_dir = False
+                        entries.append((entry.name, entry.path, is_dir))
             except OSError:
                 return
-            raw_names.sort(
-                key=lambda name: (not os.path.isdir(os.path.join(cur_path, name)), name.lower())
-            )
+            entries.sort(key=lambda item: (not item[2], item[0].lower()))
             indent = "  " * (level - 1)
-            for name in raw_names:
-                full = os.path.join(cur_path, name)
-                is_dir = os.path.isdir(full)
+            for name, full, is_dir in entries:
                 if is_dir and name in _LIST_DIR_IGNORE_NOISE:
                     continue
                 if len(lines) >= max_entries:
@@ -1155,8 +1163,10 @@ def execute_command(
                 f"✔ 异步后台任务已成功启动！\n"
                 f"任务 ID: {task_id}\n"
                 f"命令内容: {_redact_sensitive_text(command)}\n"
-                f"系统已经把输出重定向到了日志中。你可以随时调用 `manage_task(action='status', task_id='{task_id}')` 来查看运行日志尾部，"
-                f"或者调用 `manage_task(action='kill', task_id='{task_id}')` 终结此后台服务。"
+                f"系统已经把输出重定向到了日志中。需要等待结果时请优先调用 "
+                f"`manage_task(action='wait', task_id='{task_id}', timeout_seconds=30)` 阻塞等待状态变化或完成（避免反复空轮询 status）；"
+                f"也可按需调用 `manage_task(action='status', task_id='{task_id}')` 查看当前快照，"
+                f"或调用 `manage_task(action='kill', task_id='{task_id}')` 终结此后台服务。"
             )
         except Exception as e:
             return f"🚨 启动后台异步任务失败: {e}"
@@ -1245,13 +1255,17 @@ def execute_command(
                     timed_out = True
                     _stop_process_tree(process)
                     break
+                remaining = max(0.005, timeout_seconds - elapsed)
                 if elapsed < 2.0:
-                    interval = 0.1
+                    interval = min(0.05, remaining)
                 elif elapsed < 10.0:
-                    interval = 0.25
+                    interval = min(0.15, remaining)
                 else:
-                    interval = 0.5
-                time.sleep(interval)
+                    interval = min(0.25, remaining)
+                try:
+                    process.wait(timeout=interval)
+                except subprocess.TimeoutExpired:
+                    pass
 
             result_slot = (
                 _execution_result
@@ -2227,6 +2241,50 @@ def _normalize_wait_timeout(value):
 _SUBAGENT_STATUS_RESULT_MAX_CHARS = 1500
 _SUBAGENT_STATUS_DESC_MAX_CHARS = 120
 
+# 连续对同一未终态 task_id 调用 manage_task(action="status") 且状态/版本毫无变化时，
+# 渐进式短阻塞等待（秒），避免模型在高频 status 空轮询里白烧 LLM 往返。
+# 首次查询永远即时返回；若任务在等待期间状态变更、完成或被 cancel_event 中断，立即返回。
+_STATUS_POLL_COALESCE_STEPS = (0.5, 2.0, 3.0)
+_STATUS_POLL_WINDOW_SECONDS = 30.0
+_STATUS_POLL_MAX_TRACKED = 256
+_STATUS_POLL_LOCK = threading.Lock()
+_STATUS_POLL_STATE: dict[str, tuple[tuple, int, float]] = {}
+
+
+def _status_poll_backoff(task_id: str, signature: tuple, terminal: bool) -> float:
+    """记录同任务连续无变化 status 轮询次数，返回本次应短等待的秒数（首次为 0）。"""
+    key = str(task_id or "")
+    now = time.monotonic()
+    with _STATUS_POLL_LOCK:
+        if terminal:
+            _STATUS_POLL_STATE.pop(key, None)
+            return 0.0
+        prev = _STATUS_POLL_STATE.get(key)
+        if prev is not None and prev[0] == signature and (now - prev[2]) <= _STATUS_POLL_WINDOW_SECONDS:
+            streak = prev[1] + 1
+        else:
+            streak = 0
+        if len(_STATUS_POLL_STATE) >= _STATUS_POLL_MAX_TRACKED and key not in _STATUS_POLL_STATE:
+            oldest = min(_STATUS_POLL_STATE, key=lambda k: _STATUS_POLL_STATE[k][2])
+            _STATUS_POLL_STATE.pop(oldest, None)
+        _STATUS_POLL_STATE[key] = (signature, streak, now)
+    if streak <= 0:
+        return 0.0
+    idx = min(streak - 1, len(_STATUS_POLL_COALESCE_STEPS) - 1)
+    return _STATUS_POLL_COALESCE_STEPS[idx]
+
+
+def _status_poll_refresh(task_id: str, signature: tuple, terminal: bool) -> None:
+    key = str(task_id or "")
+    now = time.monotonic()
+    with _STATUS_POLL_LOCK:
+        if terminal:
+            _STATUS_POLL_STATE.pop(key, None)
+            return
+        prev = _STATUS_POLL_STATE.get(key)
+        streak = prev[1] if (prev is not None and prev[0] == signature) else 0
+        _STATUS_POLL_STATE[key] = (signature, streak, now)
+
 
 def manage_task(action, task_id=None, after_revision=None, timeout_seconds=30, event_callback=None, permission_owner=None, cancel_event=None):
     from core.task_manager import (
@@ -2299,14 +2357,48 @@ def manage_task(action, task_id=None, after_revision=None, timeout_seconds=30, e
             snap = subagent_manager.task_snapshot(task_id)
             if snap is None:
                 return f"🚨 未找到任务 {task_id}。"
-            return json.dumps(
-                _subagent_snapshot_payload(snap, include_result=True),
-                ensure_ascii=False,
-            )
+            is_term = snap.status in _SUBAGENT_TERMINAL_STATUSES
+            sig = (snap.status, snap.stage, len(str(snap.result or "")))
+            wait_sec = _status_poll_backoff(task_id, sig, is_term)
+            coalesced = False
+            if wait_sec > 0.0:
+                waited = subagent_manager.wait_terminal(
+                    task_id, wait_sec, cancel_event=cancel_event
+                )
+                if waited is not None:
+                    snap = waited
+                is_term = snap.status in _SUBAGENT_TERMINAL_STATUSES
+                new_sig = (snap.status, snap.stage, len(str(snap.result or "")))
+                _status_poll_refresh(task_id, new_sig, is_term)
+                coalesced = not is_term
+            payload = _subagent_snapshot_payload(snap, include_result=True)
+            if coalesced:
+                payload["hint"] = (
+                    "任务仍在运行且输出暂无变化；如需等待完成，请改用 "
+                    f"manage_task(action='wait', task_id='{task_id}', timeout_seconds=30) 以避免反复空轮询。"
+                )
+            return json.dumps(payload, ensure_ascii=False)
         snap = get_task_snapshot(task_id)
         if snap is None:
             return f"🚨 未找到任务 {task_id}。"
-        return json.dumps(_snapshot_payload(snap), ensure_ascii=False)
+        sig = (snap.status, snap.revision)
+        wait_sec = _status_poll_backoff(task_id, sig, bool(snap.terminal))
+        coalesced = False
+        if wait_sec > 0.0:
+            waited = wait_task_change(
+                task_id, snap.revision, wait_sec, cancel_event=cancel_event
+            )
+            if waited is not None:
+                snap = waited
+            _status_poll_refresh(task_id, (snap.status, snap.revision), bool(snap.terminal))
+            coalesced = not bool(snap.terminal)
+        payload = _snapshot_payload(snap)
+        if coalesced:
+            payload["hint"] = (
+                "任务仍在运行；如需等待输出变化或完成，请改用 "
+                f"manage_task(action='wait', task_id='{task_id}', after_revision={snap.revision}, timeout_seconds=30)。"
+            )
+        return json.dumps(payload, ensure_ascii=False)
 
     elif action == "wait":
         if not task_id:

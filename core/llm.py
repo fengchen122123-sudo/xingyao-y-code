@@ -2114,6 +2114,20 @@ def _chat_with_model_generator(
             )
         except Exception:
             logger.debug("标记保活活跃回合失败（已忽略）", exc_info=True)
+    _prev_tool_cache_session = None
+    _tool_cache_bound = False
+    try:
+        from core import tool_cache as _turn_tool_cache
+
+        _effective_cache_session = str(
+            parent_session or cache_session_id or app_context.get_thread_session() or ""
+        ).strip() or None
+        if _effective_cache_session is not None:
+            _prev_tool_cache_session = _turn_tool_cache.get_current_session()
+            _turn_tool_cache.set_current_session(_effective_cache_session)
+            _tool_cache_bound = True
+    except Exception:
+        _tool_cache_bound = False
     try:
         from core.harness.turn_limits import load_turn_step_limit
 
@@ -3195,6 +3209,12 @@ def _chat_with_model_generator(
                     )
                     if _raw_echo_reason:
                         raw_echo_nudge_count += 1
+                        logger.info(
+                            "raw_output_echo_guard triggered: reason=%s recent_tools=%d reply_chars=%d",
+                            _raw_echo_reason,
+                            len(_recent_tool_outputs),
+                            len(str(public_content or "")),
+                        )
                         _notify_event(event_callback, "notice", {
                             "message": "检测到正文直接粘贴了工具原始输出，已要求模型改写成简短中文结论。",
                         })
@@ -3563,6 +3583,7 @@ def _chat_with_model_generator(
                 event_payload=_tool_event_payload,
                 finished_event_payload=_tool_finished_event_payload,
                 result_ok=_tool_result_ok,
+                max_parallel=8,
                 verification_revision_getter=lambda decoded: (
                     verification_tracker.check_revision_for_call(
                         decoded.name, decoded.arguments
@@ -3968,6 +3989,13 @@ def _chat_with_model_generator(
         # 电脑操控 run 收尾（Task 10，设计 14.2）：任何 Turn 终态二选一调用
         # complete_run/stop，不留 running 租约；无 run 时是幂等 no-op。
         _finalize_computer_run()
+        if _tool_cache_bound:
+            try:
+                from core import tool_cache as _turn_tool_cache
+
+                _turn_tool_cache.set_current_session(_prev_tool_cache_session)
+            except Exception:
+                pass
         if _keepalive_active_token is not None:
             try:
                 from core.cache_keepalive import cache_keepalive_service

@@ -1,7 +1,71 @@
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
+
 from core.harness.tool_pipeline import ToolBatch
 from core.tool_registry import ToolRegistry
+
+_CROSS_FILE_WRITE_TOOLS = frozenset({"edit_file", "write_file", "multi_edit"})
+
+
+def _parse_call_arguments(tool_call: dict) -> dict | None:
+    raw = (tool_call.get("function") or {}).get("arguments", "{}")
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _is_readonly_command_call(tool_call: dict) -> bool:
+    args = _parse_call_arguments(tool_call)
+    if not args:
+        return False
+    if args.get("run_in_background"):
+        return False
+    if str(args.get("shell_id") or "").strip():
+        return False
+    command = str(args.get("command") or "").strip()
+    if not command:
+        return False
+    try:
+        from core.command_policy import classify_command_risk
+        from core.permission_policy import PermissionRisk
+
+        return classify_command_risk(command) is PermissionRisk.QUERY
+    except Exception:
+        return False
+
+
+def _canonical_in_workspace_write_path(tool_call: dict, workdir: str) -> str | None:
+    args = _parse_call_arguments(tool_call)
+    if not args:
+        return None
+    file_path = str(args.get("file_path") or "").strip()
+    if not file_path or not workdir:
+        return None
+    try:
+        ws_root = Path(workdir).resolve(strict=False)
+        candidate = Path(file_path)
+        if not candidate.is_absolute():
+            candidate = ws_root / candidate
+        # 符号链接目标保守走串行，避免别名指向同一底层文件。
+        if candidate.is_symlink():
+            return None
+        resolved = candidate.resolve(strict=False)
+        try:
+            resolved.relative_to(ws_root)
+        except ValueError:
+            return None
+        return os.path.normcase(str(resolved))
+    except OSError:
+        return None
 
 
 def plan_tool_batches(
@@ -9,6 +73,9 @@ def plan_tool_batches(
     registry: ToolRegistry,
     *,
     max_concurrency: int = 4,
+    allow_dynamic_parallel: bool = False,
+    allow_cross_file_writes: bool = False,
+    workdir: str | None = None,
 ) -> tuple[ToolBatch, ...]:
     if isinstance(max_concurrency, bool) or not isinstance(max_concurrency, int):
         raise ValueError("max_concurrency 必须是整数")
@@ -18,17 +85,42 @@ def plan_tool_batches(
     calls = list(tool_calls)
     count = len(calls)
 
-    parallel_flags: list[bool] = []
+    # lane: "read"（只读/只读命令并发批）、"write"（跨文件写并发批）、"serial"（独占批）
+    lanes: list[str] = []
+    write_keys: list[str | None] = []
     dependencies: list[tuple[int, ...] | None] = []
+    effective_workdir = workdir or ""
+    if allow_dynamic_parallel and allow_cross_file_writes and not effective_workdir:
+        try:
+            from core.workspace_context import get_workdir
+
+            effective_workdir = str(get_workdir() or "")
+        except Exception:
+            effective_workdir = ""
+
     for tool_call in calls:
         name = tool_call["function"]["name"]
         try:
             spec = registry.get(name)
         except KeyError:
-            parallel_flags.append(False)
+            lanes.append("serial")
+            write_keys.append(None)
             dependencies.append(None)
             continue
-        parallel_flags.append(bool(getattr(spec, "parallel_safe", False)))
+
+        static_parallel = bool(getattr(spec, "parallel_safe", False))
+        lane = "read" if static_parallel else "serial"
+        wkey: str | None = None
+        if not static_parallel and allow_dynamic_parallel:
+            if name == "execute_command" and _is_readonly_command_call(tool_call):
+                lane = "read"
+            elif allow_cross_file_writes and name in _CROSS_FILE_WRITE_TOOLS:
+                wkey = _canonical_in_workspace_write_path(tool_call, effective_workdir)
+                if wkey is not None:
+                    lane = "write"
+
+        lanes.append(lane)
+        write_keys.append(wkey)
         declared = getattr(spec, "depends_on", None)
         if declared is None:
             dependencies.append(None)
@@ -50,16 +142,38 @@ def plan_tool_batches(
 
     planned: list[tuple[bool, list[int]]] = []
     pending_parallel: list[int] = []
+    pending_lane: str | None = None
+    pending_write_paths: set[str] = set()
 
     def flush_parallel() -> None:
+        nonlocal pending_lane
         if pending_parallel:
             planned.append((True, list(pending_parallel)))
             pending_parallel.clear()
+        pending_lane = None
+        pending_write_paths.clear()
 
     for layer in sorted(per_layer):
         for index in per_layer[layer]:
-            if parallel_flags[index]:
+            lane = lanes[index]
+            if lane == "read":
+                if pending_lane is not None and pending_lane != "read":
+                    flush_parallel()
+                pending_lane = "read"
                 pending_parallel.append(index)
+                if len(pending_parallel) >= max_concurrency:
+                    flush_parallel()
+            elif lane == "write":
+                wkey = write_keys[index]
+                if (
+                    pending_lane is not None
+                    and (pending_lane != "write" or wkey in pending_write_paths)
+                ):
+                    flush_parallel()
+                pending_lane = "write"
+                pending_parallel.append(index)
+                if wkey is not None:
+                    pending_write_paths.add(wkey)
                 if len(pending_parallel) >= max_concurrency:
                     flush_parallel()
             else:
