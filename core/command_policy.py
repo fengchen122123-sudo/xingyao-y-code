@@ -137,7 +137,40 @@ _QUERY_COMMANDS = {
     "where.exe",
     "which",
     "whoami",
+    "get-date",
+    "get-process",
+    "get-service",
+    "get-item",
+    "get-itemproperty",
+    "get-location",
+    "get-filehash",
+    "get-computerinfo",
+    "get-volume",
+    "get-nettcpconnection",
+    "get-alias",
+    "get-command",
+    "get-module",
+    "get-help",
+    "get-member",
+    "resolve-path",
+    "split-path",
+    "join-path",
+    "echo",
+    "write-output",
+    "more",
 }
+# 管道对象筛选/格式化工具：仅在不带 {} 脚本块参数时按纯读处理，防止 @{e={...}} 注入
+_QUERY_PIPELINE_TOOLS = frozenset({
+    "select-object",
+    "where-object",
+    "sort-object",
+    "measure-object",
+    "group-object",
+    "format-table",
+    "format-list",
+    "format-wide",
+    "out-string",
+})
 _VERSION_QUERY_COMMANDS = {
     "cargo",
     "java",
@@ -973,6 +1006,23 @@ def _classify_single_command_tokens(
         return PermissionRisk.QUERY
 
     if executable in _QUERY_COMMANDS:
+        return PermissionRisk.QUERY
+
+    if executable in _QUERY_PIPELINE_TOOLS:
+        if any("{" in token or "}" in token for token in tokens[1:]):
+            return PermissionRisk.NORMAL_MUTATION
+        return PermissionRisk.QUERY
+
+    if executable == "find":
+        return (
+            PermissionRisk.SENSITIVE_MUTATION
+            if "-delete" in arguments
+            else PermissionRisk.QUERY
+        )
+
+    if arguments and executable in {"pip", "pip3"} and arguments[0] in {"list", "show", "freeze"}:
+        return PermissionRisk.QUERY
+    if arguments and executable == "npm" and arguments[0] in {"list", "ls", "view"}:
         return PermissionRisk.QUERY
 
     if (

@@ -59,6 +59,10 @@ def decide_permission(facts: PermissionFacts) -> PermissionDecision:
     if facts.plan_internal:
         return PermissionDecision(PermissionAction.ALLOW, "plan_internal_allow")
 
+    # 只读操作（只读工具或只读命令）在所有权限模式下直接放行，不进入沙盒边界/模式询问分支
+    if facts.risk is PermissionRisk.QUERY:
+        return PermissionDecision(PermissionAction.ALLOW, "query_allow")
+
     if (
         facts.outside_workspace
         and facts.sandbox_restricted
@@ -74,9 +78,6 @@ def decide_permission(facts: PermissionFacts) -> PermissionDecision:
 
     if facts.task_grant_hit:
         return PermissionDecision(PermissionAction.ALLOW, "task_grant_hit")
-
-    if facts.risk is PermissionRisk.QUERY:
-        return PermissionDecision(PermissionAction.ALLOW, "query_allow")
 
     if facts.ai_output_write:
         return PermissionDecision(PermissionAction.ALLOW, "ai_output_dir_allow")
