@@ -11707,11 +11707,15 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.warning("后台子代理终态缺少会话归属: %s", task_id)
             return
         try:
+            desc_text = (description or "").strip()
+            desc_line = desc_text.splitlines()[0] if desc_text else ""
             self.emit_event("background_subagent_terminal", {
                 "task_id": task_id,
                 "session_name": session,
                 "status": status,
-                "description": (description or "")[:60],
+                # 只取任务描述首行：整段描述按 60 字硬截会把换行后的
+                # 「要求：\n1. …」半句也带进通知。
+                "description": desc_line[:60] + ("…" if len(desc_line) > 60 else ""),
                 "summary": (summary or "")[:150],
             })
         except Exception:

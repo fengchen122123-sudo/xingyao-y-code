@@ -7651,17 +7651,10 @@ navItems: [] as Array<{ id: number; preview: string }>,
         };
         const label = statusLabel[data.status] || data.status;
         const desc = data.description ? `：${data.description}` : '';
-        if (data.status === 'completed') {
-          this.notifyChatLocal(`后台子代理${label}${desc}`, 'notice', eventSession);
-        } else {
-          const last = this.messages[this.messages.length - 1];
-          if (last && last.role === 'assistant') {
-            last.error_note = `后台子代理${label}${desc}`;
-            this.notifyChatLocal(`后台子代理${label}${desc}`, 'notice', eventSession);
-          } else {
-            this.messages.push({ role: 'error', content: `后台子代理${label}${desc}` });
-          }
-        }
+        // 子代理终态统一走灰色「提示」：error_note / role='error' 是「运行错误」的
+        // 红色告警卡片，子代理超时/失败复用会在回合中重复显示（同一文案
+        // error_note + notice 各一条），也偏离系统提示的语义。
+        this.notifyChatLocal(`后台子代理${label}${desc}`, 'notice', eventSession);
       } else if (type === 'background_task_finished') {
         const code = Number(data.returncode);
         const tid = String(data.task_id || '');
