@@ -165,24 +165,34 @@ def test_plan_mode_allows_read_only_command_and_denies_write(monkeypatch):
     assert denied["content"] == llm.PLAN_MODE_DENIED_MESSAGE
 
 
-def test_plan_mode_denies_query_command_with_explicit_shell_override(monkeypatch):
+def test_plan_mode_shell_override_allows_query_and_denies_write(monkeypatch):
     monkeypatch.setattr(llm.app_context, "get_permission_mode", lambda: "plan")
+    executed = []
     registry = ToolRegistry([
         ToolSpec(
             name="execute_command",
             description="command",
             input_schema={"type": "object"},
-            execute=lambda **_kwargs: ToolResult("must-not-run"),
+            execute=lambda **kwargs: executed.append(kwargs) or ToolResult("query-ok"),
         )
     ])
     monkeypatch.setattr(llm, "tool_registry", registry)
 
-    result = _call(
+    # 只读命令不因指定解释器而改变性质：plan 模式下同样直接执行，与不带 shell_id 一致
+    query = _call(
         "execute_command",
         {"command": "git status", "shell_id": "powershell"},
     )
+    assert query["content"] == "query-ok"
+    assert len(executed) == 1
 
-    assert result["content"] == llm.PLAN_MODE_DENIED_MESSAGE
+    # 写命令带 shell_id 在 plan 模式下依然硬拒绝且不执行
+    denied = _call(
+        "execute_command",
+        {"command": "git push origin dev", "shell_id": "powershell"},
+    )
+    assert denied["content"] == llm.PLAN_MODE_DENIED_MESSAGE
+    assert len(executed) == 1
 
 
 def test_catastrophic_command_never_enqueues_permission(monkeypatch):

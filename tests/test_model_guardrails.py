@@ -290,6 +290,16 @@ def test_verify_claim_pure_function_matrix():
     assert f("尚未通过", True, False) is False
     assert f("测试通过率 80%。", True, False) is False
     assert f("All Tests Passed", True, False) is True
+    # 引用词本身 / 强调格式里的关键词是在谈论这些词，不是验证声明
+    assert f("正文里的「全部通过」「已通过」等词被当成验证声明。", True, False) is False
+    assert f("正文里的 **“全部通过”** 被误判成验证声明。", True, False) is False
+    # 验收标准 / 条件句里的关键词不是“我已经验证过”的断言
+    assert f("按下四组验证，全部通过才算降级完成：", True, False) is False
+    assert f("`按下四组验证，全部通过才算降级完成`", True, False) is False
+    # 真正的断言仍必须拦住
+    assert f("改好了，全部通过。", True, False) is True
+    # 引号包住整句举例（引号内有标点）同样只是引用，不是验证声明
+    assert f("真正的声明（如“改好了，全部通过。”）仍会触发。", True, False) is False
 
 
 def test_tool_call_activity_kinds_classification():

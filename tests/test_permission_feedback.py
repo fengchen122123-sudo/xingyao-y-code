@@ -144,7 +144,7 @@ def test_r1_unattended_accept_edits_explicit_pwsh_attributes_automation(
                 "id": "call-pwsh",
                 "function": {
                     "name": "execute_command",
-                    "arguments": json.dumps({"command": "Get-Date", "shell_id": "pwsh"}),
+                    "arguments": json.dumps({"command": "git push origin dev", "shell_id": "pwsh"}),
                 },
             },
             ctx,
@@ -167,6 +167,20 @@ def test_r1_unattended_accept_edits_explicit_pwsh_attributes_automation(
     assert "无人值守已自动拒绝" in notices[0]
     assert "自动编辑" in notices[0] and "解释器" in notices[0]
     assert "完全访问" not in notices[0] and "full" not in notices[0].lower()
+
+    # 只读命令（含显式 shell_id）在无人值守下同样直接放行、不进入拒绝流程
+    with app_context.permission_mode_scope("accept_edits"):
+        read_result = ToolPipeline().execute_one(
+            {
+                "id": "call-pwsh-read",
+                "function": {
+                    "name": "execute_command",
+                    "arguments": json.dumps({"command": "Get-Date", "shell_id": "pwsh"}),
+                },
+            },
+            ctx,
+        )
+    assert read_result["content"] == "ran:Get-Date:pwsh"
     permission_grants._clear_all_for_tests()
 
 
@@ -228,13 +242,13 @@ def test_accept_edits_omitted_shell_and_different_shell_behavior(tmp_path, monke
         )
         assert ok_res["content"].startswith("ran:git status:")
 
-        # 2) 不同解释器（cmd）在 accept_edits + 无人值守下受阻且不提示切 full
+        # 2) 非只读命令指定不同解释器（cmd）在 accept_edits + 无人值守下受阻且不提示切 full
         cmd_res = ToolPipeline().execute_one(
             {
                 "id": "c-cmd",
                 "function": {
                     "name": "execute_command",
-                    "arguments": json.dumps({"command": "echo hi", "shell_id": "cmd"}),
+                    "arguments": json.dumps({"command": "git push origin dev", "shell_id": "cmd"}),
                 },
             },
             ctx,
@@ -242,6 +256,19 @@ def test_accept_edits_omitted_shell_and_different_shell_behavior(tmp_path, monke
         assert "无人值守" in cmd_res["content"]
         assert "自动编辑" in cmd_res["content"] and "解释器" in cmd_res["content"]
         assert "用户拒绝" not in cmd_res["content"]
+
+        # 2b) 纯读命令指定不同解释器（cmd）在无人值守下同样直接放行
+        read_shell_res = ToolPipeline().execute_one(
+            {
+                "id": "c-cmd-read",
+                "function": {
+                    "name": "execute_command",
+                    "arguments": json.dumps({"command": "echo hi", "shell_id": "cmd"}),
+                },
+            },
+            ctx,
+        )
+        assert read_shell_res["content"] == "ran:echo hi:cmd"
 
         # 3) 普通需确认工具（无 shell_id 的 write/non-shell）不乱显示解释器提示
         write_res = ToolPipeline().execute_one(
@@ -627,7 +654,7 @@ def test_unavailable_interpreter_and_project_grant_in_accept_edits(tmp_path, mon
     )
     with app_context.permission_mode_scope("accept_edits"):
         denied_missing = ToolPipeline().execute_one(
-            {"id": "c-miss", "function": {"name": "execute_command", "arguments": '{"command":"echo hi","shell_id":"missing_shell"}'}},
+            {"id": "c-miss", "function": {"name": "execute_command", "arguments": '{"command":"git push origin dev","shell_id":"missing_shell"}'}},
             ctx,
         )
         assert "无人值守" in denied_missing["content"]

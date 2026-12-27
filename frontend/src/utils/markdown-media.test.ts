@@ -33,6 +33,14 @@ describe('renderMarkdown 媒体语法', () => {
     expect(html).not.toContain('data-file-link');
   });
 
+  it('媒体 caption 中的行内代码不会把占位符泄漏进 alt', () => {
+    const md = '![`流程图`说明](a.png)';
+    const html = renderMarkdown(md, { items: [img(0)] });
+    expect(html).not.toContain('\uE000');
+    expect(html).not.toContain('IC0');
+    expect(html).toContain('alt="流程图说明"');
+  });
+
   it('图片带悬停"复制原图"按钮：data-copy-src 与图标（视频只有另存为、无复制）', () => {
     const html = renderMarkdown('![图](a.png)\n[video: v](b.mp4)', { items: [img(0), video(1)] });
     expect(html).toContain('class="md-media-wrap"');

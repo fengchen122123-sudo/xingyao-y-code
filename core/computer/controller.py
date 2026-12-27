@@ -298,6 +298,7 @@ def _default_backend_factory(target: str, identity: BackendIdentity) -> Computer
                 identity.cdp_endpoint,
                 Path(identity.profile_path),
                 viewport=viewport,
+                target_tab_id=identity.cdp_target_tab_id,
             )
         return BrowserComputerBackend(
             identity.browser,
@@ -353,6 +354,7 @@ class ComputerControlService:
         self._generation_provider = generation_provider or _default_generation_provider
         self._abort_streams = abort_streams or _default_abort_streams
         self._embedded_endpoint_provider = embedded_endpoint_provider
+        self._embedded_tab_id_provider: Callable[[str], str] | None = None
         self._lock = threading.RLock()
         self._action_lock = threading.Lock()
         self._run: _Run | None = None
@@ -392,6 +394,30 @@ class ComputerControlService:
     ) -> None:
         with self._lock:
             self._embedded_endpoint_provider = provider
+
+    def set_embedded_tab_id_provider(
+        self, provider: Callable[[str], str] | None
+    ) -> None:
+        with self._lock:
+            self._embedded_tab_id_provider = provider
+
+    def rename_session(self, old_session_id: str, new_session_id: str) -> None:
+        """会话改名时同步迁移活动 run 的归属会话名，避免前后端归属失配。"""
+        old_id = str(old_session_id or "").strip()
+        new_id = str(new_session_id or "").strip()
+        if not old_id or not new_id or old_id == new_id:
+            return
+        with self._lock:
+            run = self._run
+            if run is not None and run.owner.session_id == old_id:
+                run.owner = ComputerOwner(
+                    session_id=new_id,
+                    turn_id=run.owner.turn_id,
+                    session_label=new_id,
+                    cancel_event=run.owner.cancel_event,
+                )
+            if self._last_snapshot is not None and self._last_snapshot.owner_session_id == old_id:
+                self._last_snapshot = replace(self._last_snapshot, owner_session_id=new_id)
 
     def _build_event_locked(self, run: _Run, event_type: str, **fields) -> dict:
         run.event_seq += 1
@@ -664,6 +690,7 @@ class ComputerControlService:
 
             browser = capability.browser
             cdp_endpoint = ""
+            cdp_target_tab_id = ""
             if browser == "embedded":
                 provider = self._embedded_endpoint_provider
                 if provider is None:
@@ -686,6 +713,12 @@ class ComputerControlService:
                         "computer_embedded_unavailable",
                         "内置浏览器 CDP endpoint 无效",
                     )
+                tab_provider = self._embedded_tab_id_provider
+                if callable(tab_provider):
+                    try:
+                        cdp_target_tab_id = str(tab_provider(session_id) or "").strip()
+                    except Exception:
+                        cdp_target_tab_id = ""
             elif browser not in ("edge", "chrome"):
                 raise ComputerControlError(
                     "computer_invalid_config",
@@ -699,6 +732,7 @@ class ComputerControlService:
             browser = ""
             profile_path = ""
             cdp_endpoint = ""
+            cdp_target_tab_id = ""
             viewport_width = 0
             viewport_height = 0
         return BackendIdentity(
@@ -707,6 +741,7 @@ class ComputerControlService:
             browser=browser,
             profile_path=profile_path,
             cdp_endpoint=cdp_endpoint,
+            cdp_target_tab_id=cdp_target_tab_id,
             viewport_width=viewport_width,
             viewport_height=viewport_height,
         )

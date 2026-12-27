@@ -298,8 +298,11 @@ def _sandbox_outside_guard(
     # 源码环境 install_root() 为 None，此处恒不命中，正常开发不受影响。
     try:
         from core.self_protect import SELF_PROTECT_MESSAGE, is_install_path
+        from core.workspace_context import get_workdir
 
-        if is_install_path(path_value):
+        # 相对路径按会话 workdir 展开，不能用进程 cwd（GUI 进程 cwd 是安装根，
+        # 会把 'HKEY_LOCAL_MACHINE\\...\\go.exe' 这类非文件路径误判成安装产物）。
+        if is_install_path(path_value, base=get_workdir()):
             return None, SELF_PROTECT_MESSAGE
     except Exception:
         # 安全边界：判定失败时不放行（保守拒绝），与其它守卫保持 fail-closed 口径

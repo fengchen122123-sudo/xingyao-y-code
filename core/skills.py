@@ -15,7 +15,7 @@ ACTIVE_SKILLS_FILE = config.ACTIVE_SKILLS_FILE
 _file_lock = threading.Lock()
 
 SKILL_NAME_MAX_CHARS = 120
-SKILL_DESCRIPTION_MAX_CHARS = 500
+SKILL_DESCRIPTION_MAX_CHARS = 160
 SKILL_TRIGGERS_MAX_CHARS = 240
 
 
@@ -626,6 +626,8 @@ def scan_all_skills():
             continue
 
         for entry in entries:
+            if entry.endswith(".replacing"):
+                continue
             skill_dir = os.path.join(base_dir, entry)
             if not os.path.isdir(skill_dir):
                 continue
@@ -782,10 +784,20 @@ def get_active_skills_catalog():
         "【可用技能目录】开始任何工作前先扫一遍本目录：任务与某技能哪怕轻微相关，"
         "必须先 read_file 读取其 SKILL.md 再动手；确定无关才跳过。",
     ]
+    seen_names = set()
     for skill in sorted(
         active_skills,
-        key=lambda item: (item["name"].lower(), item["id"]),
+        key=lambda item: (
+            item["name"].lower(),
+            ".replacing" in item["id"].lower(),
+            item["id"],
+        ),
     ):
+        norm_name = str(skill.get("name") or "").strip().lower()
+        if norm_name and norm_name in seen_names:
+            continue
+        if norm_name:
+            seen_names.add(norm_name)
         name = _bounded_skill_metadata(skill.get("name"), SKILL_NAME_MAX_CHARS)
         description = _bounded_skill_metadata(
             skill.get("description"), SKILL_DESCRIPTION_MAX_CHARS

@@ -126,6 +126,7 @@ def test_system_injected_prefixes_frozen():
         "请汇总所有后台子代理任务的结果并告诉我",
         "有一个后台命令任务执行完毕",
         "远程节点任务已返回结果",
+        "你刚才的回复把工具返回的原始输出整段搬进了正文",
     )
 
 
@@ -137,6 +138,7 @@ def test_all_generation_points_are_registered():
     from core.tools import SubagentManager
 
     assert is_system_injected_user_text(llm._ORCHESTRATION_NUDGE_TEXT) is True
+    assert is_system_injected_user_text(llm.RAW_OUTPUT_ECHO_NUDGE_TEXT) is True
 
     assert is_system_injected_user_text(llm.SLOW_STEP_NUDGE_TEXT) is True
     assert is_system_injected_user_text(llm.SUMMARY_NUDGE_TOOL_DONE_TEXT) is True
@@ -146,6 +148,8 @@ def test_all_generation_points_are_registered():
     ) is True
 
     assert is_system_injected_user_text(llm_execution.VERIFY_CLAIM_NUDGE_TEXT) is True
+    assert is_system_injected_user_text(llm_execution.VERIFY_FAILURE_NUDGE_TEXT) is True
+    assert is_system_injected_user_text(llm_execution.VERIFY_BLOCKED_NUDGE_TEXT) is True
 
     fake_task = SimpleNamespace(
         task_id="sub-1",
@@ -184,7 +188,8 @@ def test_all_generation_points_are_registered():
         "你刚才只输出了思考过程，既没有调用工具执行任何操作，"
         "也没有给出正式回复。请立即继续。",
         "你声称已完成验证，但本回合没有执行任何命令。"
-        "请立即用工具真实运行验证并贴出原始输出；若未验证，请如实说明未验证。",
+        "请立即用工具真实运行验证，并用一两句话概括验证命令与结果（不要粘贴原始输出）；"
+        "若未验证，请如实说明未验证。",
         "计划尚未执行完毕，仍有可执行的计划项: ['P1'](主题)。"
         "请继续调用 run_subagent(plan_item_id=...) 执行剩余计划项。",
         "本回合已连续执行多步操作，仍未建立任务计划。"
@@ -208,6 +213,8 @@ def test_all_generation_points_are_registered():
         "  【循环纠偏建议】换一个方案",
         "【跨压缩交接上下文】\n当前目标：完成迁移。",
         "\n  【跨压缩交接上下文】目标列表",
+        "你刚才的回复把工具返回的原始输出整段搬进了正文（原始日志/JSON/哈希清单/"
+        "字符画或色块图都属于），用户不需要在正文里看到这些内容。",
     ],
 )
 def test_system_injected_user_text_detected(text):

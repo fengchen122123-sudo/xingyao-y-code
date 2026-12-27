@@ -85,15 +85,22 @@ def test_accept_edits_auto_approves_queries_and_edits_but_asks_sensitive_command
     assert asked == ["execute_command"]
 
 
-def test_accept_edits_still_asks_sandbox_outside_access(
+def test_accept_edits_allows_outside_read_but_asks_outside_write(
     interactive_env, clean_permission_state, monkeypatch
 ):
     monkeypatch.setattr(llm.app_context, "get_permission_mode", lambda: "accept_edits")
     asked, requests = [], []
     _auto_answer_broker(monkeypatch, 0, asked, requests)
 
+    # 只读越界直接放行不询问
     assert llm.check_permission_and_ask(
         "sandbox_outside_access", {"path": "D:/outside/x.txt", "operation": "read_file"}
+    ) is True
+    assert asked == []
+
+    # 写越界仍需沙盒边界确认
+    assert llm.check_permission_and_ask(
+        "sandbox_outside_access", {"path": "D:/outside/x.txt", "operation": "write_file"}
     ) is True
     assert asked == ["sandbox_outside_access"]
 
@@ -186,7 +193,7 @@ def test_full_mode_still_requires_confirmation_for_credential_write(
     assert len(requests[0].options) == 2
 
 
-def test_legacy_config_allow_outside_workspace_ignored_in_confirm_mode(
+def test_legacy_config_allow_outside_workspace_cannot_bypass_write_confirm(
     interactive_env, clean_permission_state, monkeypatch
 ):
     monkeypatch.setattr(llm.app_context, "get_permission_mode", lambda: "confirm")
@@ -197,8 +204,15 @@ def test_legacy_config_allow_outside_workspace_ignored_in_confirm_mode(
     asked, requests = [], []
     _auto_answer_broker(monkeypatch, 0, asked, requests)
 
+    # 只读越界直接放行，与 legacy 配置无关
     assert llm.check_permission_and_ask(
         "sandbox_outside_access", {"path": "D:/outside/x.txt", "operation": "read_file"}
+    ) is True
+    assert asked == []
+
+    # legacy 配置仍不能为写越界绕过确认
+    assert llm.check_permission_and_ask(
+        "sandbox_outside_access", {"path": "D:/outside/x.txt", "operation": "write_file"}
     ) is True
     assert asked == ["sandbox_outside_access"]
     assert len(requests[0].options) == 3
@@ -213,13 +227,15 @@ def test_sandbox_outside_access_third_option_sets_session_bypass(
     asked, requests = [], []
     _auto_answer_broker(monkeypatch, 2, asked, requests)
 
+    # 写越界仍弹出含「本任务内放行沙盒外访问」第 3 选项的沙盒确认卡，验证该选项机制本身
     assert llm.check_permission_and_ask(
-        "sandbox_outside_access", {"path": "D:/outside/x.txt", "operation": "read_file"}
+        "sandbox_outside_access", {"path": "D:/outside/x.txt", "operation": "write_file"}
     ) is True
     assert len(requests[0].options) == 3
     assert "任务" in requests[0].options[2]
     assert tools_mod.is_session_sandbox_bypass_enabled() is True
 
+    # 开启会话沙盒放行后，后续越界只读直接放行且不追加询问
     assert llm.check_permission_and_ask(
         "sandbox_outside_access", {"path": "D:/other/y.txt", "operation": "read_file"}
     ) is True

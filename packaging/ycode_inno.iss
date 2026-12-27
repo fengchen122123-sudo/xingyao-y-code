@@ -2,10 +2,10 @@
 ; 从 packaging 目录解析相对路径；编译前需要先生成 ..\dist\ycode 与向导位图。
 
 #ifndef AppVersion
-  #define AppVersion "1.4.11"
+  #define AppVersion "1.4.12"
 #endif
 #ifndef VersionInfoVersion
-  #define VersionInfoVersion "1.4.11.0"
+  #define VersionInfoVersion "1.4.12.0"
 #endif
 #ifndef InstallMode
   #define InstallMode "full"
@@ -442,7 +442,8 @@ end;
 
 procedure ConfigureCliPath;
 var
-  InstallDir, PathValue: String;
+  InstallDir, PrevDir, PathValue: String;
+  RootKey: Integer;
   ValueType: LongWord;
 begin
   if not IsCliSelected then
@@ -459,6 +460,17 @@ begin
     Log('安装路径不能包含分号，已跳过 PATH 配置。');
     Exit;
   end;
+
+  // 若先前记录的 CLI 安装目录与本次目录不同（例如从旧 Y-code 目录迁至 XingYaoCode），
+  // 先移除旧记录对应的 PATH 项，避免残留失效或抢占优先级的旧目录。
+  RootKey := GetStateRootKey;
+  if RegQueryStringValue(RootKey, StateSubKey, 'CLIPathInstallDir', PrevDir) and
+     (PrevDir <> '') and
+     (CompareText(NormalizePathEntry(PrevDir), NormalizePathEntry(InstallDir)) <> 0) then
+  begin
+    RemoveConfiguredCliPath;
+  end;
+
   if not ReadPathValue(PathValue, ValueType) then
     Exit;
 

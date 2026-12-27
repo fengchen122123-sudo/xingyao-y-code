@@ -160,3 +160,58 @@ def test_normalize_frame_skips_giant_viewport_to_prevent_oom(caplog, monkeypatch
     assert out is original
     assert any("异常视口尺寸" in rec.message for rec in caplog.records)
     assert any("跳过 _normalize_frame 放大" in rec.message for rec in caplog.records)
+
+
+def test_embedded_backend_selects_matching_tab_id_and_pins_explicit_page():
+    class _FakePage:
+        def __init__(self, tab_id: str, *, focused: bool = False):
+            self.tab_id = tab_id
+            self.focused = focused
+
+        def is_closed(self):
+            return False
+
+        def evaluate(self, script):
+            if "__ycodeTabId" in script:
+                return self.tab_id
+            return {"visible": True, "focused": self.focused}
+
+    class _FakeContext:
+        def __init__(self, pages):
+            self.pages = pages
+
+        def on(self, *_args, **_kwargs):
+            pass
+
+    page_a = _FakePage("auto-A", focused=False)
+    page_b = _FakePage("bt-B", focused=True)
+    ctx = _FakeContext([page_a, page_b])
+
+    class _FakeBrowser:
+        contexts = [ctx]
+
+    class _FakeChromium:
+        def connect_over_cdp(self, _endpoint):
+            return _FakeBrowser()
+
+    class _FakePlaywright:
+        chromium = _FakeChromium()
+
+    class _FakeRuntime:
+        def start(self):
+            return _FakePlaywright()
+
+    backend = EmbeddedBrowserBackend(
+        "http://127.0.0.1:9222",
+        Path("."),
+        playwright_factory=lambda: _FakeRuntime(),
+        target_tab_id="auto-A",
+        tab_match_timeout=0.1,
+    )
+    backend._boot()
+
+    # 即使 page_b 是最后一页且处于焦点，仍精确绑定并锁定到 auto-A
+    assert backend._active_page is page_a
+    assert backend._explicit_active_page is page_a
+    assert backend._resolve_active_page() is page_a
+

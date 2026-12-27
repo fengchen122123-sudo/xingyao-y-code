@@ -148,6 +148,38 @@
         /></button>
     </div>
 
+    <button
+      v-if="!isSecretarySession"
+      type="button"
+      class="annual-report-banner"
+      data-test="annual-report-button"
+      :title="annualReportPrompt"
+      @click="applyAnnualReportPrompt"
+    >
+      <span class="ar-orbit-bg" aria-hidden="true">
+        <svg viewBox="0 0 320 96" fill="none">
+          <circle cx="268" cy="48" r="66" stroke="currentColor" stroke-opacity="0.13" stroke-width="1" stroke-dasharray="3 5" />
+          <circle cx="268" cy="48" r="44" stroke="currentColor" stroke-opacity="0.16" stroke-width="1" />
+          <circle cx="214" cy="24" r="2.2" fill="currentColor" fill-opacity="0.34" />
+          <path d="M188 64 L190 69 L195 71 L190 73 L188 78 L186 73 L181 71 L186 69 Z" fill="currentColor" fill-opacity="0.28" />
+        </svg>
+      </span>
+      <span class="ar-avatar-ring">
+        <img :src="'/icon.png'" alt="星瑶" class="ar-avatar-img">
+      </span>
+      <span class="ar-copy">
+        <span class="ar-title-row">
+          <span class="ar-title">{{ annualReportYear }} AI 年度报告</span>
+          <span class="ar-tag">星瑶年鉴</span>
+        </span>
+        <span class="ar-desc">盘点今年星瑶与本机 AI Agent 的 Token、项目与深夜足迹</span>
+      </span>
+      <span class="ar-cta">
+        <span>一键生成</span>
+        <span class="ar-cta-arrow" aria-hidden="true">→</span>
+      </span>
+    </button>
+
     <div v-if="showWorkdirDropdown" class="workdir-dropdown" :style="workdirDropdownStyle" @click.stop>
       <div
         v-if="!isGlobalWorkdir"
@@ -329,6 +361,17 @@ watch(
   },
   { immediate: true },
 );
+
+const annualReportYear = new Date().getFullYear();
+const annualReportPrompt = `生成我的年度报告：帮我统计 ${annualReportYear} 年使用星瑶Code及本机其他 AI Agent 的 Token 消耗、协作项目、发送次数与执行情况，并生成星瑶风格的离线 HTML 年度报告。`;
+
+function applyAnnualReportPrompt() {
+  applyProjectPrompt({
+    id: 'builtin-annual-report',
+    label: `${annualReportYear} AI 年度报告`,
+    prompt: annualReportPrompt,
+  });
+}
 
 function applyProjectPrompt(item: WorkspacePromptSuggestion) {
   inputVal.value = item.prompt;
@@ -525,6 +568,141 @@ function handleKeydown(e: KeyboardEvent) {
   margin: 0 2px;
   background: var(--xy-border, var(--border));
   flex-shrink: 0;
+}
+.annual-report-banner {
+  position: relative;
+  margin-top: 20px;
+  width: 100%;
+  max-width: var(--empty-col-width, 660px);
+  padding: 12px 16px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--xy-accent, var(--accent)) 24%, var(--xy-border, var(--border)));
+  background: linear-gradient(
+    115deg,
+    var(--xy-card, var(--bg1)) 0%,
+    color-mix(in srgb, var(--xy-card, var(--bg1)) 93%, var(--xy-accent, var(--accent))) 100%
+  );
+  color: var(--xy-text, var(--text));
+  font-family: inherit;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  cursor: pointer;
+  overflow: hidden;
+  box-shadow: var(--xy-shadow-sm);
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+.annual-report-banner:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--xy-accent, var(--accent)) 48%, var(--xy-border, var(--border)));
+  box-shadow: var(--xy-shadow-composer);
+}
+.annual-report-banner:active {
+  transform: translateY(0);
+}
+.ar-orbit-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: flex;
+  justify-content: flex-end;
+  color: var(--xy-accent, var(--accent));
+}
+.ar-orbit-bg svg {
+  height: 100%;
+  width: auto;
+}
+.ar-avatar-ring {
+  position: relative;
+  z-index: 1;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  padding: 2px;
+  background: var(--xy-surface, var(--bg2));
+  border: 1px solid color-mix(in srgb, var(--xy-accent, var(--accent)) 22%, var(--xy-border, var(--border)));
+  flex-shrink: 0;
+}
+.ar-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  object-fit: cover;
+  display: block;
+}
+.ar-copy {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ar-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ar-title {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--xy-text, var(--text-bright));
+}
+.ar-tag {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--xy-accent-soft, var(--accent-soft));
+  color: var(--xy-accent, var(--accent));
+  letter-spacing: 0.03em;
+}
+.ar-desc {
+  font-size: 12.5px;
+  color: var(--xy-text-2, var(--text-dim));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ar-cta {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: var(--xy-accent, var(--accent));
+  color: var(--xy-accent-fg, #ffffff);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.ar-cta-arrow {
+  display: inline-block;
+  transition: transform 0.18s ease;
+}
+.annual-report-banner:hover .ar-cta {
+  opacity: 0.92;
+}
+.annual-report-banner:hover .ar-cta-arrow {
+  transform: translateX(3px);
+}
+@container empty-page (max-width: 520px) {
+  .annual-report-banner {
+    padding: 11px 13px;
+    gap: 10px;
+  }
+  .ar-desc {
+    display: none;
+  }
 }
 .perm-dot {
   width: 6px;

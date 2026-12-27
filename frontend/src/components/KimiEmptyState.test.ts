@@ -377,3 +377,27 @@ it('空态页标题按当前时间段展示问候语，响应自定义助手名�
     vi.useRealTimers();
   }
 });
+
+it('新对话页展示 AI 年度报告按钮，点击自动填入提示词且不自动发送', async () => {
+  const send_user_message = vi.fn().mockResolvedValue({ ok: true });
+  (window as any).pywebview = { api: { send_user_message } };
+
+  const store = useAppStore();
+  store.currentSessionName = '';
+  store.pendingWorkdir = 'GLOBAL';
+
+  const wrapper = mount(KimiEmptyState, { attachTo: document.body });
+  const btn = wrapper.get('[data-test="annual-report-button"]');
+  expect(btn.text()).toContain('AI 年度报告');
+
+  await btn.trigger('click');
+  await wrapper.vm.$nextTick();
+
+  const filled = store._getSessionRuntime().composerText;
+  expect(filled).toContain('生成我的年度报告');
+  expect(wrapper.get('.ce-input').text()).toBe(filled);
+  expect(send_user_message).not.toHaveBeenCalled();
+
+  delete (window as any).pywebview;
+  wrapper.unmount();
+});

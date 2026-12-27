@@ -547,4 +547,63 @@ describe('TurnGroup', () => {
     expect(wError.find('[data-test="turn-followup-chips"]').exists()).toBe(false);
     wError.unmount();
   });
+
+  it('已回答的 ask_user 在过程折叠时仍显示单行记录（问题 + 用户回答 + 已回答）', () => {
+    const question = '这次本地修复采用哪种数据库权限策略？';
+    const answeredCall = {
+      id: 'ask-1',
+      name: 'ask_user',
+      label: '等待用户回答',
+      display: {
+        category: 'other', action: '等待用户回答', target: question,
+        command: '', metrics: {}, error_summary: '', is_skill: false,
+      },
+      arguments: {
+        question,
+        options: ['推荐：本地修复接口；数据库仍按指定表/视图授权', '本地改成 Agent 管理员绕过范围限制'],
+      },
+      result: {
+        ok: true,
+        summary: '已获得用户回答',
+        result: JSON.stringify({
+          question,
+          selected_index: 0,
+          selected: '推荐：本地修复接口；数据库仍按指定表/视图授权',
+        }),
+      },
+    };
+    const group: TurnGroupInfo = {
+      userMsg: user('帮我修复本地问题'),
+      middle: [assistant({ tool_calls: [answeredCall as any] })],
+      tail: [assistant({ content: '已按选定方案修复。' })],
+      running: false,
+      state: 'completed',
+      turnId: 'turn-ask',
+    };
+
+    const wrapper = mount(TurnGroup, { props: { group } });
+
+    // 中间过程默认折叠，但已回答记录保持在对话流中可见
+    expect((wrapper.find('.fold-body').element as HTMLElement).style.display).toBe('none');
+    const row = wrapper.get('[data-test="ask-user-answer"]');
+    expect(row.text()).toContain(question);
+    expect(row.text()).toContain('推荐：本地修复接口；数据库仍按指定表/视图授权');
+    expect(row.text()).toContain('已回答');
+    expect(wrapper.text()).toContain('已按选定方案修复。');
+    wrapper.unmount();
+
+    // 等待回答中（无结果）不渲染记录行，仍由 PermCard 承担
+    const pendingCall = { ...answeredCall, id: 'ask-pending', result: undefined };
+    const pendingGroup: TurnGroupInfo = {
+      userMsg: user('帮我修复本地问题'),
+      middle: [assistant({ tool_calls: [pendingCall as any] })],
+      tail: [assistant({ content: '等待你的选择。' })],
+      running: false,
+      state: 'completed',
+      turnId: 'turn-ask-pending',
+    };
+    const pendingWrapper = mount(TurnGroup, { props: { group: pendingGroup } });
+    expect(pendingWrapper.find('[data-test="ask-user-answer"]').exists()).toBe(false);
+    pendingWrapper.unmount();
+  });
 });

@@ -118,6 +118,15 @@ def _get_file_mtime(path: str) -> float:
         return time.time()
 
 
+def _get_file_stat_stamp(path: str) -> tuple[int, int]:
+    """返回文件的 (st_mtime_ns, st_size) 指纹，单次 stat 检测亚毫秒修改与长度变化。"""
+    try:
+        st = os.stat(path)
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (-1, -1)
+
+
 def read_file_key(
     path: str,
     offset: int,
@@ -131,7 +140,7 @@ def read_file_key(
         limit,
         bool(compress),
         bool(with_line_numbers),
-        _get_file_mtime(path),
+        _get_file_stat_stamp(path),
     )
 
 
@@ -311,10 +320,22 @@ def invalidate_after_mutation(path: str | None = None) -> None:
         _lsp_sizes.clear()
 
         if norm_target is None:
-            _read_file_cache.clear()
-            _read_file_sizes.clear()
-            _shared_cache.clear()
-            _shared_sizes.clear()
+            # 外部命令后主动清空 search/glob/lsp 与共享缓存中的非 read_file 条目
+            # （Windows NTFS 下子目录文件变动不会刷新父目录 mtime，不能依赖 dir_mtime）。
+            # read_file 缓存键本身绑定实时 os.stat() 的 (st_mtime_ns, st_size)：
+            # 被命令改过的文件下次必然 cache miss，未改动的文件（如只跑 pytest/py_compile）
+            # 可安全复用，无需整表清空。
+            for sess_id, sess_cache in list(_shared_cache.items()):
+                sess_sizes = _shared_sizes.get(sess_id)
+                for s_key in list(sess_cache):
+                    kind = s_key[0] if isinstance(s_key, tuple) and s_key else None
+                    if kind != "read_file":
+                        sess_cache.pop(s_key, None)
+                        if sess_sizes is not None:
+                            sess_sizes.pop(s_key, None)
+                if not sess_cache:
+                    _shared_cache.pop(sess_id, None)
+                    _shared_sizes.pop(sess_id, None)
             return
 
         stale_read_keys = [

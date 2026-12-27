@@ -151,6 +151,14 @@ export const TERMINAL_PANEL_MAX_HEIGHT = 720;
 export const SECRETARY_NAME_MAX_LEN = 20;
 export const SECRETARY_PERSONA_MAX_LEN = 20000;
 
+// 内置浏览器多标签：每个标签一个独立页面（后端对应独立 WebView2 控件）。
+// 标签随会话 runtime 隔离存储（切会话恢复各自标签集）；本对象为当前会话的活动快照。
+export interface BrowserTabInfo {
+  id: string;
+  url: string;
+  title: string;
+}
+
 export type RightPanelTabId =
   | 'files' | 'git' | 'browser' | 'doc' | 'tasks' | 'computer' | 'subagent' | 'novel';
 // 合法页签 id 白名单：恢复会话快照时据此过滤过期 id，避免 PANE_LABELS 取到 undefined
@@ -500,6 +508,23 @@ function normalizeHistoryCall(raw: any, toolMessages: Map<string, ChatMessage>):
     }
   }
   const call: ToolExecutionCall = { id: String(raw?.id || ''), name, label };
+  if (name === 'ask_user') {
+    const rawArgs = raw?.function?.arguments;
+    let args: Record<string, unknown> | null = null;
+    if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+      args = rawArgs as Record<string, unknown>;
+    } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
+      try {
+        const parsed = JSON.parse(rawArgs);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          args = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // 参数损坏时忽略：已回答记录仍可仅凭结果 JSON 渲染
+      }
+    }
+    if (args) call.arguments = args;
+  }
   const toolMsg = call.id ? toolMessages.get(call.id) : undefined;
   if (toolMsg) {
     const content = String(toolMsg.content || '');
@@ -1020,6 +1045,7 @@ historyHasMore: false,
 historyOldestId: null as number | null,
 historyLoading: false,
 navItems: [] as Array<{ id: number; preview: string }>,
+    _navIndexReqSeq: {} as Record<string, number>,
     running: false,
     turnStartedAt: 0,
     streamingSpeed: 0,
@@ -1086,6 +1112,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
     },
     browserSurfaceResyncNonce: 0,
     browserSessionSyncing: false,
+    // 内置浏览器标签条（当前会话）：默认空，BrowserPane 挂载/激活时 ensureBrowserTab 补首标签
+    browserTabs: [] as BrowserTabInfo[],
+    browserActiveTabId: '',
     browserNavRequest: null as null | { url: string; path: string; session?: string },
     browserNavNonce: 0,
     // 右栏「文档」页签的外部打开请求（对话正文 / 文件树点击 PDF、Office 文档）：
@@ -1502,6 +1531,19 @@ navItems: [] as Array<{ id: number; preview: string }>,
         : null;
       runtime.embeddedBrowserUrl = this.embeddedBrowser.url || '';
       runtime.embeddedBrowserTitle = this.embeddedBrowser.title || '';
+      // 多标签：活动标签的即时地址/标题回写进标签记录再整体快照，切回时可还原标签条
+      runtime.browserTabs = (Array.isArray(this.browserTabs) ? this.browserTabs : []).map(
+        (t: BrowserTabInfo) => ({
+          id: String(t.id || ''),
+          url: t.id === this.browserActiveTabId
+            ? String(this.embeddedBrowser.url || t.url || '')
+            : String(t.url || ''),
+          title: t.id === this.browserActiveTabId
+            ? String(this.embeddedBrowser.title || t.title || '')
+            : String(t.title || ''),
+        }),
+      ).filter((t: BrowserTabInfo) => t.id);
+      runtime.browserActiveTabId = String(this.browserActiveTabId || '');
       runtime.bgTaskDetailId = this.bgTaskDetailId;
       runtime.subagentDetailId = this.subagentDetailId;
       }
@@ -1587,6 +1629,32 @@ navItems: [] as Array<{ id: number; preview: string }>,
         : null;
       this.embeddedBrowser.url = runtime.embeddedBrowserUrl || '';
       this.embeddedBrowser.title = runtime.embeddedBrowserTitle || '';
+      // 多标签恢复：每会话各自一套标签集；旧快照无 browserTabs 时按 embeddedBrowserUrl 兼容补一条
+      const savedBrowserTabs: BrowserTabInfo[] = (Array.isArray(runtime.browserTabs) ? runtime.browserTabs : [])
+        .map((t: BrowserTabInfo) => ({
+          id: String(t?.id || ''),
+          url: String(t?.url || ''),
+          title: String(t?.title || ''),
+        }))
+        .filter((t: BrowserTabInfo) => t.id);
+      this.browserTabs = savedBrowserTabs;
+      const savedBrowserActiveId = String(runtime.browserActiveTabId || '');
+      this.browserActiveTabId = savedBrowserTabs.some((t: BrowserTabInfo) => t.id === savedBrowserActiveId)
+        ? savedBrowserActiveId
+        : (savedBrowserTabs[savedBrowserTabs.length - 1]?.id || '');
+      if (!this.browserTabs.length && (this.embeddedBrowser.url || this.embeddedBrowser.title)) {
+        const compatId = this._newBrowserTabId();
+        this.browserTabs = [{
+          id: compatId,
+          url: this.embeddedBrowser.url || '',
+          title: this.embeddedBrowser.title || '',
+        }];
+        this.browserActiveTabId = compatId;
+      }
+      const restoredActiveTab = this.browserTabs.find(
+        (t: BrowserTabInfo) => t.id === this.browserActiveTabId,
+      );
+      if (restoredActiveTab && this.embeddedBrowser.url) restoredActiveTab.url = this.embeddedBrowser.url;
       this.embeddedBrowser.can_go_back = false;
       this.embeddedBrowser.can_go_forward = false;
       this.embeddedBrowser.loading = false;
@@ -1731,6 +1799,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
             label: String(tc.label || tc.name || 'tool'),
             started_at_ms: tc.started_at_ms || Date.now(),
             display: normalizeToolDisplay(tc.display),
+            ...(String(tc.name || '') === 'ask_user' && tc.arguments && typeof tc.arguments === 'object' && !Array.isArray(tc.arguments)
+              ? { arguments: tc.arguments as Record<string, unknown> }
+              : {}),
             result: (tc.summary || tc.result || tc.error) ? {
               ok: !!tc.ok,
               summary: String(tc.summary || ''),
@@ -1938,6 +2009,98 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.openRightPanelTabForSession(sessionName, 'browser', {
         expand: !runtime.rightPanelUserCollapsed,
       });
+    },
+
+    _bindAutomationTabForSession(this: any, sessionName: string, tabId: string) {
+      const tid = String(tabId || '').trim();
+      if (!tid) return;
+      if (!sessionName || sessionName === this.currentSessionName) {
+        const tabs: BrowserTabInfo[] = Array.isArray(this.browserTabs) ? this.browserTabs : [];
+        if (!tabs.some((t: BrowserTabInfo) => t.id === tid)) {
+          if (tabs.length === 1 && !tabs[0].url && !tabs[0].title) {
+            tabs[0].id = tid;
+          } else {
+            tabs.push({ id: tid, url: '', title: '' });
+          }
+          this.browserTabs = tabs;
+        }
+        this.browserActiveTabId = tid;
+        return;
+      }
+      const runtime = this._getSessionRuntime(sessionName);
+      const tabs: BrowserTabInfo[] = Array.isArray(runtime.browserTabs) ? runtime.browserTabs : [];
+      if (!tabs.some((t: BrowserTabInfo) => t.id === tid)) {
+        if (tabs.length === 1 && !tabs[0].url && !tabs[0].title) {
+          tabs[0].id = tid;
+        } else {
+          tabs.push({ id: tid, url: '', title: '' });
+        }
+      }
+      runtime.browserTabs = tabs;
+      runtime.browserActiveTabId = tid;
+    },
+
+    // ── 内置浏览器多标签 ──────────────────────────────────────────
+    _newBrowserTabId(this: any): string {
+      const seq = Number((this as any)._browserTabSeq || 0) + 1;
+      (this as any)._browserTabSeq = seq;
+      return `bt-${Date.now().toString(36)}-${seq}`;
+    },
+
+    ensureBrowserTab(this: any): string {
+      const tabs = Array.isArray(this.browserTabs) ? this.browserTabs : [];
+      if (tabs.some((t: BrowserTabInfo) => t.id === this.browserActiveTabId)) {
+        return this.browserActiveTabId;
+      }
+      if (tabs.length) {
+        this.browserActiveTabId = tabs[tabs.length - 1].id;
+        return this.browserActiveTabId;
+      }
+      const id = this._newBrowserTabId();
+      this.browserTabs = [{
+        id,
+        url: this.embeddedBrowser.url || '',
+        title: this.embeddedBrowser.title || '',
+      }];
+      this.browserActiveTabId = id;
+      return id;
+    },
+
+    newBrowserTab(this: any, url = ''): string {
+      const id = this._newBrowserTabId();
+      this.browserTabs.push({ id, url: String(url || ''), title: '' });
+      this.browserActiveTabId = id;
+      this.openRightPanelTab('browser');
+      return id;
+    },
+
+    activateBrowserTab(this: any, id: string) {
+      if (!id || !this.browserTabs.some((t: BrowserTabInfo) => t.id === id)) return;
+      this.browserActiveTabId = id;
+    },
+
+    closeBrowserTab(this: any, id: string) {
+      const idx = this.browserTabs.findIndex((t: BrowserTabInfo) => t.id === id);
+      if (idx < 0) return;
+      this.browserTabs.splice(idx, 1);
+      try {
+        // 静默取桥（不走 _api()：缺桥时会弹窗并置 connected=false）
+        const api = (typeof window !== 'undefined' && (window as any).pywebview?.api) || null;
+        void api?.browser_pane_tab_close?.(id, this.currentSessionName);
+      } catch { /* 桥不可用时仅清理前端状态 */ }
+      if (this.browserActiveTabId === id) {
+        const next = this.browserTabs[Math.min(idx, this.browserTabs.length - 1)];
+        this.browserActiveTabId = next ? next.id : '';
+      }
+      if (!this.browserTabs.length) {
+        // 最后一个标签被关掉后留一个空白新标签（不继承已关闭页面的地址）
+        this.embeddedBrowser.url = '';
+        this.embeddedBrowser.title = '';
+        this.embeddedBrowser.can_go_back = false;
+        this.embeddedBrowser.can_go_forward = false;
+        this.embeddedBrowser.loading = false;
+        this.ensureBrowserTab();
+      }
     },
 
     // 本地 html 在右栏内嵌浏览器里按网页渲染（对话正文 / 文件树点击 html 的入口）。
@@ -4847,17 +5010,21 @@ navItems: [] as Array<{ id: number; preview: string }>,
       }
     },
 
-    // 红点导航全量索引：切会话/回合结束/启动后刷新，供 MessageNavRail 全量渲染。
-    // sessionName 缺省为当前显示会话；回合终态事件必须显式传入事件所属会话——
-    // 只按当前显示会话刷新时，后台会话跑完的回合不会更新它自己的索引，
-    // 切回该会话又命中「有内存缓存不重拉」分支，红点会永远少最后一条
-    // （2026-09-18 用户反馈：最后一句「修改更新记录」在红点导航里没有红点）。
+    // 红点导航全量索引：切会话/回合开始/回合结束/启动后刷新，供 MessageNavRail 全量渲染。
+    // sessionName 缺省为当前显示会话；回合事件必须显式传入事件所属会话——
+    // 只按当前显示会话刷新时，后台会话不会更新它自己的索引，
+    // 切回该会话又命中「有内存缓存不重拉」分支，红点会少最后一条。
+    // 按会话维护单调序号 _navIndexReqSeq，防止早发的旧请求晚到覆盖更新后的索引。
     async refreshNavIndex(sessionName?: string) {
-      const api = this._api();
+      const api = this._ptyApi();
       if (!api || typeof (api as any).get_session_nav_index !== 'function') return;
       const sessionAtCall = sessionName || this.currentSessionName;
+      const seqMap = (this._navIndexReqSeq || (this._navIndexReqSeq = {})) as Record<string, number>;
+      const seq = (seqMap[sessionAtCall] || 0) + 1;
+      seqMap[sessionAtCall] = seq;
       try {
         const res = await (api as any).get_session_nav_index(sessionAtCall);
+        if ((seqMap[sessionAtCall] || 0) !== seq) return;
         if (this.currentSessionName !== sessionAtCall) {
           // 竞态：为仍可能切回来的会话补写 runtime，避免切回后暂时空档
           if (res?.ok) this._getSessionRuntime(sessionAtCall).navItems = res.items || [];
@@ -4868,6 +5035,38 @@ navItems: [] as Array<{ id: number; preview: string }>,
           this._getSessionRuntime(sessionAtCall).navItems = this.navItems;
         }
       } catch { }
+    },
+
+    _appendNavItemOptimistic(
+      this: any,
+      sessionName: string,
+      msgId: number,
+      text: string,
+      attachments?: Array<{ name?: string }>,
+    ) {
+      if (!Number.isFinite(msgId) || msgId <= 0) return;
+      const clean = String(text || '').replace(/\s+/g, ' ').trim();
+      let preview = clean;
+      if (!preview) {
+        const atts = Array.isArray(attachments) ? attachments : [];
+        if (atts.length > 0) {
+          const firstName = String(atts[0]?.name || '');
+          preview = atts.length === 1
+            ? `[文件] ${firstName}`
+            : `[${atts.length} 个文件] ${firstName}`;
+        } else {
+          preview = '[图片]';
+        }
+      }
+      if (preview.length > 100) preview = `${preview.slice(0, 100)}…`;
+      const existing = Array.isArray(this.navItems) ? this.navItems : [];
+      if (!existing.some((it: { id: number; preview: string }) => it.id === msgId)) {
+        this.navItems = [...existing, { id: msgId, preview }];
+        if (sessionName) {
+          const seqMap = (this._navIndexReqSeq || (this._navIndexReqSeq = {})) as Record<string, number>;
+          seqMap[sessionName] = (seqMap[sessionName] || 0) + 1;
+        }
+      }
     },
 
     async loadFileTreeInBackground(sessionName: string, workdir: string) {
@@ -5146,6 +5345,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.currentWorkdirLabel = '对话';
         this.fileTree = [];
         this.fileTreeExpanded = [];
+        void this._ptyApi()?.browser_pane_set_active_session?.(res.session_name);
         await this.refreshSessions();
         await this.refreshActiveAgentName();
       } catch (err) {
@@ -6206,12 +6406,67 @@ navItems: [] as Array<{ id: number; preview: string }>,
 
     applyEmbeddedBrowserState(this: any, data: Record<string, unknown> | null | undefined) {
       const src = (data || {}) as Record<string, unknown>;
-      // 归属会话：原生控件全进程唯一，状态事件带 session_name。只认领当前
-      // 查看会话的状态，后台会话的导航/标题/加载态不得污染当前界面
-      // （空值 = 旧后端/未占用，按当前会话处理）。
+      // 归属会话：状态事件带 session_name。后台会话的导航/标题/加载态只写入
+      // 该会话自己的 runtime 快照，绝不污染当前查看会话的界面；切回该会话时
+      // 可立即恢复其最新地址与标签状态。
       const owner = String(src.session_name || '');
-      if (owner && owner !== this.currentSessionName) return;
+      if (owner && owner !== this.currentSessionName) {
+        const runtime = this._getSessionRuntime(owner);
+        const bgTabId = String(src.tab_id || '');
+        const bgUrl = src.url !== undefined ? String(src.url ?? '') : undefined;
+        const bgTitle = src.title !== undefined ? String(src.title ?? '') : undefined;
+        const bgTabs: BrowserTabInfo[] = Array.isArray(runtime.browserTabs) ? runtime.browserTabs : [];
+        if (Array.isArray(src.tabs)) {
+          for (const raw of src.tabs as Array<Record<string, unknown>>) {
+            const tid = String((raw && raw.tab_id) || '');
+            if (!tid) continue;
+            const local = bgTabs.find((t: BrowserTabInfo) => t.id === tid);
+            if (!local) continue;
+            if (raw.url !== undefined) local.url = String(raw.url ?? '');
+            if (raw.title !== undefined) local.title = String(raw.title ?? '');
+          }
+        }
+        if (bgTabId) {
+          let local = bgTabs.find((t: BrowserTabInfo) => t.id === bgTabId);
+          if (!local) {
+            local = { id: bgTabId, url: bgUrl ?? '', title: bgTitle ?? '' };
+            bgTabs.push(local);
+            runtime.browserTabs = bgTabs;
+            if (!runtime.browserActiveTabId) runtime.browserActiveTabId = bgTabId;
+          } else {
+            if (bgUrl !== undefined) local.url = bgUrl;
+            if (bgTitle !== undefined) local.title = bgTitle;
+          }
+        }
+        if (!bgTabId || !runtime.browserActiveTabId || bgTabId === runtime.browserActiveTabId) {
+          if (bgUrl !== undefined) runtime.embeddedBrowserUrl = bgUrl;
+          if (bgTitle !== undefined) runtime.embeddedBrowserTitle = bgTitle;
+        }
+        return;
+      }
       const s = this.embeddedBrowser;
+      const tabId = String(src.tab_id || '');
+      // 多标签：先按 tabs 摘要刷新本地各标签的 url/title（只更新本会话已有的标签；
+      // 后端可能同时持有其它会话的标签，不属于当前会话的不落地）
+      if (Array.isArray(src.tabs)) {
+        for (const raw of src.tabs as Array<Record<string, unknown>>) {
+          const tid = String((raw && raw.tab_id) || '');
+          if (!tid) continue;
+          const local = (this.browserTabs || []).find((t: BrowserTabInfo) => t.id === tid);
+          if (!local) continue;
+          if (raw.url !== undefined) local.url = String(raw.url ?? '');
+          if (raw.title !== undefined) local.title = String(raw.title ?? '');
+        }
+      }
+      // 非活动标签的状态事件只更新它的标签摘要，不污染当前活动标签的地址栏/标题
+      if (tabId && this.browserActiveTabId && tabId !== this.browserActiveTabId) {
+        const inactiveLocal = (this.browserTabs || []).find((t: BrowserTabInfo) => t.id === tabId);
+        if (inactiveLocal) {
+          if (src.url !== undefined) inactiveLocal.url = String(src.url ?? '');
+          if (src.title !== undefined) inactiveLocal.title = String(src.title ?? '');
+        }
+        return;
+      }
       s.url = String(src.url ?? '');
       s.title = String(src.title ?? '');
       s.can_go_back = !!src.can_go_back;
@@ -6225,6 +6480,14 @@ navItems: [] as Array<{ id: number; preview: string }>,
       const gen = Number(src.surface_generation);
       if (Number.isFinite(gen) && gen >= 0) {
         s.surface_generation = gen;
+      }
+      // 活动标签记录同步：标签条展示的地址/标题与应用状态一致
+      if (tabId) {
+        const activeLocal = (this.browserTabs || []).find((t: BrowserTabInfo) => t.id === tabId);
+        if (activeLocal) {
+          if (src.url !== undefined) activeLocal.url = String(src.url ?? '');
+          if (src.title !== undefined) activeLocal.title = String(src.title ?? '');
+        }
       }
     },
 
@@ -6505,6 +6768,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
         const width = Number(data.width);
         const height = Number(data.height);
         const session = String(data.session_name || '');
+        const tabId = String(data.tab_id || '').trim();
         if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
           if (session && this.currentSessionName && session !== this.currentSessionName) {
             this._getSessionRuntime(session).automationViewport = [width, height];
@@ -6516,6 +6780,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
           }
         }
         if (!session) return;
+        if (tabId) this._bindAutomationTabForSession(session, tabId);
         this.openBrowserTabForSession(session);
         return;
       }
@@ -6748,6 +7013,21 @@ navItems: [] as Array<{ id: number; preview: string }>,
         if (data.user_msg_id && !matchedUserMsg._msg_id) {
           matchedUserMsg._msg_id = Number(data.user_msg_id);
         }
+        // 新回合开始时用户消息已落库：立即乐观追加红点并向后端刷新权威索引，
+        // 避免长回合执行期间右侧红点导航一直停留在上一轮的旧消息。
+        if (!data.internal) {
+          const navSession = turnSession || eventSession || this.currentSessionName;
+          const userMsgId = Number(data.user_msg_id || matchedUserMsg._msg_id || 0);
+          if (userMsgId > 0) {
+            this._appendNavItemOptimistic(
+              navSession,
+              userMsgId,
+              turnUserText,
+              turnAttachments.length ? turnAttachments : matchedUserMsg.attachments,
+            );
+          }
+          void this.refreshNavIndex(navSession || undefined);
+        }
         const turnModelName = String(data.model_name || '').trim() || this.activeModelName || '';
         const turnModelId = String(data.model_id || '').trim() || this.activeModelId || '';
         const tail = this.messages[this.messages.length - 1];
@@ -6948,12 +7228,17 @@ navItems: [] as Array<{ id: number; preview: string }>,
         };
         const id = String(d.id || '');
         const idx = id ? calls.findIndex(c => c.id === id) : -1;
+        const askArgs = String(d.name || '') === 'ask_user'
+          && d.arguments && typeof d.arguments === 'object' && !Array.isArray(d.arguments)
+          ? { arguments: d.arguments as Record<string, unknown> }
+          : {};
         if (idx >= 0) {
           calls[idx] = {
             ...calls[idx],
             name: String(d.name || calls[idx].name),
             label: String(d.label || calls[idx].label),
             result,
+            ...askArgs,
           };
         } else {
           console.error('tool_finish 事件没有匹配的 tool_start，已创建孤儿记录:', d);
@@ -6962,6 +7247,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
             name: String(d.name || 'tool'),
             label: String(d.label || d.name || 'tool'),
             result,
+            ...askArgs,
           });
         }
       } else if (type === 'plan_updated') {
@@ -7204,6 +7490,12 @@ navItems: [] as Array<{ id: number; preview: string }>,
           }
           if (this.permRequest.sessionName === data.old) {
             this.permRequest.sessionName = data.new;
+          }
+          if (this.computerRun.owner_session_id === data.old) {
+            this.computerRun.owner_session_id = data.new;
+          }
+          if (this.browserNavRequest && this.browserNavRequest.session === data.old) {
+            this.browserNavRequest.session = data.new;
           }
         }
         if (Array.isArray(data.sessions)) {
@@ -7482,17 +7774,10 @@ navItems: [] as Array<{ id: number; preview: string }>,
         };
         const label = statusLabel[data.status] || data.status;
         const desc = data.description ? `：${data.description}` : '';
-        if (data.status === 'completed') {
-          this.notifyChatLocal(`后台子代理${label}${desc}`, 'notice', eventSession);
-        } else {
-          const last = this.messages[this.messages.length - 1];
-          if (last && last.role === 'assistant') {
-            last.error_note = `后台子代理${label}${desc}`;
-            this.notifyChatLocal(`后台子代理${label}${desc}`, 'notice', eventSession);
-          } else {
-            this.messages.push({ role: 'error', content: `后台子代理${label}${desc}` });
-          }
-        }
+        // 子代理终态统一走灰色「提示」：error_note / role='error' 是「运行错误」的
+        // 红色告警卡片，子代理超时/失败复用会在回合中重复显示（同一文案
+        // error_note + notice 各一条），也偏离系统提示的语义。
+        this.notifyChatLocal(`后台子代理${label}${desc}`, 'notice', eventSession);
       } else if (type === 'background_task_finished') {
         const code = Number(data.returncode);
         const tid = String(data.task_id || '');
@@ -8362,6 +8647,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
         const res = await api.clear_session_history(this.currentSessionName);
         if (res && res.ok) {
           this.messages = [];
+          this.navItems = [];
+          const seqMap = (this._navIndexReqSeq || (this._navIndexReqSeq = {})) as Record<string, number>;
+          seqMap[this.currentSessionName] = (seqMap[this.currentSessionName] || 0) + 1;
           this.currentStreamingText = '';
           this.currentThinkingText = '';
           this.usedSkills = [];

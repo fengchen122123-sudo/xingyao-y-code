@@ -154,6 +154,13 @@ def _watch_task_completion(task_id, process, command, session_id):
         else:
             time.sleep(2.0)
     cb = _on_task_finished
+    # 后台 shell 任务结束后按写操作失效只读工具缓存，避免 search_code/glob_files 返回陈旧结果
+    try:
+        from core import tool_cache as _bg_tool_cache
+
+        _bg_tool_cache.invalidate_after_mutation()
+    except Exception:
+        pass
     if cb is not None:
         try:
             cb(task_id, command, returncode, session_id, _read_log_tail(task_id))

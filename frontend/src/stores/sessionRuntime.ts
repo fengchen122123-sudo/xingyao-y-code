@@ -1,4 +1,4 @@
-import type { ChatMessage, FollowupSuggestion } from './appStore';
+import type { BrowserTabInfo, ChatMessage, FollowupSuggestion } from './appStore';
 import type { PlanData, TokenUsage } from '../types/pywebview';
 import type { SubagentTaskSnapshot } from '../utils/toolTrace';
 import type { AttachmentItem } from '../types/composer';
@@ -36,6 +36,9 @@ export interface SessionRuntimeState {
   automationViewport?: [number, number] | null;
   embeddedBrowserUrl?: string;
   embeddedBrowserTitle?: string;
+  // 内置浏览器多标签（每会话一套）：标签集与活动标签 id 随会话隔离
+  browserTabs?: BrowserTabInfo[];
+  browserActiveTabId?: string;
   bgTaskDetailId?: string;
   // 该会话最近查看的子代理详情任务 id：与 bgTaskDetailId 完全同口径随会话
   // 保存/恢复——切会话不残留上一个会话的查看对象，否则 SubagentPane 会用

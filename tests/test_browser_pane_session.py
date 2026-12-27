@@ -287,3 +287,120 @@ def test_set_active_session_does_not_clobber_already_visible_target_surface(monk
     assert result2 == {"ok": True, "session_name": "B", "activated": False}
     assert d._embedded_browser.calls == [("hide",)]
 
+
+def test_migrate_browser_pane_session_moves_all_ownership_tables(monkeypatch):
+    d = _dummy(monkeypatch, "session_abc")
+    d._browser_pane_owner_session = "session_abc"
+    d._browser_pane_mark_content("session_abc")
+    d._browser_pane_urls()["session_abc"] = "https://xh.token6688.com"
+    d._browser_pane_pending()["session_abc"] = {"url": "https://xh.token6688.com/next"}
+    d._browser_pane_bind_tab("auto-1", "session_abc")
+
+    d.migrate_browser_pane_session("session_abc", "查看指定站点页面")
+
+    assert d._browser_pane_owner() == "查看指定站点页面"
+    assert d._browser_pane_content_session() == "查看指定站点页面"
+    assert d._browser_pane_urls().get("查看指定站点页面") == "https://xh.token6688.com"
+    assert "session_abc" not in d._browser_pane_urls()
+    assert d._browser_pane_pending().get("查看指定站点页面") == {"url": "https://xh.token6688.com/next"}
+    assert d._browser_pane_tab_owners().get("auto-1") == "查看指定站点页面"
+    assert d.embedded_browser_session_tab_id("查看指定站点页面") == "auto-1"
+    assert d.embedded_browser_session_tab_id("session_abc") == ""
+
+
+def test_browser_pane_assign_after_mid_turn_rename_routes_to_new_session(monkeypatch):
+    """回归：回合中途会话被自动重命名后，回合线程仍带着旧会话名调用 browser_pane_assign，
+    必须自动沿别名表路由到最新会话名，否则前端 currentSessionName 不匹配会停在 about:blank。"""
+    d = _dummy(monkeypatch, "生成我的年度报告：帮我统")
+    d._current_session = "生成智能体年度使用报告"
+    d.migrate_browser_pane_session("生成我的年度报告：帮我统", "生成智能体年度使用报告")
+
+    url = "file:///E:/xingyaocodetmp/%E6%98%9F%E7%91%B6-2026-AI%E5%B9%B4%E5%BA%A6%E6%8A%A5%E5%91%8A.html"
+    res = d.browser_pane_assign(url, "生成我的年度报告：帮我统")
+
+    assert res["ok"] is True
+    assert res["session_name"] == "生成智能体年度使用报告"
+    assert d.events[-1] == (
+        "embedded_browser_assigned",
+        {"session_name": "生成智能体年度使用报告", "url": url},
+    )
+    assert "生成智能体年度使用报告" in d._browser_pane_pending()
+    assert "生成我的年度报告：帮我统" not in d._browser_pane_pending()
+
+
+def test_embedded_browser_tabs_adopts_orphan_pending_tab_on_first_open():
+    """回归：若无 tab_id 的 navigate 抢跑建了默认 tab-1 并缓存 _pending_url，
+    随后前端带真实 tab_id 的首次 open 必须接管它而不是新建空白标签遗弃 URL。"""
+    from core.embedded_browser import EmbeddedBrowserTabs
+
+    class FakeCtrl:
+        def __init__(self, tid):
+            self._tab_id = tid
+            self._webview = None
+            self._ready = False
+            self._pending_url = ""
+            self._url = ""
+            self.opened_with = []
+
+        def navigate(self, url):
+            self._pending_url = url
+            self._url = url
+            return {"ok": True}
+
+        def open(self, rect, url="", zoom=1.0, surface_generation=None):
+            self.opened_with.append((rect, url, self._pending_url))
+            return {"ok": True, "state": {"url": url or self._pending_url}}
+
+        def set_surface_hidden(self):
+            pass
+
+        def get_state(self):
+            return {"ok": True, "state": {"url": self._url}}
+
+    tabs = EmbeddedBrowserTabs(on_state=lambda _s: None, get_form=lambda: None)
+    tabs._spawn_controller = lambda tid: FakeCtrl(tid)
+
+    target_url = "file:///E:/xingyaocodetmp/report.html"
+    tabs.navigate(target_url)
+    assert list(tabs._tabs.keys()) == ["main"]
+
+    res = tabs.open({"x": 0, "y": 0, "width": 400, "height": 600}, url="", tab_id="btab-real-1")
+    assert res["ok"] is True
+    assert list(tabs._tabs.keys()) == ["btab-real-1"]
+    ctrl = tabs._tabs["btab-real-1"]
+    assert ctrl._pending_url == target_url
+    assert ctrl.opened_with == [({"x": 0, "y": 0, "width": 400, "height": 600}, "", target_url)]
+
+
+def test_automation_endpoint_background_session_allocates_tab_without_hijacking_foreground(monkeypatch):
+    monkeypatch.setattr(gui_browser_mixin.sys, "platform", "win32")
+    monkeypatch.setattr("core.computer.settings.get_project_browser_viewport", lambda _w: (1440, 900))
+    monkeypatch.setattr("core.workspace_context.get_workdir", lambda: "D:/proj")
+
+    class TabAutoController:
+        def __init__(self):
+            self.prepared = []
+
+        def prepare_automation(self, *, confirm_recreate=None, tab_id=""):
+            self.prepared.append(tab_id)
+            return {"ok": True, "endpoint": "http://127.0.0.1:9333", "tab_id": tab_id}
+
+    d = Dummy("B")
+    d._embedded_browser = TabAutoController()
+    d._browser_pane_mark_content("B")
+
+    endpoint = d.embedded_browser_automation_endpoint("A")
+    assert endpoint == "http://127.0.0.1:9333"
+    # 前台内容归属仍属于 B，不被后台自动化会话 A 篡改
+    assert d._browser_pane_content_session() == "B"
+    tab_a = d.embedded_browser_session_tab_id("A")
+    assert tab_a.startswith("auto-")
+    assert d._embedded_browser.prepared == [tab_a]
+    assert d.events == [
+        (
+            "embedded_browser_automation",
+            {"width": 1440, "height": 900, "session_name": "A", "tab_id": tab_a},
+        )
+    ]
+
+

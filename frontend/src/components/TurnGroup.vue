@@ -85,6 +85,12 @@
       </div>
     </template>
 
+    <AskUserAnswerRow
+      v-for="record in askUserAnswers"
+      :key="`ask-user-${record.callId}`"
+      :record="record"
+    />
+
     <MessageBubble
       v-for="m in group.tail"
       :key="msgKey(m)"
@@ -184,10 +190,12 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue';
 import AppIcon from './AppIcon.vue';
+import AskUserAnswerRow from './AskUserAnswerRow.vue';
 import ChangedFilesPanel from './ChangedFilesPanel.vue';
 import FoldCard from './FoldCard.vue';
 import MessageBubble from './MessageBubble.vue';
 import { useAppStore, type FollowupSuggestion } from '../stores/appStore';
+import { collectAskUserAnswers, type AskUserAnswerRecord } from '../utils/askUserRecord';
 import { formatDuration, formatTokenSpeed } from '../utils/tokenSpeed';
 import {
   collectFileChanges,
@@ -229,6 +237,17 @@ const turnModelName = computed(() => {
   return firstWithModel?.model_name || '';
 });
 const turnCancelled = computed(() => allAssistants.value.some((m) => m.cancelled));
+
+// 已回答的 ask_user 记录：问题 + 用户回答（来自工具结果 JSON），
+// 过程折叠时也保持可见，刷新历史后同样渲染。
+const askUserAnswers = computed(() => {
+  const records: AskUserAnswerRecord[] = [];
+  for (const m of [...props.group.middle, ...props.group.tail]) {
+    if (m.role !== 'assistant') continue;
+    records.push(...collectAskUserAnswers(m.tool_calls));
+  }
+  return records;
+});
 
 function msgHasProcess(m: TurnGroupInfo['tail'][number]): boolean {
   if (m.role !== 'assistant') return false;

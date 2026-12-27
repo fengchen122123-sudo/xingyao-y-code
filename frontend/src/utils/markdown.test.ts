@@ -62,3 +62,42 @@ describe('renderMarkdown 表格渲染', () => {
     expect(html).toContain('data-file-link="core/llm.py"');
   });
 });
+
+describe('renderMarkdown 链接文字内的行内代码', () => {
+  it('路径型行内代码作为链接文字时不泄漏占位符，也不嵌套 <a>', () => {
+    const md = '文档已写好：[`docs/imom-agent-jenkins-release-guide.md`](docs/imom-agent-jenkins-release-guide.md)';
+    const html = renderMarkdown(md);
+    expect(html).not.toContain('\uE000');
+    expect(html).not.toContain('FL0');
+    expect(html).toContain('data-file-link="docs/imom-agent-jenkins-release-guide.md"');
+    expect(html).toContain('<code>docs/imom-agent-jenkins-release-guide.md</code>');
+    expect((html.match(/<a\b/g) || []).length).toBe(1);
+  });
+
+  it('普通行内代码作为链接文字时保留 <code> 且不泄漏占位符', () => {
+    const md = '见 [`renderMarkdown()`](https://example.com/docs)';
+    const html = renderMarkdown(md);
+    expect(html).not.toContain('\uE000');
+    expect(html).not.toContain('IC0');
+    expect(html).toContain('<a href="https://example.com/docs" target="_blank" rel="noopener noreferrer">');
+    expect(html).toContain('<code>renderMarkdown()</code>');
+  });
+
+  it('链接文字混排普通文本与行内代码时按原顺序渲染', () => {
+    const md = '见 [函数 `foo()` 的说明](docs/a.md)';
+    const html = renderMarkdown(md);
+    expect(html).not.toContain('\uE000');
+    expect(html).toContain('data-file-link="docs/a.md"');
+    expect(html).toContain('函数 <code>foo()</code> 的说明');
+  });
+
+  it('同一条消息里的多个嵌套链接各自正确还原', () => {
+    const md = '[`a.md`](a.md) 和 [`b.md`](b.md) 以及 [文档 `b.md`](b.md)';
+    const html = renderMarkdown(md);
+    expect(html).not.toContain('\uE000');
+    expect(html).not.toMatch(/\b(?:FL|IC)\d+\b/);
+    expect((html.match(/<a\b/g) || []).length).toBe(3);
+    expect(html).toContain('<code>a.md</code>');
+    expect(html).toContain('<code>b.md</code>');
+  });
+});

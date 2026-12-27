@@ -71,6 +71,12 @@ from core.tools import (
 )
 from core.turn_events import TurnEventFactory
 from core.injection_markers import ORCHESTRATION_NUDGE_TEXT as _ORCHESTRATION_NUDGE_TEXT
+from core.raw_output_echo_guard import (
+    RAW_OUTPUT_ECHO_MAX_NUDGES,
+    RAW_OUTPUT_ECHO_NUDGE_TEXT,
+    collect_recent_tool_outputs,
+    detect_raw_output_echo,
+)
 
 # 电脑操控（Task 10，设计 9.3/19）：这里是轻量依赖，不碰键鼠也不碰浏览器；
 # controller 顶层也不反过来 import core.llm，不会循环导入。测试时通过 monkeypatch
@@ -1559,6 +1565,7 @@ def _chat_with_model_generator(
     recent_content_fingerprints = deque(maxlen=_DEGENERATE_WINDOW)
     degenerate_nudge_count = 0
     verify_claim_nudge_count = 0
+    raw_echo_nudge_count = 0
     turn_tool_call_count = 0
     # 本回合是否出现过写入类/命令执行类工具（按工具名累计，只读不写请求）。
     used_write_tools = False
@@ -1577,6 +1584,7 @@ def _chat_with_model_generator(
 
     progress_guard = TurnProgressGuard(max_unique_reads=progress_read_budget)
     failure_window = FailureWindow()
+    seen_failure_read_signatures: set[str] = set()
     tried_cycle_strategies: list[str] = []
     consecutive_error_steps = 0
     last_loop_guard_turn = -10
@@ -2107,6 +2115,20 @@ def _chat_with_model_generator(
             )
         except Exception:
             logger.debug("标记保活活跃回合失败（已忽略）", exc_info=True)
+    _prev_tool_cache_session = None
+    _tool_cache_bound = False
+    try:
+        from core import tool_cache as _turn_tool_cache
+
+        _effective_cache_session = str(
+            parent_session or cache_session_id or app_context.get_thread_session() or ""
+        ).strip() or None
+        if _effective_cache_session is not None:
+            _prev_tool_cache_session = _turn_tool_cache.get_current_session()
+            _turn_tool_cache.set_current_session(_effective_cache_session)
+            _tool_cache_bound = True
+    except Exception:
+        _tool_cache_bound = False
     try:
         from core.harness.turn_limits import load_turn_step_limit
 
@@ -2749,15 +2771,18 @@ def _chat_with_model_generator(
                 _notify_event(event_callback, "notice", {"message": truncated_notice.strip()})
 
             if cache_scope == "main" and keepalive_interval:
+                live_keepalive_session = cache_keepalive_service.resolve_active_session(
+                    _keepalive_active_token, telemetry_session_id
+                )
                 cache_keepalive_service.register_request(
                     kwargs,
                     interval=keepalive_interval,
                     telemetry={
                         "model_name": model_name,
                         "api_base": api_base,
-                        "session_id": telemetry_session_id,
+                        "session_id": live_keepalive_session,
                     },
-                    session_key=telemetry_session_id,
+                    session_key=live_keepalive_session,
                 )
 
             _persist_cache_request_diagnostic(request_diagnostic, stream_usage)
@@ -2945,7 +2970,7 @@ def _chat_with_model_generator(
                         pending_persistence.append(("user", degenerate_nudge))
                         flush_persistence()
                         progress_guard.observe(
-                            _step_progress_observation(None, session_id=parent_session)
+                            _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
                         )
                         if current_step is not None:
                             current_step.mark_assistant_ready()
@@ -3155,7 +3180,7 @@ def _chat_with_model_generator(
                         notice_text = "检测到验证声明但当前版本检查未通过或缺少有效退出码，已要求模型修复或如实说明。"
                     else:
                         nudge_text = VERIFY_CLAIM_NUDGE_TEXT
-                        notice_text = "检测到验证声明但本回合未执行任何命令，已要求模型补充真实运行输出。"
+                        notice_text = "检测到验证声明但缺少可核验的检查证据，已要求模型补充真实运行验证。"
                     _notify_event(event_callback, "notice", {
                         "message": notice_text,
                     })
@@ -3173,6 +3198,44 @@ def _chat_with_model_generator(
                     if current_step is not None and turn + 1 < max_turns:
                         current_step.complete()
                     continue
+                # 正文「整段复制工具原始输出」护栏（纯代码层兜底，最多催一次）：
+                # 提示词里已有“不要粘贴命令原始输出”的软约束，但长回合末尾注意力
+                # 稀释时模型仍可能把 stdout/JSON/字符画贴进正文当交付，这里检测到
+                # 就注入一次催促要求改写成简短中文结论后重试。
+                if (
+                    raw_echo_nudge_count < RAW_OUTPUT_ECHO_MAX_NUDGES
+                    and turn + 1 < max_turns
+                    and not (cancel_event is not None and cancel_event.is_set())
+                ):
+                    _recent_tool_outputs = collect_recent_tool_outputs(messages)
+                    _raw_echo_reason = detect_raw_output_echo(
+                        public_content, _recent_tool_outputs
+                    )
+                    if _raw_echo_reason:
+                        raw_echo_nudge_count += 1
+                        logger.info(
+                            "raw_output_echo_guard triggered: reason=%s recent_tools=%d reply_chars=%d",
+                            _raw_echo_reason,
+                            len(_recent_tool_outputs),
+                            len(str(public_content or "")),
+                        )
+                        _notify_event(event_callback, "notice", {
+                            "message": "检测到正文直接粘贴了工具原始输出，已要求模型改写成简短中文结论。",
+                        })
+                        echo_nudge = {
+                            "role": "user",
+                            "content": RAW_OUTPUT_ECHO_NUDGE_TEXT,
+                        }
+                        messages.append(echo_nudge)
+                        # 催促消息同样需要持久化，否则下一轮重建历史时上下文会缺失
+                        pending_persistence.append(("user", echo_nudge))
+                        flush_persistence()
+                        progress_guard.observe(
+                            _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
+                        )
+                        if current_step is not None and turn + 1 < max_turns:
+                            current_step.complete()
+                        continue
                 if allow_orchestration and parent_session and plan_continue_nudges < 2:
                     try:
                         from core.plan import get_default_plan_manager as _get_plan_for_nudge
@@ -3213,7 +3276,7 @@ def _chat_with_model_generator(
                         })
                         flush_persistence()
                         progress_guard.observe(
-                            _step_progress_observation(None, session_id=parent_session)
+                            _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
                         )
                         if current_step is not None and turn + 1 < max_turns:
                             current_step.complete()
@@ -3353,6 +3416,8 @@ def _chat_with_model_generator(
             step_used_write_tools, _step_used_command_tools = _tool_call_activity_kinds(
                 tool_calls_list
             )
+            used_write_tools = used_write_tools or step_used_write_tools
+            used_command_tools = used_command_tools or _step_used_command_tools
             if event_callback is None:
                 app_context.set_task_status('executing')
                 app_context.invalidate_ui()
@@ -3524,6 +3589,7 @@ def _chat_with_model_generator(
                 event_payload=_tool_event_payload,
                 finished_event_payload=_tool_finished_event_payload,
                 result_ok=_tool_result_ok,
+                max_parallel=8,
                 verification_revision_getter=lambda decoded: (
                     verification_tracker.check_revision_for_call(
                         decoded.name, decoded.arguments
@@ -3643,7 +3709,7 @@ def _chat_with_model_generator(
                 logger.debug("已静默注入编排提醒（session=%s turn=%s）", parent_session, parent_turn_id)
                 flush_persistence()
                 progress_guard.observe(
-                    _step_progress_observation(None, session_id=parent_session)
+                    _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
                 )
 
             from core.harness.tool_pipeline import REPEAT_CALL_BLOCKED_TEXT
@@ -3673,6 +3739,10 @@ def _chat_with_model_generator(
             else:
                 consecutive_error_steps = 0
 
+            step_new_reads = set(step_obs.read_signatures) - seen_failure_read_signatures
+            if step_new_reads:
+                seen_failure_read_signatures.update(step_new_reads)
+
             cycle_action = "continue"
             if non_perm_failures:
                 first_fail = non_perm_failures[0]
@@ -3691,9 +3761,9 @@ def _chat_with_model_generator(
                     sig,
                     revision=verification_tracker.current_revision(),
                     failure_set=extract_failure_set(fail_content) or None,
-                    new_read=bool(step_obs.read_signatures),
+                    new_read=bool(step_new_reads),
                 )
-            elif step_obs.mutation_committed or step_obs.read_signatures:
+            elif step_obs.mutation_committed or step_new_reads:
                 failure_window.reset()
 
             if cycle_action == "stop":
@@ -3929,6 +3999,13 @@ def _chat_with_model_generator(
         # 电脑操控 run 收尾（Task 10，设计 14.2）：任何 Turn 终态二选一调用
         # complete_run/stop，不留 running 租约；无 run 时是幂等 no-op。
         _finalize_computer_run()
+        if _tool_cache_bound:
+            try:
+                from core import tool_cache as _turn_tool_cache
+
+                _turn_tool_cache.set_current_session(_prev_tool_cache_session)
+            except Exception:
+                pass
         if _keepalive_active_token is not None:
             try:
                 from core.cache_keepalive import cache_keepalive_service

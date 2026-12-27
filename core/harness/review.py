@@ -178,11 +178,20 @@ def evaluate_review_outcome(
         review_revision=rev_arg,
         current_revision=cur_arg,
     )
+    state_lower = str(check_state).lower()
+    if action == "accept":
+        final_verdict = verdict.verdict
+    elif state_lower == "failed":
+        final_verdict = "failed"
+    elif state_lower in {"blocked", "cancelled", "timed_out"}:
+        final_verdict = state_lower
+    elif verdict.verdict == "accepted":
+        final_verdict = "unverified"
+    else:
+        final_verdict = verdict.verdict
     return {
         "action": action,
-        "verdict": verdict.verdict if action == "accept" else (
-            "failed" if str(check_state).lower() == "failed" else verdict.verdict
-        ),
+        "verdict": final_verdict,
         "checked_items": verdict.checked_items,
         "evidence_refs": verdict.evidence_refs,
         "actionable_suggestions": verdict.actionable_suggestions,

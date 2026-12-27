@@ -152,3 +152,49 @@ it('兜底提取保留 Markdown 附件内的代码围栏和附件标题示例', 
   expect(message.attachments?.map(attachment => attachment.name)).toEqual(['README[1].md', 'note.txt']);
   expect(message.attachments?.[0].inline_content).toBe(body);
 });
+
+it('pairHistoryToolMessages 为 ask_user 历史调用保留选项参数并挂上回答结果', () => {
+  const args = JSON.stringify({
+    question: '这次本地修复采用哪种数据库权限策略？',
+    options: ['选项 A', '选项 B', '选项 C'],
+  });
+  const result = JSON.stringify({
+    question: '这次本地修复采用哪种数据库权限策略？',
+    selected_index: -1,
+    selected: '我自己输入的回答',
+    custom: true,
+  });
+  const paired = pairHistoryToolMessages([
+    {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'call-ask', type: 'function', function: { name: 'ask_user', arguments: args } }],
+    },
+    { role: 'tool', tool_call_id: 'call-ask', name: 'ask_user', content: result },
+  ] as any);
+
+  expect(paired).toHaveLength(1);
+  const calls = paired[0].tool_calls || [];
+  expect(calls).toHaveLength(1);
+  expect(calls[0].name).toBe('ask_user');
+  expect(calls[0].arguments).toEqual({
+    question: '这次本地修复采用哪种数据库权限策略？',
+    options: ['选项 A', '选项 B', '选项 C'],
+  });
+  expect(calls[0].result?.result).toBe(result);
+});
+
+it('pairHistoryToolMessages 不会为其他工具保留 arguments', () => {
+  const paired = pairHistoryToolMessages([
+    {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'call-read', type: 'function', function: { name: 'read_file', arguments: '{"file_path":"README.md"}' } }],
+    },
+    { role: 'tool', tool_call_id: 'call-read', name: 'read_file', content: 'hello' },
+  ] as any);
+
+  const call = paired[0].tool_calls?.[0];
+  expect(call?.name).toBe('read_file');
+  expect(call?.arguments).toBeUndefined();
+});

@@ -109,3 +109,25 @@ def test_factory_external_browser_honors_project_viewport():
     assert (backend._viewport_width, backend._viewport_height) == (1024, 768)
     assert backend._use_process_worker is True
     assert backend._owns_context is True
+
+
+def test_rename_session_migrates_active_run_owner():
+    import threading
+
+    from core.computer.controller import ComputerControlService
+    from core.computer.models import ComputerCapability, ComputerOwner
+
+    service = ComputerControlService()
+    owner = ComputerOwner(
+        session_id="session_old",
+        turn_id="turn-1",
+        session_label="session_old",
+        cancel_event=threading.Event(),
+    )
+    cap = ComputerCapability(enabled=True, protocol="generic", targets=("browser",), browser="embedded")
+    service.start_run(owner, cap, target=None)
+    assert service.snapshot().owner_session_id == "session_old"
+
+    service.rename_session("session_old", "查看指定站点页面")
+    assert service.snapshot().owner_session_id == "查看指定站点页面"
+

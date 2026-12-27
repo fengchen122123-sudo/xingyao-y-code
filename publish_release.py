@@ -626,7 +626,7 @@ def main():
     print("ℹ 老版本应用内『检查更新』即可自动下载分卷拼接并校验安装。")
 
     try:
-        touch_release(token, release_id, tag, f"Y-CODE v{version}", body)
+        touch_release(token, release_id, tag, f"星瑶Code (XingYaoCode) v{version}", body)
         print("✔ 已触碰 Release，latest 指针已刷新")
     except Exception as e:
         print(f"⚠ 触碰 Release 失败（latest 指针可能滞留旧版，可网页端手动编辑一次）：{e}")

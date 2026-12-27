@@ -316,12 +316,18 @@ def _get_orchestration_worker_pool():
 
 
 def _submit_on_pool(pool, function, *args, **kwargs):
+    from core import tool_cache as _pool_tool_cache
+    from core.turn_undo import recorder as _pool_undo_recorder
     from core.workspace_context import get_workdir, workspace_scope
 
     workdir = get_workdir()
     thread_session = app_context.get_thread_session()
     thread_turn_source = app_context.get_thread_turn_source()
     thread_permission_mode = app_context.get_thread_permission_mode()
+    thread_automation_turn = app_context.get_thread_automation_turn()
+    tool_cache_session = _pool_tool_cache.get_current_session() or thread_session
+    undo_ctx = _pool_undo_recorder.current_context()
+    undo_checkpoint_id = undo_ctx.checkpoint_id if undo_ctx is not None else ""
     from core.plan import get_plan_route, set_current_plan_session as _bind_plan_route
 
     plan_session_id, plan_storage_dir = get_plan_route()
@@ -332,6 +338,7 @@ def _submit_on_pool(pool, function, *args, **kwargs):
         prev_session = app_context.get_thread_session()
         prev_turn_source = app_context.get_thread_turn_source()
         prev_plan_session, prev_plan_dir = get_plan_route()
+        prev_cache_session = _pool_tool_cache.get_current_session()
         cur_thread.name = "ycode-tool-call"
         try:
             with workspace_scope(workdir):
@@ -341,20 +348,42 @@ def _submit_on_pool(pool, function, *args, **kwargs):
                     app_context.set_thread_turn_source(thread_turn_source)
                 if plan_session_id:
                     _bind_plan_route(plan_session_id, storage_dir=plan_storage_dir)
+                if tool_cache_session:
+                    _pool_tool_cache.set_current_session(tool_cache_session)
+                if undo_checkpoint_id:
+                    _pool_undo_recorder.bind_thread(undo_checkpoint_id, owner=False)
                 permission_scope = (
                     app_context.permission_mode_scope(thread_permission_mode)
                     if thread_permission_mode
                     else None
                 )
+                automation_scope = (
+                    app_context.automation_turn_scope(thread_automation_turn)
+                    if thread_automation_turn
+                    else None
+                )
                 if permission_scope is not None:
                     permission_scope.__enter__()
+                if automation_scope is not None:
+                    automation_scope.__enter__()
                 try:
                     return function(*args, **kwargs)
                 finally:
+                    if automation_scope is not None:
+                        automation_scope.__exit__(None, None, None)
                     if permission_scope is not None:
                         permission_scope.__exit__(None, None, None)
         finally:
             cur_thread.name = prev_thread_name
+            if undo_checkpoint_id:
+                try:
+                    _pool_undo_recorder.unbind_thread()
+                except Exception:
+                    pass
+            try:
+                _pool_tool_cache.set_current_session(prev_cache_session)
+            except Exception:
+                pass
             try:
                 app_context.set_thread_session(prev_session)
             except Exception:
@@ -562,9 +591,10 @@ class ToolBatchExecutor:
             _journal_text_content(message).encode("utf-8")
         ).hexdigest()
         facts["duration_ms"] = max(0, int(duration_ms))
-        facts["result_status"] = (
-            "ok" if self.result_ok(prepared_call.decoded.name, message) else "error"
-        )
+        raw_meta = message.get(_TOOL_META_KEY) if isinstance(message, dict) else None
+        meta_is_error = bool(raw_meta.get("is_error")) if isinstance(raw_meta, dict) else False
+        ok = self.result_ok(prepared_call.decoded.name, message) and not meta_is_error
+        facts["result_status"] = "ok" if ok else "error"
         self._emit_journal(context, "tool_finished", facts)
 
     def _execute_timed(self, decoded, context):
@@ -646,12 +676,38 @@ class ToolBatchExecutor:
         return future.result()
 
     def prepare(self, tool_calls: list[dict], context: ToolExecutionContext):
+        from core.harness.tool_scheduler import plan_tool_batches
+
         decoded_by_id = {
             id(tool_call): decode_tool_call(tool_call) for tool_call in tool_calls
         }
         ordinal_by_id = {
             id(tool_call): ordinal for ordinal, tool_call in enumerate(tool_calls)
         }
+        dynamic_flag = (os.environ.get("YCODE_DYNAMIC_PARALLEL") or "1").strip().lower()
+        allow_dynamic = dynamic_flag not in {"0", "off", "false"}
+        allow_cross_file_writes = False
+        if allow_dynamic:
+            try:
+                in_plan_gate = bool(
+                    context.allow_subagents
+                    and (
+                        self.pipeline.plan_turn_checker(context.parent_turn_id)
+                        or self.pipeline.pending_plan_checker(context.parent_session)
+                    )
+                )
+                allow_cross_file_writes = (
+                    app_context.get_permission_mode() == "full" and not in_plan_gate
+                )
+            except Exception:
+                allow_cross_file_writes = False
+        batches = plan_tool_batches(
+            tool_calls,
+            context.registry,
+            max_concurrency=max(1, len(tool_calls)),
+            allow_dynamic_parallel=allow_dynamic,
+            allow_cross_file_writes=allow_cross_file_writes,
+        )
         return tuple(
             _PreparedToolBatch(
                 batch.parallel,
@@ -664,7 +720,7 @@ class ToolBatchExecutor:
                     for tool_call in batch.calls
                 ),
             )
-            for batch in group_tool_batches(tool_calls, context.registry)
+            for batch in batches
         )
 
     def begin_batch(self, batch, context, on_event):

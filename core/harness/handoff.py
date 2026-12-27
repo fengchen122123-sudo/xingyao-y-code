@@ -180,8 +180,20 @@ def build_handoff_snapshot(
 
     original_request = ""
     for m in visible_msgs:
-        if m.get("role") == "user" and str(m.get("content") or "").strip():
-            original_request = str(m.get("content") or "").strip()[:240]
+        if m.get("role") != "user":
+            continue
+        raw_content = m.get("content")
+        if isinstance(raw_content, list):
+            parts = [
+                str(part.get("text") or "").strip()
+                for part in raw_content
+                if isinstance(part, dict) and part.get("type") == "text"
+            ]
+            text = " ".join(p for p in parts if p).strip()
+        else:
+            text = str(raw_content or "").strip()
+        if text:
+            original_request = text[:240]
             break
     if not original_request and memory_summary:
         original_request = memory_summary[:240]
@@ -190,9 +202,18 @@ def build_handoff_snapshot(
     completed_plan: list[str] = []
     if plan_items is None:
         try:
-            from core.plan import PlanManager
+            from pathlib import Path
+            from core.plan import PlanManager, get_plan_route
 
-            plan_items = PlanManager(session_id=session_name).snapshot()
+            _route_sess, route_dir = get_plan_route()
+            storage_dir = route_dir
+            if workspace and str(workspace).strip().upper() != "GLOBAL":
+                ws_plan_dir = Path(str(workspace)) / ".ycode" / "plans"
+                if ws_plan_dir.is_dir():
+                    storage_dir = ws_plan_dir
+            plan_items = PlanManager(
+                session_id=session_name, storage_dir=storage_dir
+            ).snapshot()
         except Exception:
             plan_items = ()
     for item in plan_items or ():

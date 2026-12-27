@@ -289,15 +289,19 @@ it('writes error as a standalone message only when no turn is active', () => {
   expect(store.messages.at(-1)!.content).toBe('余额不足');
 });
 
-it('hangs failed background subagent notice on assistant message during a turn', () => {
+it('writes failed background subagent into a notice instead of an assistant error note', () => {
   const store = useAppStore();
   store.handleBridgeEvent(event('turn_start', { user_text: '调研' }));
   store.handleBridgeEvent(event('tool_start', { id: 'sub-1', name: 'run_subagent', label: '运行子代理', display: {} }));
   store.handleBridgeEvent(event('background_subagent_terminal', { status: 'failed', description: '子代理崩溃', summary: '' }));
 
-  const last = store.messages.at(-1)!;
-  expect(last.role).toBe('assistant');
-  expect(last.error_note).toContain('后台子代理');
+  // 超时/失败也走灰色「提示」：不再给 assistant 挂红色 error_note，
+  // 也不 push 红色「运行错误」气泡。
+  expect(store.messages.some(m => m.role === 'error')).toBe(false);
+  const notice = store.messages.find(m => m.role === 'notice' && String(m.content || '').includes('后台子代理'));
+  expect(notice?.content).toBe('后台子代理已失败：子代理崩溃');
+  const assistant = store.messages.find(m => m.role === 'assistant')!;
+  expect(assistant.error_note).toBeUndefined();
   expect(() => store.handleBridgeEvent(event('tool_finish', {
     id: 'sub-1', name: 'run_subagent', label: '运行子代理',
     ok: true, summary: '完成', result: 'done', duration_ms: 5000, display: {},

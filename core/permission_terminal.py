@@ -375,6 +375,33 @@ _KNOWN_QUERY_TOOLS = frozenset({
     "fetch_url",
     "search_news",
     "get_weather",
+    "office_read",
+    "recall_history",
+    "search_sessions",
+    "search_conversations",
+    "tool_result_read",
+    "read_session",
+    "read_session_by_id",
+    "list_sessions",
+    "read_project_profile",
+    "list_projects",
+    "automation_list",
+    "workflow_list",
+    "lan_peer_list",
+    "lan_peer_poll",
+    "lan_peer_inspect",
+    "mcp_list_servers",
+    "usage_stats",
+    "doctor_run",
+    "windows_clipboard_get",
+    "windows_process_list",
+    "windows_registry",
+    "novel_status",
+    "novel_outline",
+    "novel_wordcount",
+    "novel_audit",
+    "list_dispatches",
+    "get_dispatch_result",
 })
 _SENSITIVE_TOOL_NAMES = frozenset({
     "delete_file",
@@ -385,13 +412,33 @@ _SENSITIVE_TOOL_NAMES = frozenset({
 })
 
 
+_STATE_MUTATING_TOOL_NAMES = frozenset({
+    "dispatch_task",
+    "dispatch_batch",
+    "create_project",
+    "manage_memory",
+    "remember_decision",
+    "lan_peer_approve",
+    "lan_peer_manage",
+})
+
+
 def _permission_risk(function_name, arguments, tool_spec, path_access):
     if function_name == "sandbox_outside_access":
         return PermissionRisk.QUERY
     if function_name == "execute_command":
-        if bool(str(arguments.get("shell_id") or "").strip()):
+        shell_id = str(arguments.get("shell_id") or "").strip()
+        risk = classify_command_risk(
+            str(arguments.get("command", "")),
+            shell_id=shell_id,
+        )
+        # 只读查询命令无论是否指定解释器都按 QUERY 放行；灾难性命令同样不被解释器覆盖而降级。
+        # 非只读命令保持显式 shell 覆盖的敏感定级不变（不影响普通命令与无人值守既有约束）。
+        if risk in (PermissionRisk.QUERY, PermissionRisk.CATASTROPHIC):
+            return risk
+        if bool(shell_id):
             return PermissionRisk.SENSITIVE_MUTATION
-        return classify_command_risk(str(arguments.get("command", "")))
+        return risk
     if function_name == "manage_task":
         action = str(arguments.get("action", "")).strip().lower()
         return (
@@ -402,6 +449,8 @@ def _permission_risk(function_name, arguments, tool_spec, path_access):
     if path_access == "credential_write" or function_name in _SENSITIVE_TOOL_NAMES:
         return PermissionRisk.SENSITIVE_MUTATION
     if function_name in _PLAN_INTERNAL_PERMISSION_TOOLS:
+        return PermissionRisk.NORMAL_MUTATION
+    if function_name in _STATE_MUTATING_TOOL_NAMES:
         return PermissionRisk.NORMAL_MUTATION
     if function_name == "run_subagent":
         return PermissionRisk.QUERY

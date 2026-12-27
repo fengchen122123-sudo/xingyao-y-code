@@ -69,6 +69,8 @@ export interface ToolExecutionCall {
   label: string;
   started_at_ms?: number;
   args_preview?: string;
+  /** 仅 ask_user 保留原始参数（question/options），用于渲染已回答记录 */
+  arguments?: Record<string, unknown>;
   display?: ToolDisplay;
   result?: ToolExecutionResult;
   diff?: LegacyDiff;
