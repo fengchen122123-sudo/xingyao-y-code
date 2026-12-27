@@ -53,6 +53,7 @@ _MUTATING_TOOLS = frozenset({
     "multi_edit",
     "execute_command",
     "office_write",
+    "annual_report",
     "novel_init",
     "novel_track",
     "automation_create",
@@ -63,8 +64,25 @@ _MUTATING_TOOLS = frozenset({
     "session_manage",
     "manage_task",
     "save_memory",
-    "send_to_lan_peer",
+    "manage_memory",
+    "remember_decision",
+    "lan_peer_send",
+    "lan_peer_approve",
+    "lan_peer_manage",
     "browser_pane",
+    "undo_turn",
+    "mcp_add_server",
+    "mcp_remove_server",
+    "mcp_set_enabled",
+    "workflow_save",
+    "workflow_run",
+    "skill_manage",
+    "plugin_manage",
+    "hook_manage",
+    "pty_manage",
+    "dispatch_task",
+    "dispatch_batch",
+    "create_project",
 })
 
 
@@ -120,7 +138,8 @@ def authorize_discovered_tool(
             if spec is not None and (not getattr(spec, "read_only", False) or getattr(spec, "mutates_files", False)):
                 return False
         except Exception:
-            pass
+            # fail-closed：plan/confirm 模式下无法验证只读属性时拒绝发现放行
+            return False
 
     return True
 

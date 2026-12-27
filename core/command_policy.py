@@ -45,10 +45,37 @@ _READONLY_PYTHON_MODULES = frozenset({
     "dis",
     "tokenize",
     "json.tool",
-    "inspect",
 })
 _QUERY_FLAGS = {"-v", "--version", "-version", "-h", "--help"}
-_UNSAFE_COMMAND_TEXT = (";", "&", "|", "<", ">", "`", "\r", "\n", "$(")
+_UNSAFE_COMMAND_TEXT = (";", "&", "|", "<", ">", "`", "\r", "\n", "$(", "${")
+_FIND_UNSAFE_FLAGS = frozenset({
+    "-delete",
+    "-exec",
+    "-execdir",
+    "-ok",
+    "-okdir",
+    "-fprint",
+    "-fprint0",
+    "-fprintf",
+    "-fls",
+})
+_PYTHON_SAFE_NOARG_FLAGS = frozenset({
+    "-b",
+    "-bb",
+    "-B",
+    "-E",
+    "-I",
+    "-O",
+    "-OO",
+    "-P",
+    "-q",
+    "-s",
+    "-S",
+    "-u",
+    "-v",
+    "-vv",
+})
+_PYTHON_SAFE_VALUE_FLAGS = frozenset({"-W", "-X"})
 _PYTHON_OR_PIP = re.compile(r"(?:python|pip)(?:\d+(?:\.\d+)*)?(?:\.exe)?\Z", re.IGNORECASE)
 _QUERY_GIT_SUBCOMMANDS = {
     "status",
@@ -866,10 +893,53 @@ def is_dangerous_command(
     )
 
 
-def _safe_tokens(command: str) -> tuple[str, ...] | None:
+def _has_unsafe_unquoted_syntax(
+    command: str, *, single_quotes_are_literal: bool = False
+) -> bool:
+    """检测未加引号的子表达式/脚本块括号，以及 cmd 下的单引号元字符注入。"""
+    in_single = False
+    in_double = False
+    i = 0
+    length = len(command)
+    while i < length:
+        ch = command[i]
+        nxt = command[i + 1] if i + 1 < length else ""
+        if ch in {"\r", "\n"}:
+            return True
+        if not in_single and (command[i : i + 2] in {"$(", "${"} or ch == "`"):
+            return True
+        if os.name != "nt" and not in_single and ch == "\\" and i + 1 < length:
+            i += 2
+            continue
+        if not single_quotes_are_literal and ch == "'" and not in_double:
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if in_single and os.name == "nt" and ch in {"&", "<", ">", ";"}:
+            return True
+        if not in_single and not in_double:
+            if ch in {"(", ")", "{", "}"}:
+                return True
+            if single_quotes_are_literal and ch in {"&", "|", "<", ">", ";", "^"}:
+                return True
+        i += 1
+    return in_single or in_double
+
+
+def _safe_tokens(
+    command: str, *, single_quotes_are_literal: bool = False
+) -> tuple[str, ...] | None:
     if not isinstance(command, str) or not command.strip():
         return None
     if any(fragment in command for fragment in _UNSAFE_COMMAND_TEXT):
+        return None
+    if _has_unsafe_unquoted_syntax(
+        command, single_quotes_are_literal=single_quotes_are_literal
+    ):
         return None
     try:
         tokens = tuple(shlex.split(command, posix=os.name != "nt"))
@@ -887,11 +957,83 @@ def _is_git_command(executable: str) -> bool:
     return executable in {"git", "git.exe"}
 
 
+def _extract_python_module(tokens: tuple[str, ...]) -> tuple[str, tuple[str, ...]] | None:
+    """仅当 -m 是 Python 的首个执行选择器时返回 (模块名小写, 模块后续参数)。"""
+    i = 1
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok == "--":
+            return None
+        if tok == "-m":
+            if i + 1 < n and tokens[i + 1]:
+                return tokens[i + 1].lower(), tokens[i + 2 :]
+            return None
+        if tok.startswith("-m") and len(tok) > 2:
+            return tok[2:].lower(), tokens[i + 1 :]
+        if tok in _PYTHON_SAFE_NOARG_FLAGS:
+            i += 1
+            continue
+        if tok in _PYTHON_SAFE_VALUE_FLAGS:
+            i += 2
+            continue
+        if any(tok.startswith(prefix) and len(tok) > len(prefix) for prefix in _PYTHON_SAFE_VALUE_FLAGS):
+            i += 1
+            continue
+        # 碰到脚本文件、-c 或其它未识别参数，不再视为纯 -m 启动
+        return None
+    return None
+
+
+def _is_readonly_json_tool_args(args: tuple[str, ...]) -> bool:
+    """python -m json.tool 接受 [infile [outfile]]；超过 1 个位置参数会写磁盘。"""
+    positional = 0
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        low = tok.lower()
+        if low == "--indent":
+            i += 2
+            continue
+        if low.startswith("-"):
+            i += 1
+            continue
+        positional += 1
+        if positional > 1:
+            return False
+        i += 1
+    return True
+
+
 def _has_inline_exec_flag(tokens: tuple[str, ...]) -> bool:
     executable = _normalized_executable(tokens[0])
     is_python = _is_python_or_pip(tokens[0])
     is_shell = executable in _SHELL_EXECUTABLES
     is_script_eval = executable in _SCRIPT_EVAL_EXECUTABLES
+    if is_python:
+        # 仅在首个执行选择器之前扫描 Python 解释器参数，防止 -c"..." 或脚本后伪造 -m
+        i = 1
+        while i < len(tokens):
+            tok = tokens[i]
+            flag = tok.lower()
+            if flag == "-c" or (flag.startswith("-c") and len(flag) > 2):
+                return True
+            if flag == "-m":
+                module_name = tokens[i + 1].lower() if i + 1 < len(tokens) else ""
+                return module_name not in _SAFE_PYTHON_MODULES
+            if flag.startswith("-m") and len(flag) > 2:
+                return flag[2:] not in _SAFE_PYTHON_MODULES
+            if tok in _PYTHON_SAFE_NOARG_FLAGS:
+                i += 1
+                continue
+            if tok in _PYTHON_SAFE_VALUE_FLAGS:
+                i += 2
+                continue
+            if any(tok.startswith(p) and len(tok) > len(p) for p in _PYTHON_SAFE_VALUE_FLAGS):
+                i += 1
+                continue
+            break
+        return False
     i = 1
     while i < len(tokens):
         flag = tokens[i].lower()
@@ -899,19 +1041,25 @@ def _has_inline_exec_flag(tokens: tuple[str, ...]) -> bool:
             return True
         if flag in {"/c", "/k"} and executable == "cmd":
             return True
-        if flag == "-c" and (is_python or is_shell or is_script_eval):
+        if (flag == "-c" or (flag.startswith("-c") and len(flag) > 2)) and (
+            is_shell or is_script_eval
+        ):
             return True
-        if flag in {"-e", "--eval"} and (is_script_eval or is_shell):
+        if (
+            flag in {"-e", "--eval"}
+            or flag.startswith("--eval=")
+            or (flag.startswith("-e") and len(flag) > 2)
+        ) and (is_script_eval or is_shell):
             return True
-        if flag == "-p" and executable in {"perl", "ruby"}:
+        if (flag == "-p" or (flag.startswith("-p") and len(flag) > 2)) and executable in {
+            "perl",
+            "ruby",
+        }:
             return True
-        if flag in {"-p", "--print"} and executable in {"node", "nodejs"}:
+        if (
+            flag in {"-p", "--print"} or flag.startswith("--print=")
+        ) and executable in {"node", "nodejs"}:
             return True
-        if flag == "-m" and is_python:
-            module_name = tokens[i + 1].lower() if i + 1 < len(tokens) else ""
-            if module_name not in _SAFE_PYTHON_MODULES:
-                return True
-            i += 1
         i += 1
     return False
 
@@ -923,14 +1071,38 @@ def _normalized_executable(token: str) -> str:
     return executable
 
 
-def _classify_git_command(arguments: tuple[str, ...]) -> PermissionRisk:
+def _has_dangerous_git_query_flag(raw_rest: tuple[str, ...]) -> bool:
+    """拦截会执行外部命令或写文件的 git 查询标志（区分大小写，保留 git grep -o）。"""
+    for raw in raw_rest:
+        low = raw.lower()
+        if (
+            low == "--output"
+            or low.startswith("--output=")
+            or low == "--open-files-in-pager"
+            or low.startswith("--open-files-in-pager=")
+            or low == "--ext-diff"
+            or low == "--textconv"
+            or low == "--exec-path"
+            or low.startswith("--exec-path=")
+            or raw == "-O"
+            or (raw.startswith("-O") and len(raw) > 2)
+        ):
+            return True
+    return False
+
+
+def _classify_git_command(raw_arguments: tuple[str, ...]) -> PermissionRisk:
     """精确区分只读 git 查询、安全选项查询与变更型 git 子命令。"""
+    arguments = tuple(arg.lower() for arg in raw_arguments)
     if not arguments or (len(arguments) == 1 and arguments[0] in _QUERY_FLAGS):
         return PermissionRisk.QUERY
     sub = arguments[0]
-    if sub in _QUERY_GIT_SUBCOMMANDS:
-        return PermissionRisk.QUERY
     rest = arguments[1:]
+    raw_rest = raw_arguments[1:]
+    if sub in _QUERY_GIT_SUBCOMMANDS:
+        if _has_dangerous_git_query_flag(raw_rest):
+            return PermissionRisk.SENSITIVE_MUTATION
+        return PermissionRisk.QUERY
     if sub == "branch":
         if any(arg in _GIT_BRANCH_WRITE_FLAGS for arg in rest):
             return PermissionRisk.SENSITIVE_MUTATION
@@ -978,7 +1150,7 @@ def _classify_single_command_tokens(
         return PermissionRisk.QUERY
 
     if executable == "git":
-        return _classify_git_command(arguments)
+        return _classify_git_command(tokens[1:])
 
     if executable in _DELETE_COMMANDS or executable in _PROCESS_KILL_COMMANDS:
         return PermissionRisk.SENSITIVE_MUTATION
@@ -986,37 +1158,73 @@ def _classify_single_command_tokens(
     if arguments and (executable, arguments[0]) in _PACKAGE_MUTATION_PAIRS:
         return PermissionRisk.SENSITIVE_MUTATION
 
-    if _is_python_or_pip(tokens[0]) and "-m" in arguments:
-        m_idx = arguments.index("-m")
-        mod = arguments[m_idx + 1] if m_idx + 1 < len(arguments) else ""
-        if mod in _READONLY_PYTHON_MODULES:
-            return PermissionRisk.QUERY
-        if mod in _SAFE_PYTHON_MODULES:
-            return PermissionRisk.NORMAL_MUTATION
+    if _is_python_or_pip(tokens[0]):
+        py_mod = _extract_python_module(tokens)
+        if py_mod is not None:
+            mod, mod_args = py_mod
+            if mod in _READONLY_PYTHON_MODULES:
+                if mod == "json.tool" and not _is_readonly_json_tool_args(mod_args):
+                    return PermissionRisk.NORMAL_MUTATION
+                return PermissionRisk.QUERY
+            if mod in _SAFE_PYTHON_MODULES:
+                return PermissionRisk.NORMAL_MUTATION
 
     if executable == "ruff" and arguments and arguments[0] == "check":
-        if "--fix" not in arguments:
-            return PermissionRisk.QUERY
-        return PermissionRisk.NORMAL_MUTATION
-
-    if executable == "tsc" and "--noemit" in arguments:
+        if any(
+            arg in {"--fix", "--fix-only", "--unsafe-fixes", "--add-noqa"}
+            or arg.startswith("--fix=")
+            for arg in arguments[1:]
+        ):
+            return PermissionRisk.NORMAL_MUTATION
         return PermissionRisk.QUERY
 
-    if executable == "pytest" and "--collect-only" in arguments:
+    if executable == "tsc":
+        has_noemit = False
+        emit_disabled = True
+        for idx, arg in enumerate(arguments):
+            if arg == "--emitdeclarationonly" or arg.startswith("--emitdeclarationonly="):
+                emit_disabled = False
+            elif arg == "--noemit":
+                nxt = arguments[idx + 1] if idx + 1 < len(arguments) else ""
+                if nxt in {"false", "0"}:
+                    emit_disabled = False
+                else:
+                    has_noemit = True
+            elif arg.startswith("--noemit="):
+                val = arg.split("=", 1)[1]
+                if val in {"false", "0"}:
+                    emit_disabled = False
+                elif val in {"true", "1"}:
+                    has_noemit = True
+        if has_noemit and emit_disabled:
+            return PermissionRisk.QUERY
+
+    if executable in {"rg", "ripgrep"}:
+        if any(
+            arg in {"--pre", "--pre-glob"}
+            or arg.startswith("--pre=")
+            or arg.startswith("--pre-glob=")
+            for arg in arguments
+        ):
+            return PermissionRisk.SENSITIVE_MUTATION
         return PermissionRisk.QUERY
 
     if executable in _QUERY_COMMANDS:
         return PermissionRisk.QUERY
 
     if executable in _QUERY_PIPELINE_TOOLS:
-        if any("{" in token or "}" in token for token in tokens[1:]):
+        if any(
+            ch in token
+            for token in tokens[1:]
+            for ch in ("{", "}", "(", ")")
+        ):
             return PermissionRisk.NORMAL_MUTATION
         return PermissionRisk.QUERY
 
     if executable == "find":
         return (
             PermissionRisk.SENSITIVE_MUTATION
-            if "-delete" in arguments
+            if any(arg in _FIND_UNSAFE_FLAGS for arg in arguments)
             else PermissionRisk.QUERY
         )
 
@@ -1035,7 +1243,9 @@ def _classify_single_command_tokens(
     return PermissionRisk.NORMAL_MUTATION
 
 
-def _split_safe_compound_segments(command: str) -> list[tuple[str, ...]] | None:
+def _split_safe_compound_segments(
+    command: str, *, single_quotes_are_literal: bool = False
+) -> list[tuple[str, ...]] | None:
     if not isinstance(command, str) or not command.strip():
         return None
 
@@ -1057,7 +1267,7 @@ def _split_safe_compound_segments(command: str) -> list[tuple[str, ...]] | None:
             buf.append(nxt)
             i += 2
             continue
-        if ch == "'" and not in_double:
+        if not single_quotes_are_literal and ch == "'" and not in_double:
             in_single = not in_single
             buf.append(ch)
             i += 1
@@ -1067,8 +1277,12 @@ def _split_safe_compound_segments(command: str) -> list[tuple[str, ...]] | None:
             buf.append(ch)
             i += 1
             continue
+        if in_single and os.name == "nt" and ch in {"&", "<", ">", ";"}:
+            return None
         if not in_single and not in_double:
-            if ch in {"<", ">"}:
+            if ch in {"<", ">", "(", ")", "{", "}"}:
+                return None
+            if single_quotes_are_literal and ch == "^":
                 return None
             if ch == "&":
                 if nxt == "&":
@@ -1117,16 +1331,23 @@ _RISK_SEVERITY = {
 }
 
 
-def classify_command_risk(command: str, *, workdir=None, home=None) -> PermissionRisk:
+def classify_command_risk(
+    command: str, *, workdir=None, home=None, shell_id: str = ""
+) -> PermissionRisk:
     """Classify a shell command without executing or expanding it."""
     if is_dangerous_command(command, workdir=workdir, home=home):
         return PermissionRisk.CATASTROPHIC
 
-    tokens = _safe_tokens(command)
+    single_quotes_are_literal = _normalized_executable(str(shell_id or "")) == "cmd"
+    tokens = _safe_tokens(
+        command, single_quotes_are_literal=single_quotes_are_literal
+    )
     if tokens is not None:
         return _classify_single_command_tokens(tokens)
 
-    segments = _split_safe_compound_segments(command)
+    segments = _split_safe_compound_segments(
+        command, single_quotes_are_literal=single_quotes_are_literal
+    )
     if not segments:
         return PermissionRisk.SENSITIVE_MUTATION
 

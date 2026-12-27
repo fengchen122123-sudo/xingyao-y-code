@@ -90,7 +90,7 @@
       />
 
       <button
-        v-if="store.computerRunIsBrowser && !store.computerRunTerminal"
+        v-if="isCurrentSessionBrowserRun"
         class="bp-btn bp-btn-stop"
         data-test="bp-computer-stop"
         :disabled="store.computerControlMutating"
@@ -331,6 +331,12 @@ watch(
   { flush: 'post' },
 );
 
+const isCurrentSessionBrowserRun = computed(() => {
+  if (!store.computerRunIsBrowser || store.computerRunTerminal) return false;
+  const owner = String(store.computerRun.owner_session_id || '');
+  return !owner || owner === store.currentSessionName;
+});
+
 function stopBrowserControl(): void {
   void store.stopComputerControl();
 }
@@ -495,6 +501,8 @@ const viewportConstrained = computed(() => {
 
 const constrainedThumbUrl = computed(() => {
   if (!viewportConstrained.value) return '';
+  const owner = String(store.computerRun.owner_session_id || '');
+  if (owner && owner !== store.currentSessionName) return '';
   return String(store.computerRun.preview_url || '');
 });
 
@@ -635,6 +643,7 @@ function goTo(url: string) {
   if (!url || unsupported.value || bridgeWaiting.value) return;
   store.ensureBrowserTab();
   store.embeddedBrowser.url = url;
+  store.embeddedBrowser.loading = true;
   // 地址栏导航写入当前活动标签（标签条标题/地址同步）
   const tab = (store.browserTabs || []).find(t => t.id === store.browserActiveTabId);
   if (tab) tab.url = url;
@@ -784,9 +793,26 @@ function onGripUp() {
 }
 
 watch(
+  () => store.currentSessionName,
+  () => {
+    editing.value = false;
+    sizeMenuOpen.value = false;
+  },
+);
+
+watch(
   () => store.embeddedBrowser.automationViewport,
   (viewport) => {
-    if (!viewport) return;
+    if (!viewport) {
+      // 切到未处于自动化的会话时，复位由上一会话自动化开启的视口框（fill=true），
+      // 避免另一会话的自动化视口框残留在当前会话的浏览器面板里。
+      if (freeSize.value.on && freeSize.value.fill) {
+        freeSize.value = { ...freeSize.value, on: false, fill: false };
+        updateFitScale();
+        void nextTick(() => surface.syncNow());
+      }
+      return;
+    }
     // 自动化视口默认「跟随面板」：铺满面板、随窗口最大化/还原缩放，不再留白
     freeSize.value = { on: true, w: viewport[0], h: viewport[1], fill: true };
     sizeMenuOpen.value = false;
@@ -817,7 +843,7 @@ watch(frameRenderable, (renderable) => {
 
 async function calibrate() {
   try {
-    const res = await readApi()?.browser_pane_get_state?.();
+    const res = await readApi()?.browser_pane_get_state?.(store.currentSessionName);
     if (res && res.ok && res.state) {
       store.applyEmbeddedBrowserState(res.state);
     } else if (res && res.ok === false && res.error === 'unsupported_platform') {

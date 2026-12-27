@@ -530,21 +530,39 @@ def _read_lines_streaming(path, start, count):
             return list(islice(f, start, start + count))
 
 
+def _record_read_for_cached_content(session_id, resolved, content, offset):
+    """缓存命中路径也要刷新当前会话的 fresh_read_guard，防止跨会话 StaleReadError 死锁。"""
+    try:
+        from core.fresh_read_guard import record_read
+
+        text = str(content or "")
+        is_full = (
+            int(offset or 0) <= 0
+            and "\n... (文件较大：" not in text
+            and "\n... (文件共 " not in text
+        )
+        record_read(session_id or "", str(resolved), full_read=is_full)
+    except Exception:
+        pass
+
+
 def read_file(file_path, offset=0, limit=None, compress=False, with_line_numbers=False):
     resolved = _resolve_workspace_path(file_path, allow_trusted_read=True)
+    session_id = _tool_cache.get_current_session()
 
     cache_key = _tool_cache.read_file_key(
         str(resolved), offset, limit, compress, with_line_numbers
     )
     cached = _tool_cache.read_file_get(cache_key)
     if cached is not None:
+        _record_read_for_cached_content(session_id, resolved, cached, offset)
         return cached
 
-    session_id = _tool_cache.get_current_session()
     if session_id:
         shared_key = ("read_file", cache_key)
         shared = _tool_cache.shared_get(session_id, shared_key)
         if shared is not None:
+            _record_read_for_cached_content(session_id, resolved, shared, offset)
             return shared
 
     # 大文件自适应：未显式指定 limit 时，按文件大小决定默认读取行数
@@ -1239,6 +1257,10 @@ def execute_command(
             while True:
                 if cancel_event is not None and cancel_event.is_set():
                     _stop_process_tree(process)
+                    try:
+                        _invalidate_caches_after_command(command)
+                    except Exception:
+                        pass
                     return "🛑 命令已被用户强行中断终止。"
                 if (
                     _sink_size(stdout_sink) + _sink_size(stderr_sink)

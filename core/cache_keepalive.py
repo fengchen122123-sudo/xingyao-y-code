@@ -241,8 +241,19 @@ class CacheKeepaliveService:
             if key is not None and not self._is_turn_active_locked(key):
                 entry = self._entries.get(key)
                 if entry is not None:
-                    entry["last_activity"] = time.monotonic()
+                    now = time.monotonic()
+                    entry["last_activity"] = now
+                    entry["last_main_activity"] = now
             self._condition.notify_all()
+
+    def resolve_active_session(self, token, fallback=None):
+        """按活跃回合 token 解析当前会话名（会话中途改名后返回最新名）。"""
+        if token is not None:
+            with self._condition:
+                active_key = self._active_turns.get(token)
+                if active_key:
+                    return active_key
+        return fallback
 
     def rename_session(self, old_session_key, new_session_key):
         """会话改名时迁移保活快照与活跃标记，防止旧名残留孤儿保活定时触发。"""
@@ -291,14 +302,17 @@ class CacheKeepaliveService:
                         "snapshot": None,
                         "telemetry": {},
                         "last_activity": 0.0,
+                        "last_main_activity": 0.0,
                         "interval": resolved_interval,
                         "revision": 0,
                     }
                     self._entries[resolved_key] = entry
+                now = time.monotonic()
                 entry["snapshot"] = snapshot
                 entry["telemetry"] = deepcopy(telemetry) if telemetry else {}
                 entry["interval"] = resolved_interval
-                entry["last_activity"] = time.monotonic()
+                entry["last_activity"] = now
+                entry["last_main_activity"] = now
                 entry["revision"] += 1
                 self._last_error = ""
                 self._evict_oldest_locked(exclude=resolved_key)
@@ -337,6 +351,12 @@ class CacheKeepaliveService:
             snapshot = entry.get("snapshot")
             return deepcopy(snapshot) if snapshot else None
 
+    @staticmethod
+    def _effective_activity(entry):
+        last_act = entry["last_activity"]
+        last_main = entry.get("last_main_activity", last_act)
+        return min(last_act, last_main)
+
     def _evict_oldest_locked(self, exclude=None):
         if len(self._entries) <= MAX_KEEPALIVE_SESSIONS:
             return
@@ -344,7 +364,7 @@ class CacheKeepaliveService:
         if not candidates:
             return
         oldest_key = min(
-            candidates, key=lambda key: self._entries[key]["last_activity"]
+            candidates, key=lambda key: self._effective_activity(self._entries[key])
         )
         del self._entries[oldest_key]
         logger.info(
@@ -358,7 +378,7 @@ class CacheKeepaliveService:
             key
             for key, entry in self._entries.items()
             if not self._is_turn_active_locked(key)
-            and now - entry["last_activity"] > KEEPALIVE_IDLE_EXPIRE_SECONDS
+            and now - self._effective_activity(entry) > KEEPALIVE_IDLE_EXPIRE_SECONDS
         ]
         for key in expired:
             del self._entries[key]

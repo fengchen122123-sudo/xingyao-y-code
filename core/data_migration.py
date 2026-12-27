@@ -26,6 +26,7 @@ import re
 import shlex
 import shutil
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -194,6 +195,8 @@ _KNOWN_TOP_DIRS: frozenset[str] = frozenset({
     "scripts",
     "backups",
     "browser-profiles",
+    "browser_profile",
+    "browser_profile_cdp",
     "webview",
     "pets",
     "pet-runtime",
@@ -232,6 +235,8 @@ _CACHE_GROUP_TOP_DIRS: frozenset[str] = frozenset({
     "xingyao-pet-data",
     "webview",
     "browser-profiles",
+    "browser_profile",
+    "browser_profile_cdp",
     "cache",
     "logs",
     "tmp",
@@ -821,8 +826,13 @@ def _detect_active_legacy_writer(
                 name = str(proc.info.get("name") or "").lower()
                 if pid in self_pids:
                     continue
-                if name in ("y-code.exe", "ycode.exe"):
-                    return f"检测到旧版进程仍在运行 ({name}, pid={pid})"
+                if name in (
+                    "y-code.exe",
+                    "ycode.exe",
+                    "xingyaocode-desktop.exe",
+                    "xingyaocode.exe",
+                ):
+                    return f"检测到星瑶进程仍在运行 ({name}, pid={pid})"
         except Exception:
             pass
 
@@ -1127,7 +1137,7 @@ def _rewrite_active_skills_paths(
             rel = _is_within_root(item, legacy_root)
             if rel is not None:
                 target_staged = _safe_child_path(staged_root, rel) if rel else staged_root
-                if target_staged is not None and os.path.lexists(target_staged):
+                if target_staged is not None and os.path.lexists(_fs_path(target_staged)):
                     updated.append(str(new_root / rel) if rel else str(new_root))
                     rewritten = True
                     continue
@@ -1178,7 +1188,7 @@ def _rewrite_mcp_paths(
             rel = _is_within_root(cwd_val, legacy_root)
             if rel is not None:
                 target_staged = _safe_child_path(staged_root, rel) if rel else staged_root
-                if target_staged is not None and os.path.lexists(target_staged):
+                if target_staged is not None and os.path.lexists(_fs_path(target_staged)):
                     sdata["cwd"] = str(new_root / rel) if rel else str(new_root)
                     rewritten = True
                 else:
@@ -1195,7 +1205,7 @@ def _rewrite_mcp_paths(
                     rel = _is_within_root(arg, legacy_root)
                     if rel is not None:
                         target_staged = _safe_child_path(staged_root, rel) if rel else staged_root
-                        if target_staged is not None and os.path.lexists(target_staged):
+                        if target_staged is not None and os.path.lexists(_fs_path(target_staged)):
                             new_args.append(str(new_root / rel) if rel else str(new_root))
                             args_changed = True
                             continue
@@ -1278,7 +1288,7 @@ def _rewrite_hook_command(
         rel = _is_within_root(inner, legacy_root)
         if rel is not None:
             target_staged = _safe_child_path(staged_root, rel) if rel else staged_root
-            if target_staged is not None and os.path.lexists(target_staged):
+            if target_staged is not None and os.path.lexists(_fs_path(target_staged)):
                 new_path = str(new_root / rel) if rel else str(new_root)
                 if quote:
                     rep = f"{quote}{new_path}{quote}"
@@ -1666,6 +1676,44 @@ def _remove_empty_dirs_bottom_up(root: Path, allowed_subdirs: set[str]) -> None:
         pass
 
 
+def _remove_file_clear_readonly(path_fs: str) -> None:
+    """删除文件；Windows 下遇到只读属性（如 .git/objects）先清只读位再删。"""
+    try:
+        os.remove(path_fs)
+    except PermissionError:
+        if sys.platform == "win32":
+            try:
+                os.chmod(path_fs, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
+            os.remove(path_fs)
+        else:
+            raise
+
+
+def _rmtree_clear_readonly(func, path, _exc_info) -> None:
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+    except OSError:
+        pass
+
+
+def _safe_walk_bottom_up(root_dir: Path) -> list[tuple[Path, list[str], list[str]]]:
+    """安全自底向上遍历目录：先 topdown 剪枝所有符号链接与 NTFS 目录联接，绝不穿越重解析点。"""
+    entries: list[tuple[Path, list[str], list[str]]] = []
+    root_fs = _fs_path(root_dir)
+    if not os.path.isdir(root_fs) or _is_reparse_or_link(root_fs):
+        return entries
+    for cur_str, dirnames, filenames in os.walk(root_fs, topdown=True, followlinks=False):
+        cur_p = Path(_strip_fs_prefix(cur_str))
+        safe_dirs = [d for d in dirnames if not _is_reparse_or_link(cur_p / d)]
+        dirnames[:] = safe_dirs
+        entries.append((cur_p, list(safe_dirs), list(filenames)))
+    entries.reverse()
+    return entries
+
+
 def _cleanup_manifest_items(
     legacy_root: Path,
     manifest: dict[str, Any],
@@ -1697,7 +1745,7 @@ def _cleanup_manifest_items(
                 # 文件内容已被用户/外部进程改写：保留，不误删
                 modified_items.append(rel)
                 continue
-            os.remove(src_fs)
+            _remove_file_clear_readonly(src_fs)
         except OSError:
             remaining_files.append(rel)
 
@@ -1823,7 +1871,9 @@ def _remove_staging_dir(staging_dir: Optional[Path]) -> None:
     staging_fs = _fs_path(staging_dir)
     if not os.path.lexists(staging_fs) or _is_reparse_or_link(staging_fs):
         return
-    shutil.rmtree(staging_fs, ignore_errors=True)
+    shutil.rmtree(staging_fs, onerror=_rmtree_clear_readonly)
+    if os.path.lexists(staging_fs):
+        shutil.rmtree(staging_fs, ignore_errors=True)
 
 
 def _read_candidate_marker(target_dir: Path) -> Optional[dict[str, Any]]:
@@ -2907,10 +2957,8 @@ def _run_migration_locked(
                             remaining_cleanup=rem_files + rem_dbs,
                         )
                     if modified_items:
-                        state["stage"] = STAGE_DONE
-                        state["manifest"] = {"files": {}, "dbs": {}, "skipped": manifest.get("skipped") or []}
-                        state["updated_at"] = time.time()
-                        _save_state(state)
+                        _clear_state()
+                        _update_selected_root_pref(None, home=home, env=env)
                         return MigrationOutcome(
                             status="dual_dir_conflict",
                             active_dir=new_root,
@@ -2994,7 +3042,23 @@ def _run_migration_locked(
                 _clear_state()
 
             elif stage == STAGE_DONE:
-                if new_root.exists():
+                expected_files = [
+                    x
+                    for x in (state.get("expected_root_files") or [])
+                    if isinstance(x, str) and x
+                ]
+                new_ok = (
+                    new_root.is_dir()
+                    and not _is_reparse_or_link(new_root)
+                    and all(
+                        (
+                            _safe_child_path(new_root, rel) is not None
+                            and _safe_child_path(new_root, rel).is_file()
+                        )
+                        for rel in expected_files
+                    )
+                )
+                if new_ok:
                     has_remnants = legacy_root.exists() and _dir_has_any_entry(legacy_root)
                     return MigrationOutcome(
                         status="already_new",
@@ -3004,7 +3068,10 @@ def _run_migration_locked(
                         tx_stage=STAGE_DONE,
                         tx_id=tx_id,
                     )
+                # STAGE_DONE 记录的新目录缺失或关键文件不完整：清除陈旧 DONE 状态与 new 偏好，
+                # 允许后续逻辑回退旧目录或由用户显式抉择，避免卡死在 target_missing_recovery。
                 _clear_state()
+                _update_selected_root_pref(None, home=home, env=env)
 
     # 2. 常规目录状态判断
     has_legacy = os.path.lexists(legacy_root)
@@ -3492,10 +3559,8 @@ def _run_migration_locked(
         )
 
     if modified_items:
-        state_payload["stage"] = STAGE_DONE
-        state_payload["manifest"] = {"files": {}, "dbs": {}, "skipped": skipped_items}
-        state_payload["updated_at"] = time.time()
-        _save_state(state_payload)
+        _clear_state()
+        _update_selected_root_pref(None, home=home, env=env)
         return MigrationOutcome(
             status="dual_dir_conflict",
             active_dir=new_root,
@@ -3925,7 +3990,7 @@ def apply_legacy_remnants_plan(
                     continue
                 try:
                     if _sha256_file(src) == exp_sha and _sha256_file(dst) == exp_sha:
-                        os.remove(_fs_path(src))
+                        _remove_file_clear_readonly(_fs_path(src))
                         cleaned.append(rel)
                         _track_dir(rel)
                 except OSError:
@@ -3944,14 +4009,13 @@ def apply_legacy_remnants_plan(
                         still_in_use.append(rel)
                         continue
                     try:
-                        os.remove(src_fs)
+                        _remove_file_clear_readonly(src_fs)
                         cleaned.append(rel)
                     except OSError:
                         still_in_use.append(rel)
                 elif os.path.isdir(src_fs):
                     legacy_clean = _strip_fs_prefix(legacy_root)
-                    for root_str, dirnames, filenames in os.walk(src_fs, topdown=False, followlinks=False):
-                        root_p = Path(_strip_fs_prefix(root_str))
+                    for root_p, dirnames, filenames in _safe_walk_bottom_up(src):
                         for fname in filenames:
                             fp = root_p / fname
                             fp_fs = _fs_path(fp)
@@ -3959,7 +4023,7 @@ def apply_legacy_remnants_plan(
                                 still_in_use.append(_normalize_rel(os.path.relpath(fp, legacy_clean)))
                                 continue
                             try:
-                                os.remove(fp_fs)
+                                _remove_file_clear_readonly(fp_fs)
                                 cleaned.append(_normalize_rel(os.path.relpath(fp, legacy_clean)))
                             except OSError:
                                 still_in_use.append(_normalize_rel(os.path.relpath(fp, legacy_clean)))
@@ -3995,13 +4059,12 @@ def apply_legacy_remnants_plan(
                         if _sha256_file(dst) == cur_sha:
                             preserved.append(rel)
                             if _sha256_file(src_fs) == cur_sha:
-                                os.remove(src_fs)
+                                _remove_file_clear_readonly(src_fs)
                                 cleaned.append(rel)
                     except OSError:
                         still_in_use.append(rel)
                 elif os.path.isdir(src_fs):
-                    for root_str, dirnames, filenames in os.walk(src_fs, topdown=False, followlinks=False):
-                        root_p = Path(_strip_fs_prefix(root_str))
+                    for root_p, dirnames, filenames in _safe_walk_bottom_up(src):
                         for fname in filenames:
                             fp = root_p / fname
                             fp_fs = _fs_path(fp)
@@ -4017,7 +4080,7 @@ def apply_legacy_remnants_plan(
                                 if _sha256_file(dst) == cur_sha:
                                     preserved.append(sub_rel)
                                     if _sha256_file(fp_fs) == cur_sha:
-                                        os.remove(fp_fs)
+                                        _remove_file_clear_readonly(fp_fs)
                                         cleaned.append(sub_rel)
                             except OSError:
                                 still_in_use.append(sub_rel)

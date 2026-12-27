@@ -5471,6 +5471,17 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.warning("授权/沙盒放行随改名迁移失败 (%s -> %s)", old_name, final_name, exc_info=True)
         self._migrate_goal_state(old_name, final_name)
         self._migrate_followup_state(old_name, final_name)
+        try:
+            if callable(getattr(self, "migrate_browser_pane_session", None)):
+                self.migrate_browser_pane_session(old_name, final_name)
+        except Exception:
+            logger.debug("内嵌浏览器会话归属随改名迁移失败 (%s -> %s)", old_name, final_name, exc_info=True)
+        try:
+            from core.computer.controller import get_computer_control_service
+
+            get_computer_control_service().rename_session(old_name, final_name)
+        except Exception:
+            logger.debug("电脑操控会话归属随改名迁移失败 (%s -> %s)", old_name, final_name, exc_info=True)
         if holds_turn_start_lock:
             self._migrate_message_queue_unlocked(old_name, final_name)
         else:
@@ -8634,10 +8645,14 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         if kind == "goal_stop":
             return self._goal_stop(session_name)
         if kind == "goal_resume":
-            return self._goal_resume(session_name)
+            return self._goal_resume(session_name, turn_source=turn_source)
         if kind == "goal_confirm":
             return self._goal_confirm(session_name)
         if kind == "open_lan_peer_window":
+            if str(turn_source or "").strip().lower() == "lan":
+                msg = "远程控制会话不允许打开桌面远程连接窗口，请在桌面端操作。"
+                self.post_notice(msg, session_name, "error")
+                return {"ok": False, "msg": msg, "slash": True}
             res = self.open_lan_peer_window(str(action.get("peer_id") or ""))
             ok = bool(res.get("ok"))
             msg = str(res.get("msg") or ("已打开远程窗口" if ok else "打开远程窗口失败"))
@@ -8894,7 +8909,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         self.post_notice("已停止目标：本轮中断，不再自动续跑", session_name)
         return {"ok": True, "slash": True}
 
-    def _goal_resume(self, session_name):
+    def _goal_resume(self, session_name, *, turn_source="local"):
         try:
             store = self._goal_store()
             state = store.load(session_name)
@@ -8905,6 +8920,15 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         if state is None:
             self.post_notice("当前会话没有可恢复的目标，用 /goal <目标> 新建一个", session_name)
             return {"ok": True, "slash": True}
+        if state.check:
+            if str(turn_source or "").strip().lower() == "lan":
+                msg = "远程控制会话不允许恢复带 --check 的目标任务，请在桌面端操作。"
+                self.post_notice(msg, session_name, "error")
+                return {"ok": False, "msg": msg, "slash": True}
+            if self._get_session_permission_mode(session_name) == "plan":
+                msg = "当前会话处于计划模式（plan），已禁止恢复带 --check 的目标任务。"
+                self.post_notice(msg, session_name, "error")
+                return {"ok": False, "msg": msg, "slash": True}
         if state.status not in self._GOAL_RESUMABLE:
             status_text = self._GOAL_STATUS_TEXT.get(state.status, state.status)
             hint = {
@@ -8932,7 +8956,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.exception("保存目标状态失败")
             self.post_notice(f"保存目标状态失败：{exc}", session_name, "error")
             return {"ok": False, "msg": str(exc), "slash": True}
-        started, message = self._start_goal_run(state)
+        started, message = self._start_goal_run(
+            state,
+            turn_source="lan" if str(turn_source or "").strip().lower() == "lan" else "goal",
+        )
         if not started:
             self.post_notice(message, session_name, "error")
             return {"ok": False, "msg": message, "slash": True}
@@ -9081,6 +9108,26 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 "当前会话已有运行中的目标，先 /goal stop 再重新设定", session_name, "error"
             )
             return {"ok": False, "msg": "已有运行中的目标", "slash": True}
+        check_cmd = str(action.get("check") or "").strip()
+        if check_cmd:
+            if str(turn_source or "").strip().lower() == "lan":
+                msg = "远程控制会话不允许使用 /goal --check 直接执行本机验证命令，请在桌面端发起。"
+                self.post_notice(msg, session_name, "error")
+                return {"ok": False, "msg": msg, "slash": True}
+            session_mode = self._get_session_permission_mode(session_name)
+            if session_mode == "plan":
+                msg = "当前会话处于计划模式（plan），已禁止 /goal --check 执行外部验证命令。"
+                self.post_notice(msg, session_name, "error")
+                return {"ok": False, "msg": msg, "slash": True}
+            from core.slash_commands.goal.checks import validate_check_command
+
+            blocked_reason = validate_check_command(
+                check_cmd,
+                cwd=workdir or self._session_workdir(session_name) or os.getcwd(),
+            )
+            if blocked_reason:
+                self.post_notice(blocked_reason, session_name, "error")
+                return {"ok": False, "msg": blocked_reason, "slash": True}
         goal_model_id = self._goal_target_model_id(session_name, model_id)
         # 草稿会话先按前端携带的目录落库：/goal 就地执行走不到普通消息的落库
         # 分支，缺这步会让目标循环首轮把会话错挂到进程启动目录（本次 bug）
@@ -9106,7 +9153,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.exception("保存目标状态失败")
             self.post_notice(f"保存目标状态失败：{exc}", session_name, "error")
             return {"ok": False, "msg": str(exc), "slash": True}
-        started, message = self._start_goal_run(state)
+        started, message = self._start_goal_run(
+            state,
+            turn_source="lan" if str(turn_source or "").strip().lower() == "lan" else "goal",
+        )
         if not started:
             self.post_notice(message, session_name, "error")
             return {"ok": False, "msg": message, "slash": True}
@@ -9117,7 +9167,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         )
         return {"ok": True, "slash": True, "session": session_name}
 
-    def _start_goal_run(self, state):
+    def _start_goal_run(self, state, *, turn_source: str = "goal"):
         from core.slash_commands.goal.gui_executor import GuiGoalExecutor
         from core.slash_commands.goal.runner import run_goal_loop
 
@@ -9134,7 +9184,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             runs.pop(session_name, None)
             logger.exception("打开目标状态仓库失败")
             return False, f"打开目标状态仓库失败：{exc}"
-        executor = GuiGoalExecutor(self, session_name)
+        executor = GuiGoalExecutor(self, session_name, turn_source=turn_source)
 
         def on_event(event, current_state):
             """循环进度回调：只做广播，不碰界面对象也绝不抛给循环。"""

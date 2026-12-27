@@ -182,6 +182,30 @@ def summarize_check_output(
     return summary, capped_ids, new_failures, resolved_failures
 
 
+def validate_check_command(command: str, *, cwd: str | None = None) -> str | None:
+    """校验目标验证命令是否触发灾难性命令或安装目录自我保护，返回拦截原因或 None。"""
+    text = str(command or "").strip()
+    if not text:
+        return None
+    workdir = cwd or os.getcwd()
+    try:
+        from core.command_policy import is_dangerous_command
+
+        if is_dangerous_command(text, workdir=workdir):
+            return "验证命令命中高危/灾难性命令拦截策略，已拒绝执行。"
+    except Exception:
+        pass
+    try:
+        from core import self_protect
+
+        reason = self_protect.blocked_command_reason(text, cwd=workdir)
+        if reason:
+            return str(reason)
+    except Exception:
+        pass
+    return None
+
+
 def run_check_command(
     command: str,
     *,
@@ -196,16 +220,31 @@ def run_check_command(
         return GoalCheckResult(status="cancelled", exit_code=None, summary="检查已在启动前取消。")
 
     workdir = cwd or os.getcwd()
+    blocked = validate_check_command(command, cwd=workdir)
+    if blocked:
+        return GoalCheckResult(
+            status="failed",
+            exit_code=1,
+            summary=blocked[:MAX_DIAGNOSTIC_CHARS],
+        )
+
     run_fn = runner or subprocess.run
     encoding = platform_console_encoding()
+    run_kwargs: dict[str, Any] = {
+        "shell": True,
+        "cwd": workdir,
+        "timeout": timeout_seconds,
+        "capture_output": True,
+    }
+    if runner is None or runner is subprocess.run:
+        try:
+            from core.command_policy import build_child_env, load_shell_env_policy
+
+            run_kwargs["env"] = build_child_env(os.environ, load_shell_env_policy())
+        except Exception:
+            pass
     try:
-        completed = run_fn(
-            command,
-            shell=True,
-            cwd=workdir,
-            timeout=timeout_seconds,
-            capture_output=True,
-        )
+        completed = run_fn(command, **run_kwargs)
     except subprocess.TimeoutExpired as exc:
         if cancel_event is not None and bool(getattr(cancel_event, "is_set", lambda: False)()):
             return GoalCheckResult(status="cancelled", exit_code=None, summary="检查已取消。")

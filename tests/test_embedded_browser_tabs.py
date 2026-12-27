@@ -317,3 +317,120 @@ def test_mixin_legacy_controller_without_tab_params_still_works(monkeypatch):
     # 控制器没有 tab_close/tab_activate 时返回幂等成功
     assert bridge.browser_pane_tab_close("tab-1") == {"ok": True}
     assert bridge.browser_pane_tab_activate("tab-1") == {"ok": True}
+
+
+def test_prepare_automation_with_tab_id_isolates_background_session_tab_from_foreground():
+    hidden_calls = []
+
+    class HiddenAwareTabController(FakeTabController):
+        def __init__(self, on_state, get_form):
+            super().__init__(on_state, get_form)
+            self._cdp_probe = lambda port, _timeout: (True, "ready")
+
+        def open(self, rect, url="", zoom=1.0, surface_generation=None):
+            res = super().open(rect, url, zoom, surface_generation=surface_generation)
+            if self._cdp_port is None:
+                self._cdp_port = 9555
+            return res
+
+        def ensure_hidden_control(self, *, wait_ready=True):
+            hidden_calls.append((getattr(self, "_tab_id", ""), self._visible, wait_ready))
+            self._webview = object()
+            self._visible = False
+            return {"ok": True, "ready": True}
+
+    states = []
+    tabs = eb.EmbeddedBrowserTabs(
+        on_state=lambda st: states.append(st),
+        get_form=lambda: None,
+        controller_factory=lambda cb, gf: HiddenAwareTabController(cb, gf),
+    )
+
+    # 前台会话 B 已打开并可见
+    tabs.open(VALID_RECT, "https://b.example", tab_id="bt-B")
+    ctrl_b = FakeTabController.instances[-1]
+    assert ctrl_b._visible is True
+
+    # 后台会话 A 启动自动化，指定专属 tab_id="auto-A"
+    res = tabs.prepare_automation(tab_id="auto-A")
+    assert res == {
+        "ok": True,
+        "endpoint": "http://127.0.0.1:9555",
+        "recreated": False,
+        "tab_id": "auto-A",
+    }
+    ctrl_a = FakeTabController.instances[-1]
+    assert ctrl_a is not ctrl_b
+    assert ctrl_a._tab_id == "auto-A"
+    assert ctrl_a._visible is False
+    # 前台会话 B 仍保持活动与可见，完全不受打扰
+    assert tabs._active_id == "bt-B"
+    assert ctrl_b._visible is True
+    assert hidden_calls == [("auto-A", False, True)]
+
+
+def test_background_tab_state_event_routes_to_owning_session_not_foreground(monkeypatch):
+    import sys
+    import gui_browser_mixin
+
+    monkeypatch.setattr(gui_browser_mixin.sys, "platform", "win32")
+
+    class Bridge(BrowserBridgeMixin):
+        def __init__(self):
+            self._window = SimpleNamespace(uid="master")
+            self._current_session = "B"
+            self.events = []
+
+        def emit_event(self, event_type, data):
+            self.events.append((event_type, data))
+
+    fake_mod = SimpleNamespace(
+        EmbeddedBrowserTabs=eb.EmbeddedBrowserTabs,
+        EmbeddedBrowserController=FakeTabController,
+    )
+    monkeypatch.setitem(sys.modules, "core.embedded_browser", fake_mod)
+
+    bridge = Bridge()
+    # 先在会话 A 打开 tab-A
+    bridge._current_session = "A"
+    assert bridge.browser_pane_open(VALID_RECT, "https://a.example/start", 1.0, "A", 1, "tab-A")["ok"]
+    ctrl_a = FakeTabController.instances[-1]
+
+    # 切到会话 B 并打开 tab-B
+    bridge._current_session = "B"
+    assert bridge.browser_pane_open(VALID_RECT, "https://b.example/login", 1.0, "B", 2, "tab-B")["ok"]
+    bridge.events.clear()
+
+    # 后台会话 A 的 tab-A 在隐藏态下被自动化导航到新地址
+    ctrl_a._url = "https://xh.token6688.com/zh-CN/api-docs"
+    ctrl_a.on_state(ctrl_a._state())
+
+    assert len(bridge.events) == 1
+    ev_type, ev_data = bridge.events[0]
+    assert ev_type == "embedded_browser"
+    assert ev_data["session_name"] == "A"
+    assert ev_data["tab_id"] == "tab-A"
+    assert ev_data["url"] == "https://xh.token6688.com/zh-CN/api-docs"
+    assert [t["tab_id"] for t in ev_data["tabs"]] == ["tab-A"]
+
+    # B 会话查询 get_state 只看到自己的标签，不包含 A 的标签
+    state_b = bridge.browser_pane_get_state("B")["state"]
+    assert state_b["session_name"] == "B"
+    assert state_b["tab_id"] == "tab-B"
+    assert [t["tab_id"] for t in state_b["tabs"]] == ["tab-B"]
+
+
+def test_hide_hides_any_stray_visible_non_active_tab():
+    tabs, _ = _tabs()
+    tabs.open(VALID_RECT, "https://a.example", tab_id="t1")
+    c1 = FakeTabController.instances[-1]
+    tabs.open(VALID_RECT, "https://b.example", tab_id="t2")
+    c2 = FakeTabController.instances[-1]
+    # 模拟异常状态下非活动标签仍残留可见
+    c1._visible = True
+
+    res = tabs.hide()
+    assert res["ok"] is True
+    assert c2._visible is False
+    assert c1._visible is False
+

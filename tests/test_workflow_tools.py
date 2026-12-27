@@ -35,7 +35,7 @@ def workflow_env(tmp_path, monkeypatch):
     home, root = tmp_path / "home", tmp_path / "proj"
     root.mkdir()
     monkeypatch.setattr(Path, "home", lambda: home)
-    monkeypatch.setenv("YCODE_DATA_DIR", str(home / ".ycode"))
+    monkeypatch.setenv("YCODE_DATA_DIR", str(home / ".xingyaocode"))
     monkeypatch.setattr(
         "core.workspace_context.get_workdir", lambda: root, raising=False
     )
@@ -134,7 +134,7 @@ def test_workflow_save_creates_workflow_and_skill(workflow_env):
     assert not result.is_error
     saved = root / ".ycode" / "workflows" / "my-flow.dwf.ts"
     assert saved.is_file()
-    assert (home / ".ycode" / "skills" / "zcode-workflows" / "my-flow" / "SKILL.md").is_file()
+    assert (home / ".xingyaocode" / "skills" / "zcode-workflows" / "my-flow" / "SKILL.md").is_file()
 
     listing = _workflow_list_wrapper()
     assert "my-flow" in listing.content

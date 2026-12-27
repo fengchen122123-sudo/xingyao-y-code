@@ -324,6 +324,7 @@ def _submit_on_pool(pool, function, *args, **kwargs):
     thread_session = app_context.get_thread_session()
     thread_turn_source = app_context.get_thread_turn_source()
     thread_permission_mode = app_context.get_thread_permission_mode()
+    thread_automation_turn = app_context.get_thread_automation_turn()
     tool_cache_session = _pool_tool_cache.get_current_session() or thread_session
     undo_ctx = _pool_undo_recorder.current_context()
     undo_checkpoint_id = undo_ctx.checkpoint_id if undo_ctx is not None else ""
@@ -356,11 +357,20 @@ def _submit_on_pool(pool, function, *args, **kwargs):
                     if thread_permission_mode
                     else None
                 )
+                automation_scope = (
+                    app_context.automation_turn_scope(thread_automation_turn)
+                    if thread_automation_turn
+                    else None
+                )
                 if permission_scope is not None:
                     permission_scope.__enter__()
+                if automation_scope is not None:
+                    automation_scope.__enter__()
                 try:
                     return function(*args, **kwargs)
                 finally:
+                    if automation_scope is not None:
+                        automation_scope.__exit__(None, None, None)
                     if permission_scope is not None:
                         permission_scope.__exit__(None, None, None)
         finally:
@@ -581,9 +591,10 @@ class ToolBatchExecutor:
             _journal_text_content(message).encode("utf-8")
         ).hexdigest()
         facts["duration_ms"] = max(0, int(duration_ms))
-        facts["result_status"] = (
-            "ok" if self.result_ok(prepared_call.decoded.name, message) else "error"
-        )
+        raw_meta = message.get(_TOOL_META_KEY) if isinstance(message, dict) else None
+        meta_is_error = bool(raw_meta.get("is_error")) if isinstance(raw_meta, dict) else False
+        ok = self.result_ok(prepared_call.decoded.name, message) and not meta_is_error
+        facts["result_status"] = "ok" if ok else "error"
         self._emit_journal(context, "tool_finished", facts)
 
     def _execute_timed(self, decoded, context):

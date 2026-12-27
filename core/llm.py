@@ -1584,6 +1584,7 @@ def _chat_with_model_generator(
 
     progress_guard = TurnProgressGuard(max_unique_reads=progress_read_budget)
     failure_window = FailureWindow()
+    seen_failure_read_signatures: set[str] = set()
     tried_cycle_strategies: list[str] = []
     consecutive_error_steps = 0
     last_loop_guard_turn = -10
@@ -2770,15 +2771,18 @@ def _chat_with_model_generator(
                 _notify_event(event_callback, "notice", {"message": truncated_notice.strip()})
 
             if cache_scope == "main" and keepalive_interval:
+                live_keepalive_session = cache_keepalive_service.resolve_active_session(
+                    _keepalive_active_token, telemetry_session_id
+                )
                 cache_keepalive_service.register_request(
                     kwargs,
                     interval=keepalive_interval,
                     telemetry={
                         "model_name": model_name,
                         "api_base": api_base,
-                        "session_id": telemetry_session_id,
+                        "session_id": live_keepalive_session,
                     },
-                    session_key=telemetry_session_id,
+                    session_key=live_keepalive_session,
                 )
 
             _persist_cache_request_diagnostic(request_diagnostic, stream_usage)
@@ -2966,7 +2970,7 @@ def _chat_with_model_generator(
                         pending_persistence.append(("user", degenerate_nudge))
                         flush_persistence()
                         progress_guard.observe(
-                            _step_progress_observation(None, session_id=parent_session)
+                            _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
                         )
                         if current_step is not None:
                             current_step.mark_assistant_ready()
@@ -3272,7 +3276,7 @@ def _chat_with_model_generator(
                         })
                         flush_persistence()
                         progress_guard.observe(
-                            _step_progress_observation(None, session_id=parent_session)
+                            _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
                         )
                         if current_step is not None and turn + 1 < max_turns:
                             current_step.complete()
@@ -3412,6 +3416,8 @@ def _chat_with_model_generator(
             step_used_write_tools, _step_used_command_tools = _tool_call_activity_kinds(
                 tool_calls_list
             )
+            used_write_tools = used_write_tools or step_used_write_tools
+            used_command_tools = used_command_tools or _step_used_command_tools
             if event_callback is None:
                 app_context.set_task_status('executing')
                 app_context.invalidate_ui()
@@ -3703,7 +3709,7 @@ def _chat_with_model_generator(
                 logger.debug("已静默注入编排提醒（session=%s turn=%s）", parent_session, parent_turn_id)
                 flush_persistence()
                 progress_guard.observe(
-                    _step_progress_observation(None, session_id=parent_session)
+                    _step_progress_observation(None, session_id=parent_session, turn_id=parent_turn_id)
                 )
 
             from core.harness.tool_pipeline import REPEAT_CALL_BLOCKED_TEXT
@@ -3733,6 +3739,10 @@ def _chat_with_model_generator(
             else:
                 consecutive_error_steps = 0
 
+            step_new_reads = set(step_obs.read_signatures) - seen_failure_read_signatures
+            if step_new_reads:
+                seen_failure_read_signatures.update(step_new_reads)
+
             cycle_action = "continue"
             if non_perm_failures:
                 first_fail = non_perm_failures[0]
@@ -3751,9 +3761,9 @@ def _chat_with_model_generator(
                     sig,
                     revision=verification_tracker.current_revision(),
                     failure_set=extract_failure_set(fail_content) or None,
-                    new_read=bool(step_obs.read_signatures),
+                    new_read=bool(step_new_reads),
                 )
-            elif step_obs.mutation_committed or step_obs.read_signatures:
+            elif step_obs.mutation_committed or step_new_reads:
                 failure_window.reset()
 
             if cycle_action == "stop":

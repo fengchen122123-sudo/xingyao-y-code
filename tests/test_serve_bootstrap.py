@@ -179,7 +179,7 @@ def test_user_paths_follow_data_dir(monkeypatch, tmp_path):
     assert skill_dir("demo") == data / "skills" / "zcode-workflows" / "demo"
     assert target_hooks_path("user") == data / "hooks.json"
     home = tmp_path / "home"
-    assert workflows_dir("user", home=home) == home / ".ycode" / "workflows"
+    assert workflows_dir("user", home=home) == home / ".xingyaocode" / "workflows"
 
 
 def test_server_skips_agents_skills(monkeypatch, tmp_path):

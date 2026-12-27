@@ -1511,7 +1511,8 @@ def test_cleared_plan_turn_releases_tool_gate(mocker):
                 "id": "exec-direct",
                 "function": {
                     "name": "execute_command",
-                    "arguments": '{"command": "echo hi"}',
+                    # 只读命令（echo）已按 QUERY 豁免计划门禁，这里用真正的写命令验证拦截
+                    "arguments": '{"command": "mkdir out"}',
                 },
             },
             event_callback=lambda *args, **kwargs: None,
@@ -1550,7 +1551,8 @@ def test_completed_plan_turn_releases_tool_gate(mocker):
                 "id": "exec-direct",
                 "function": {
                     "name": "execute_command",
-                    "arguments": '{"command": "echo hi"}',
+                    # 只读命令（echo）已按 QUERY 豁免计划门禁，这里用真正的写命令验证拦截
+                    "arguments": '{"command": "mkdir out"}',
                 },
             },
             event_callback=lambda *args, **kwargs: None,
@@ -1598,7 +1600,8 @@ def test_unresolved_plan_keeps_tool_gate_across_turns(mocker, statuses):
                 "id": "exec-direct",
                 "function": {
                     "name": "execute_command",
-                    "arguments": '{"command": "echo hi"}',
+                    # 只读命令（echo）已按 QUERY 豁免计划门禁，这里用真正的写命令验证拦截
+                    "arguments": '{"command": "mkdir out"}',
                 },
             },
             event_callback=lambda *args, **kwargs: None,

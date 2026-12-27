@@ -447,7 +447,7 @@ def step0c_build_prompt_pack(project_dir):
     return out_path
 
 
-def step0_build_frontend(project_dir, args):
+def _step0_build_desktop_frontend(project_dir, args):
     print("\n[步骤 0/5] 检查 / 构建前端产物 (frontend/dist)...")
     frontend_dir = os.path.join(project_dir, "frontend")
     dist_dir = os.path.join(frontend_dir, "dist")
@@ -513,6 +513,10 @@ def step0_build_frontend(project_dir, args):
         sys.exit(1)
 
     print(f"✅ 前端构建成功: {index_html}")
+
+
+def step0_build_frontend(project_dir, args):
+    _step0_build_desktop_frontend(project_dir, args)
 
     print("\n[步骤 0.5/5] 构建 / 复用移动端子应用产物 (frontend-mobile/dist)...")
     mobile_dir = os.path.join(project_dir, "frontend-mobile")

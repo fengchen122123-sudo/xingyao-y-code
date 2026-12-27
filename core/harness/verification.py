@@ -52,7 +52,21 @@ _VERIFY_SCRIPT_RE = re.compile(
     re.IGNORECASE,
 )
 
-_WRITE_TOOLS = frozenset({"write_file", "edit_file", "multi_edit", "office_write"})
+_WRITE_TOOLS = frozenset({"write_file", "edit_file", "multi_edit", "office_write", "undo_turn"})
+_MUTATING_SUBAGENT_TYPES = frozenset({"implement", "general", "refactor", "coder", "build"})
+_NON_CHECK_MUTATING_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:pip|pip3|uv\s+pip|poetry|conda)\s+(?:install|uninstall|add|remove)\b|"
+    r"(?:npm|pnpm|yarn)\s+(?:install|i|add|remove|uninstall|update)\b|"
+    r"git\s+(?:commit|checkout|switch|add|rm|mv|reset|revert|merge|rebase|cherry-pick|stash|clean|restore)\b|"
+    r"(?:rm|del|erase|rmdir|rd|remove-item|mv|move|move-item|cp|copy|copy-item|mkdir|new-item|touch)\b"
+    r")",
+    re.IGNORECASE,
+)
+_DRY_CHECK_FLAG_RE = re.compile(
+    r"(?:^|\s)(?:--version|-V|--help|-h|--collect-only|--fix(?:\b|=)|--fix-only\b|--unsafe-fixes\b)",
+    re.IGNORECASE,
+)
 _EXIT_CODE_RE = re.compile(r"退出码\s*(-?\d+)")
 _BG_TASK_ID_RE = re.compile(r"任务\s*ID\s*:\s*([A-Za-z0-9_-]+)")
 
@@ -69,11 +83,15 @@ class CheckEvidence:
 def check_state(evidence: CheckEvidence, *, current: int) -> str:
     """Evaluate whether a check evidence item is passed, failed, blocked, stale, or unknown."""
     execution = str(evidence.execution or "").strip()
-    if execution == "denied":
-        return "blocked"
     if execution == "not_started":
         return "unverified"
-    if execution in {"running", "timed_out", "cancelled", "unknown"}:
+    if execution == "running":
+        return "running"
+    if evidence.started_revision != current or evidence.finished_revision != current:
+        return "stale"
+    if execution == "denied":
+        return "blocked"
+    if execution in {"timed_out", "cancelled", "unknown"}:
         return execution
     if execution != "finished":
         return "unverified"
@@ -82,8 +100,6 @@ def check_state(evidence: CheckEvidence, *, current: int) -> str:
         return "unknown"
     if code != 0:
         return "failed"
-    if evidence.started_revision != current or evidence.finished_revision != current:
-        return "stale"
     return "passed"
 
 
@@ -175,6 +191,10 @@ def _split_shell_statements(command: str) -> list[list[str]] | None:
 def _classify_single_check(command: str) -> str | None:
     text = str(command or "").strip()
     if not text or _QUERY_CMD_RE.match(text):
+        return None
+    if _NON_CHECK_MUTATING_PREFIX_RE.match(text):
+        return None
+    if _DRY_CHECK_FLAG_RE.search(text):
         return None
     if _TEST_CMD_RE.search(text):
         return "test"
@@ -844,19 +864,24 @@ class TurnVerificationTracker:
                 sub_type = str(args.get("subagent_type") or "").strip().lower()
                 if sub_type in {"test", "operate"} and not bool(args.get("run_in_background")):
                     check_id = "test" if sub_type == "test" else "check"
-                    if "拒绝" in content_text or "未获批准" in content_text:
-                        exec_state, code = "denied", None
-                    elif "超时" in content_text:
-                        exec_state, code = "timed_out", None
-                    elif "已取消" in content_text or "cancel" in content_text.lower():
-                        exec_state, code = "cancelled", None
-                    elif (
+                    has_warning_marker = "⚠️ 子代理执行期有工具报错" in content_text
+                    failed_signal = (
                         not ok
                         or is_error
+                        or has_warning_marker
                         or content_text.lstrip().startswith("🚨")
                         or "子代理执行失败" in content_text
+                        or "子代理执行超时" in content_text
+                        or "子代理已取消" in content_text
                         or "工具调用失败" in content_text
-                    ):
+                    )
+                    if failed_signal and ("拒绝" in content_text or "未获批准" in content_text):
+                        exec_state, code = "denied", None
+                    elif failed_signal and "超时" in content_text:
+                        exec_state, code = "timed_out", None
+                    elif failed_signal and ("已取消" in content_text or "cancel" in content_text.lower()):
+                        exec_state, code = "cancelled", None
+                    elif failed_signal:
                         exec_state, code = "finished", 1
                     else:
                         exec_state, code = "finished", 0
@@ -867,6 +892,15 @@ class TurnVerificationTracker:
                         execution=exec_state,
                         exit_code=code,
                     )
+                elif (
+                    sub_type in _MUTATING_SUBAGENT_TYPES
+                    and not bool(args.get("run_in_background"))
+                    and ok
+                    and not is_error
+                    and not content_text.lstrip().startswith("🚨")
+                ):
+                    self.revision += 1
+                    self.has_mutations = True
                 return
 
             if tool_name == "manage_task":

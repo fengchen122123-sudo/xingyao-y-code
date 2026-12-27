@@ -337,13 +337,16 @@ class EmbeddedBrowserController:
         get_form: Callable[[], Optional[object]],
         *,
         cdp_by_default: Optional[Callable[[], bool]] = None,
+        tab_id: str = "",
     ):
         self._on_state = on_state
         self._get_form = get_form
         self._cdp_by_default = cdp_by_default or _default_cdp_by_default
+        self._tab_id = str(tab_id or "").strip()
         self._webview: Optional[object] = None
         self._form: Optional[object] = None
         self._ready = False
+        self._ready_event = threading.Event()
         self._visible = False
         self._loading = False
         self._url = ""
@@ -473,6 +476,7 @@ class EmbeddedBrowserController:
         wv.CoreWebView2InitializationCompleted += self._on_init_completed
         form.Controls.Add(wv)
         self._init_error = ""
+        self._ready_event.clear()
         wv.EnsureCoreWebView2Async(None)
         self._webview = wv
         self._form = form
@@ -492,6 +496,7 @@ class EmbeddedBrowserController:
                 )
                 if sender is self._webview:
                     self._recycle_failed_control()
+                self._ready_event.set()
                 self._schedule_emit()
                 return
             self._init_error = ""
@@ -513,7 +518,19 @@ class EmbeddedBrowserController:
                 core.AddScriptToExecuteOnDocumentCreatedAsync(_SCROLL_NUDGE_SCRIPT)
             except Exception:
                 logger.debug("注入滚动重绘 nudge 脚本失败（新文档将无法上报滚动）", exc_info=True)
+            tab_id = str(getattr(self, "_tab_id", "") or "").strip()
+            if tab_id:
+                marker_js = f"window.__ycodeTabId = {json.dumps(tab_id)};"
+                try:
+                    core.AddScriptToExecuteOnDocumentCreatedAsync(marker_js)
+                except Exception:
+                    logger.debug("注入标签标识脚本失败", exc_info=True)
+                try:
+                    core.ExecuteScriptAsync(marker_js)
+                except Exception:
+                    logger.debug("写入当前页标签标识失败", exc_info=True)
             self._ready = True
+            self._ready_event.set()
             # 补导航：内核就绪前 navigate()/open(url) 缓存的目标（评审 B1/S1）。
             # 与 navigate 的竞态闭环：双方都在 _lock 内读写 _pending_url/_ready，
             # 要么这里看到 pending 补导航，要么 navigate 看到 ready 直接导航。
@@ -543,6 +560,7 @@ class EmbeddedBrowserController:
                 return
             self._webview = None
             self._ready = False
+            self._ready_event.clear()
             self._visible = False
             self._zoom = 1.0
             with self._lock:
@@ -1304,6 +1322,7 @@ class EmbeddedBrowserController:
             webview = self._webview
             self._webview = None
             self._ready = False
+            self._ready_event.clear()
             self._visible = False
             self._cdp_port = None
             self._zoom = 1.0
@@ -1479,6 +1498,56 @@ class EmbeddedBrowserController:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    def ensure_tab_marker(self) -> None:
+        """确保已就绪控件的当前文档带 window.__ycodeTabId，供 CDP 按标签精确定位。"""
+        tab_id = str(getattr(self, "_tab_id", "") or "").strip()
+        if not tab_id or not self._ready or self._webview is None:
+            return
+        form = self._form or self._get_form()
+        if form is None:
+            return
+        marker_js = f"window.__ycodeTabId = {json.dumps(tab_id)};"
+
+        def _mark() -> None:
+            try:
+                core = getattr(self._webview, "CoreWebView2", None)
+                if core is not None:
+                    core.ExecuteScriptAsync(marker_js)
+            except Exception:
+                logger.debug("补写标签标识失败", exc_info=True)
+
+        self._invoke(form, _mark)
+
+    def ensure_hidden_control(self, *, wait_ready: bool = True) -> Dict[str, Any]:
+        """在后台静默创建隐藏的 WebView2 控件（复用共享 CDP 环境），绝不打断前台显示。"""
+        try:
+            if not is_supported():
+                return {"ok": False, "error": "unsupported_platform"}
+            form = self._get_form()
+            if form is None:
+                return {"ok": False, "error": "form_unavailable"}
+            box: Dict[str, Any] = {}
+
+            def _ensure() -> None:
+                try:
+                    if self._webview is None:
+                        self._create_control(form, **self._creation_kwargs())
+                    box["ok"] = True
+                except Exception as exc:
+                    box["ok"] = False
+                    box["error"] = str(exc)
+
+            if not self._invoke(form, _ensure):
+                return {"ok": False, "error": "invoke_failed"}
+            if not box.get("ok"):
+                return box or {"ok": False, "error": "invoke_failed"}
+            if wait_ready and self._webview is not None and not self._ready:
+                self._ready_event.wait(timeout=min(10.0, float(self._cdp_ready_timeout)))
+            self.ensure_tab_marker()
+            return {"ok": True, "ready": bool(self._ready)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def shutdown(self) -> Dict[str, Any]:
         """best-effort 释放：失败也不抛（进程退出路径）。"""
         try:
@@ -1497,6 +1566,7 @@ class EmbeddedBrowserController:
                 return {"ok": True}
             self._webview = None
             self._ready = False
+            self._ready_event.clear()
             self._visible = False
 
             pid_box: Dict[str, Optional[int]] = {"pid": None}
@@ -1577,6 +1647,10 @@ class EmbeddedBrowserTabs:
             self._handle_child_state(_tid, state)
 
         ctrl = self._controller_factory(_on_child_state, self._get_form)
+        try:
+            ctrl._tab_id = tab_id
+        except Exception:
+            pass
         shared = self._shared_create_kwargs
         if shared is not None:
             try:
@@ -1599,7 +1673,10 @@ class EmbeddedBrowserTabs:
         with self._lock:
             self._child_states[tab_id] = dict(state)
         try:
-            self._on_state(self._snapshot())
+            snap = self._snapshot()
+            snap["source_tab_id"] = tab_id
+            snap["source_state"] = dict(state)
+            self._on_state(snap)
         except Exception:
             logger.debug("推送多标签浏览器状态失败", exc_info=True)
 
@@ -1731,7 +1808,24 @@ class EmbeddedBrowserTabs:
                 previous_id = self._active_id
                 ctrl = self._tabs.get(tid)
                 if ctrl is None:
-                    ctrl = self._spawn_controller(tid)
+                    # 若先前有未带 tab_id 的 navigate() 抢跑建出尚未创建原生控件
+                    # 的孤儿预导航标签（如 "tab-1" 挂着 _pending_url），由本次带真实
+                    # tab_id 的首次 open 直接接管，防止新建空白标签遗弃目标地址。
+                    adopted = None
+                    if len(self._tabs) == 1 and previous_id and previous_id in self._tabs:
+                        cand = self._tabs[previous_id]
+                        if (
+                            getattr(cand, "_webview", None) is None
+                            and not getattr(cand, "_ready", False)
+                            and bool(getattr(cand, "_pending_url", ""))
+                        ):
+                            adopted = self._tabs.pop(previous_id)
+                            self._child_states.pop(previous_id, None)
+                            try:
+                                adopted._tab_id = tid
+                            except Exception:
+                                pass
+                    ctrl = adopted if adopted is not None else self._spawn_controller(tid)
                     self._tabs[tid] = ctrl
                 previous_ctrl = (
                     self._tabs.get(previous_id)
@@ -1775,7 +1869,19 @@ class EmbeddedBrowserTabs:
 
     def hide(self, surface_generation: Optional[int] = None) -> Dict[str, Any]:
         try:
-            ctrl = self._active_controller()
+            with self._lock:
+                active_id = self._active_id
+                ctrl = self._tabs.get(active_id)
+                others = [
+                    other
+                    for tid, other in self._tabs.items()
+                    if tid != active_id and getattr(other, "_visible", False)
+                ]
+            for other in others:
+                try:
+                    other.set_surface_hidden()
+                except Exception:
+                    logger.debug("收起残留可见标签控件失败", exc_info=True)
             if ctrl is None:
                 return {"ok": True}
             if surface_generation is not None and _method_accepts_kwarg(
@@ -1869,11 +1975,15 @@ class EmbeddedBrowserTabs:
         except Exception:
             logger.debug("记录多标签会话 cookie 失败", exc_info=True)
 
-    def prepare_automation(self, *, confirm_recreate=None) -> Dict[str, Any]:
+    def prepare_automation(
+        self, *, confirm_recreate=None, tab_id: str = ""
+    ) -> Dict[str, Any]:
         try:
+            target_tid = str(tab_id or "").strip()
             with self._lock:
                 items = list(self._tabs.items())
-            # 1) 任一标签已带可用 CDP 端口：环境共享，直接复用
+            # 1) 任一标签已带可用 CDP 端口：环境共享，直接复用；若指定了归属标签，
+            # 确保该标签拥有自己的隐藏控件（绝不抢占其它会话当前可见标签）
             for _tid, ctrl in items:
                 port = getattr(ctrl, "_cdp_port", None)
                 if port is None or getattr(ctrl, "_webview", None) is None:
@@ -1886,11 +1996,38 @@ class EmbeddedBrowserTabs:
                 ready, _detail = probe(port, timeout)
                 if ready:
                     self._remember_shared_kwargs(int(port))
-                    return {
+                    if target_tid:
+                        with self._lock:
+                            target_ctrl = self._tabs.get(target_tid)
+                            if target_ctrl is None:
+                                target_ctrl = self._spawn_controller(target_tid)
+                                self._tabs[target_tid] = target_ctrl
+                            if not self._active_id:
+                                self._active_id = target_tid
+                        if getattr(target_ctrl, "_webview", None) is None:
+                            ensure_hidden = getattr(target_ctrl, "ensure_hidden_control", None)
+                            if callable(ensure_hidden):
+                                hidden_res = ensure_hidden()
+                                if isinstance(hidden_res, dict) and not hidden_res.get("ok"):
+                                    return {
+                                        "ok": False,
+                                        "error": str(
+                                            hidden_res.get("error")
+                                            or "ensure_hidden_control_failed"
+                                        ),
+                                    }
+                        else:
+                            ensure_marker = getattr(target_ctrl, "ensure_tab_marker", None)
+                            if callable(ensure_marker):
+                                ensure_marker()
+                    payload: Dict[str, Any] = {
                         "ok": True,
                         "endpoint": f"http://127.0.0.1:{int(port)}",
                         "recreated": False,
                     }
+                    if target_tid:
+                        payload["tab_id"] = target_tid
+                    return payload
             # 2) 已有控件但不在 CDP 环境（或端口已死）：确认后整体丢弃重建
             has_control = any(
                 getattr(ctrl, "_webview", None) is not None for _tid, ctrl in items
@@ -1924,16 +2061,29 @@ class EmbeddedBrowserTabs:
                         logger.debug("重建前丢弃标签控件失败", exc_info=True)
                 with self._lock:
                     self._shared_create_kwargs = None
-            # 3) 活动标签走既有「创建带 CDP 的控件」流程
-            with self._lock:
-                active_ctrl = self._tabs.get(self._active_id)
-            if active_ctrl is None:
-                _tid, active_ctrl = self._ensure_active_controller()
+            # 3) 目标标签（或活动标签）走既有「创建带 CDP 的控件」流程
+            if target_tid:
+                with self._lock:
+                    target_ctrl = self._tabs.get(target_tid)
+                    if target_ctrl is None:
+                        target_ctrl = self._spawn_controller(target_tid)
+                        self._tabs[target_tid] = target_ctrl
+                    if not self._active_id:
+                        self._active_id = target_tid
+                active_ctrl = target_ctrl
+            else:
+                with self._lock:
+                    active_ctrl = self._tabs.get(self._active_id)
+                if active_ctrl is None:
+                    _tid, active_ctrl = self._ensure_active_controller()
             result = active_ctrl.prepare_automation(confirm_recreate=confirm_recreate)
             if isinstance(result, dict) and result.get("ok"):
                 port = _endpoint_port(result.get("endpoint"))
                 if port is not None:
                     self._remember_shared_kwargs(port)
+                if target_tid:
+                    result = dict(result)
+                    result["tab_id"] = target_tid
             return result
         except Exception as exc:
             return {"ok": False, "error": str(exc)}

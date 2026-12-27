@@ -1045,6 +1045,7 @@ historyHasMore: false,
 historyOldestId: null as number | null,
 historyLoading: false,
 navItems: [] as Array<{ id: number; preview: string }>,
+    _navIndexReqSeq: {} as Record<string, number>,
     running: false,
     turnStartedAt: 0,
     streamingSpeed: 0,
@@ -2008,6 +2009,35 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.openRightPanelTabForSession(sessionName, 'browser', {
         expand: !runtime.rightPanelUserCollapsed,
       });
+    },
+
+    _bindAutomationTabForSession(this: any, sessionName: string, tabId: string) {
+      const tid = String(tabId || '').trim();
+      if (!tid) return;
+      if (!sessionName || sessionName === this.currentSessionName) {
+        const tabs: BrowserTabInfo[] = Array.isArray(this.browserTabs) ? this.browserTabs : [];
+        if (!tabs.some((t: BrowserTabInfo) => t.id === tid)) {
+          if (tabs.length === 1 && !tabs[0].url && !tabs[0].title) {
+            tabs[0].id = tid;
+          } else {
+            tabs.push({ id: tid, url: '', title: '' });
+          }
+          this.browserTabs = tabs;
+        }
+        this.browserActiveTabId = tid;
+        return;
+      }
+      const runtime = this._getSessionRuntime(sessionName);
+      const tabs: BrowserTabInfo[] = Array.isArray(runtime.browserTabs) ? runtime.browserTabs : [];
+      if (!tabs.some((t: BrowserTabInfo) => t.id === tid)) {
+        if (tabs.length === 1 && !tabs[0].url && !tabs[0].title) {
+          tabs[0].id = tid;
+        } else {
+          tabs.push({ id: tid, url: '', title: '' });
+        }
+      }
+      runtime.browserTabs = tabs;
+      runtime.browserActiveTabId = tid;
     },
 
     // ── 内置浏览器多标签 ──────────────────────────────────────────
@@ -4980,17 +5010,21 @@ navItems: [] as Array<{ id: number; preview: string }>,
       }
     },
 
-    // 红点导航全量索引：切会话/回合结束/启动后刷新，供 MessageNavRail 全量渲染。
-    // sessionName 缺省为当前显示会话；回合终态事件必须显式传入事件所属会话——
-    // 只按当前显示会话刷新时，后台会话跑完的回合不会更新它自己的索引，
-    // 切回该会话又命中「有内存缓存不重拉」分支，红点会永远少最后一条
-    // （2026-09-18 用户反馈：最后一句「修改更新记录」在红点导航里没有红点）。
+    // 红点导航全量索引：切会话/回合开始/回合结束/启动后刷新，供 MessageNavRail 全量渲染。
+    // sessionName 缺省为当前显示会话；回合事件必须显式传入事件所属会话——
+    // 只按当前显示会话刷新时，后台会话不会更新它自己的索引，
+    // 切回该会话又命中「有内存缓存不重拉」分支，红点会少最后一条。
+    // 按会话维护单调序号 _navIndexReqSeq，防止早发的旧请求晚到覆盖更新后的索引。
     async refreshNavIndex(sessionName?: string) {
-      const api = this._api();
+      const api = this._ptyApi();
       if (!api || typeof (api as any).get_session_nav_index !== 'function') return;
       const sessionAtCall = sessionName || this.currentSessionName;
+      const seqMap = (this._navIndexReqSeq || (this._navIndexReqSeq = {})) as Record<string, number>;
+      const seq = (seqMap[sessionAtCall] || 0) + 1;
+      seqMap[sessionAtCall] = seq;
       try {
         const res = await (api as any).get_session_nav_index(sessionAtCall);
+        if ((seqMap[sessionAtCall] || 0) !== seq) return;
         if (this.currentSessionName !== sessionAtCall) {
           // 竞态：为仍可能切回来的会话补写 runtime，避免切回后暂时空档
           if (res?.ok) this._getSessionRuntime(sessionAtCall).navItems = res.items || [];
@@ -5001,6 +5035,38 @@ navItems: [] as Array<{ id: number; preview: string }>,
           this._getSessionRuntime(sessionAtCall).navItems = this.navItems;
         }
       } catch { }
+    },
+
+    _appendNavItemOptimistic(
+      this: any,
+      sessionName: string,
+      msgId: number,
+      text: string,
+      attachments?: Array<{ name?: string }>,
+    ) {
+      if (!Number.isFinite(msgId) || msgId <= 0) return;
+      const clean = String(text || '').replace(/\s+/g, ' ').trim();
+      let preview = clean;
+      if (!preview) {
+        const atts = Array.isArray(attachments) ? attachments : [];
+        if (atts.length > 0) {
+          const firstName = String(atts[0]?.name || '');
+          preview = atts.length === 1
+            ? `[文件] ${firstName}`
+            : `[${atts.length} 个文件] ${firstName}`;
+        } else {
+          preview = '[图片]';
+        }
+      }
+      if (preview.length > 100) preview = `${preview.slice(0, 100)}…`;
+      const existing = Array.isArray(this.navItems) ? this.navItems : [];
+      if (!existing.some((it: { id: number; preview: string }) => it.id === msgId)) {
+        this.navItems = [...existing, { id: msgId, preview }];
+        if (sessionName) {
+          const seqMap = (this._navIndexReqSeq || (this._navIndexReqSeq = {})) as Record<string, number>;
+          seqMap[sessionName] = (seqMap[sessionName] || 0) + 1;
+        }
+      }
     },
 
     async loadFileTreeInBackground(sessionName: string, workdir: string) {
@@ -5279,6 +5345,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.currentWorkdirLabel = '对话';
         this.fileTree = [];
         this.fileTreeExpanded = [];
+        void this._ptyApi()?.browser_pane_set_active_session?.(res.session_name);
         await this.refreshSessions();
         await this.refreshActiveAgentName();
       } catch (err) {
@@ -6339,11 +6406,44 @@ navItems: [] as Array<{ id: number; preview: string }>,
 
     applyEmbeddedBrowserState(this: any, data: Record<string, unknown> | null | undefined) {
       const src = (data || {}) as Record<string, unknown>;
-      // 归属会话：原生控件全进程唯一，状态事件带 session_name。只认领当前
-      // 查看会话的状态，后台会话的导航/标题/加载态不得污染当前界面
-      // （空值 = 旧后端/未占用，按当前会话处理）。
+      // 归属会话：状态事件带 session_name。后台会话的导航/标题/加载态只写入
+      // 该会话自己的 runtime 快照，绝不污染当前查看会话的界面；切回该会话时
+      // 可立即恢复其最新地址与标签状态。
       const owner = String(src.session_name || '');
-      if (owner && owner !== this.currentSessionName) return;
+      if (owner && owner !== this.currentSessionName) {
+        const runtime = this._getSessionRuntime(owner);
+        const bgTabId = String(src.tab_id || '');
+        const bgUrl = src.url !== undefined ? String(src.url ?? '') : undefined;
+        const bgTitle = src.title !== undefined ? String(src.title ?? '') : undefined;
+        const bgTabs: BrowserTabInfo[] = Array.isArray(runtime.browserTabs) ? runtime.browserTabs : [];
+        if (Array.isArray(src.tabs)) {
+          for (const raw of src.tabs as Array<Record<string, unknown>>) {
+            const tid = String((raw && raw.tab_id) || '');
+            if (!tid) continue;
+            const local = bgTabs.find((t: BrowserTabInfo) => t.id === tid);
+            if (!local) continue;
+            if (raw.url !== undefined) local.url = String(raw.url ?? '');
+            if (raw.title !== undefined) local.title = String(raw.title ?? '');
+          }
+        }
+        if (bgTabId) {
+          let local = bgTabs.find((t: BrowserTabInfo) => t.id === bgTabId);
+          if (!local) {
+            local = { id: bgTabId, url: bgUrl ?? '', title: bgTitle ?? '' };
+            bgTabs.push(local);
+            runtime.browserTabs = bgTabs;
+            if (!runtime.browserActiveTabId) runtime.browserActiveTabId = bgTabId;
+          } else {
+            if (bgUrl !== undefined) local.url = bgUrl;
+            if (bgTitle !== undefined) local.title = bgTitle;
+          }
+        }
+        if (!bgTabId || !runtime.browserActiveTabId || bgTabId === runtime.browserActiveTabId) {
+          if (bgUrl !== undefined) runtime.embeddedBrowserUrl = bgUrl;
+          if (bgTitle !== undefined) runtime.embeddedBrowserTitle = bgTitle;
+        }
+        return;
+      }
       const s = this.embeddedBrowser;
       const tabId = String(src.tab_id || '');
       // 多标签：先按 tabs 摘要刷新本地各标签的 url/title（只更新本会话已有的标签；
@@ -6668,6 +6768,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
         const width = Number(data.width);
         const height = Number(data.height);
         const session = String(data.session_name || '');
+        const tabId = String(data.tab_id || '').trim();
         if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
           if (session && this.currentSessionName && session !== this.currentSessionName) {
             this._getSessionRuntime(session).automationViewport = [width, height];
@@ -6679,6 +6780,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
           }
         }
         if (!session) return;
+        if (tabId) this._bindAutomationTabForSession(session, tabId);
         this.openBrowserTabForSession(session);
         return;
       }
@@ -6910,6 +7012,21 @@ navItems: [] as Array<{ id: number; preview: string }>,
         // 「旧消息能编辑、刚发的不能」，同一个按钮两种行为
         if (data.user_msg_id && !matchedUserMsg._msg_id) {
           matchedUserMsg._msg_id = Number(data.user_msg_id);
+        }
+        // 新回合开始时用户消息已落库：立即乐观追加红点并向后端刷新权威索引，
+        // 避免长回合执行期间右侧红点导航一直停留在上一轮的旧消息。
+        if (!data.internal) {
+          const navSession = turnSession || eventSession || this.currentSessionName;
+          const userMsgId = Number(data.user_msg_id || matchedUserMsg._msg_id || 0);
+          if (userMsgId > 0) {
+            this._appendNavItemOptimistic(
+              navSession,
+              userMsgId,
+              turnUserText,
+              turnAttachments.length ? turnAttachments : matchedUserMsg.attachments,
+            );
+          }
+          void this.refreshNavIndex(navSession || undefined);
         }
         const turnModelName = String(data.model_name || '').trim() || this.activeModelName || '';
         const turnModelId = String(data.model_id || '').trim() || this.activeModelId || '';
@@ -7373,6 +7490,12 @@ navItems: [] as Array<{ id: number; preview: string }>,
           }
           if (this.permRequest.sessionName === data.old) {
             this.permRequest.sessionName = data.new;
+          }
+          if (this.computerRun.owner_session_id === data.old) {
+            this.computerRun.owner_session_id = data.new;
+          }
+          if (this.browserNavRequest && this.browserNavRequest.session === data.old) {
+            this.browserNavRequest.session = data.new;
           }
         }
         if (Array.isArray(data.sessions)) {
@@ -8524,6 +8647,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
         const res = await api.clear_session_history(this.currentSessionName);
         if (res && res.ok) {
           this.messages = [];
+          this.navItems = [];
+          const seqMap = (this._navIndexReqSeq || (this._navIndexReqSeq = {})) as Record<string, number>;
+          seqMap[this.currentSessionName] = (seqMap[this.currentSessionName] || 0) + 1;
           this.currentStreamingText = '';
           this.currentThinkingText = '';
           this.usedSkills = [];

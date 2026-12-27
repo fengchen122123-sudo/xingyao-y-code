@@ -4,6 +4,7 @@ import inspect
 import logging
 import sys
 import threading
+import uuid
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
@@ -55,6 +56,83 @@ class BrowserBridgeMixin:
                     # 状态事件必须带归属会话：前端只认领「当前查看会话」的状态，
                     # 否则后台会话的导航/标题/加载态会污染用户正在看的另一个会话。
                     payload = dict(state or {})
+                    source_tab_id = str(payload.pop("source_tab_id", "") or "").strip()
+                    source_state = payload.pop("source_state", None)
+                    tab_owners = self._browser_pane_tab_owners()
+                    raw_tabs = payload.get("tabs")
+                    if isinstance(raw_tabs, list):
+                        for item in raw_tabs:
+                            if not isinstance(item, dict):
+                                continue
+                            tid = str(item.get("tab_id") or "").strip()
+                            t_owner = tab_owners.get(tid, "")
+                            t_url = str(item.get("url") or "")
+                            if t_owner and t_url and t_url.lower() != _BLANK_PAGE:
+                                self._browser_pane_urls()[t_owner] = t_url
+
+                    active_tab_id = str(payload.get("tab_id") or "").strip()
+                    if source_tab_id and source_tab_id in tab_owners:
+                        source_owner = tab_owners[source_tab_id]
+                        if active_tab_id and source_tab_id != active_tab_id:
+                            # 后台/非活动标签的状态变化：单独按其归属会话推送，
+                            # 绝不把当前前台标签的状态误标给后台会话，也不把后台
+                            # 标签的导航泄漏到前台会话。
+                            bg_src = source_state if isinstance(source_state, dict) else {}
+                            bg_payload: Dict[str, Any] = {
+                                "url": str(bg_src.get("url") or ""),
+                                "title": str(bg_src.get("title") or ""),
+                                "can_go_back": bool(bg_src.get("can_go_back")),
+                                "can_go_forward": bool(bg_src.get("can_go_forward")),
+                                "loading": bool(bg_src.get("loading")),
+                                "ready": bool(bg_src.get("ready")),
+                                "visible": bool(bg_src.get("visible")),
+                                "phase": str(bg_src.get("phase") or "hidden"),
+                                "surface_generation": int(bg_src.get("surface_generation") or 0),
+                                "tab_id": source_tab_id,
+                                "session_name": source_owner,
+                            }
+                            if isinstance(raw_tabs, list):
+                                bg_payload["tabs"] = [
+                                    item
+                                    for item in raw_tabs
+                                    if isinstance(item, dict)
+                                    and tab_owners.get(str(item.get("tab_id") or "").strip(), "") == source_owner
+                                ]
+                            bg_url = bg_payload["url"]
+                            if bg_url and bg_url.lower() != _BLANK_PAGE:
+                                self._browser_pane_urls()[source_owner] = bg_url
+                            self.emit_event("embedded_browser", bg_payload)
+                            return
+                        if isinstance(raw_tabs, list):
+                            payload["tabs"] = [
+                                item
+                                for item in raw_tabs
+                                if isinstance(item, dict)
+                                and tab_owners.get(str(item.get("tab_id") or "").strip(), source_owner) == source_owner
+                            ]
+                        url = str(payload.get("url") or "")
+                        if url and url.lower() != _BLANK_PAGE:
+                            self._browser_pane_urls()[source_owner] = url
+                        payload["session_name"] = source_owner
+                        self.emit_event("embedded_browser", payload)
+                        return
+
+                    if active_tab_id and active_tab_id in tab_owners:
+                        active_owner = tab_owners[active_tab_id]
+                        if isinstance(raw_tabs, list):
+                            payload["tabs"] = [
+                                item
+                                for item in raw_tabs
+                                if isinstance(item, dict)
+                                and tab_owners.get(str(item.get("tab_id") or "").strip(), active_owner) == active_owner
+                            ]
+                        url = str(payload.get("url") or "")
+                        if url and url.lower() != _BLANK_PAGE:
+                            self._browser_pane_urls()[active_owner] = url
+                        payload["session_name"] = active_owner
+                        self.emit_event("embedded_browser", payload)
+                        return
+
                     content = self._browser_pane_content_session()
                     if content:
                         # 快照描述的是「控件里这一页」，归属必须是这一页的会话，
@@ -219,11 +297,36 @@ class BrowserBridgeMixin:
             # 免登录是增强项：任何失败都只记 debug，不干扰导航本身。
             logger.debug("注入基元律动会话 cookie 失败", exc_info=True)
 
+    def _browser_pane_session_aliases(self) -> Dict[str, str]:
+        """会话改名别名表（old_name -> new_name）：回合运行期间若发生自动重命名，
+        worker 线程里绑定的旧会话名在调用 browser_pane_* 时仍能自动路由到新会话名。"""
+        aliases = getattr(self, "_browser_pane_session_alias_map", None)
+        if not isinstance(aliases, dict):
+            aliases = {}
+            self._browser_pane_session_alias_map = aliases
+        return aliases
+
+    def _resolve_browser_pane_session_name(self, name: str) -> str:
+        cur = str(name or "").strip()
+        if not cur:
+            return ""
+        aliases = self._browser_pane_session_aliases()
+        seen: set[str] = set()
+        while cur in aliases and cur not in seen:
+            seen.add(cur)
+            nxt = str(aliases.get(cur) or "").strip()
+            if not nxt or nxt == cur:
+                break
+            cur = nxt
+        return cur
+
     def _browser_pane_session(self, session_name: str = "") -> str:
-        explicit = str(session_name or "").strip()
+        explicit = self._resolve_browser_pane_session_name(session_name)
         if explicit:
             return explicit
-        return str(getattr(self, "_current_session", "") or "")
+        return self._resolve_browser_pane_session_name(
+            str(getattr(self, "_current_session", "") or "")
+        )
 
     def _browser_pane_owner(self) -> str:
         return str(getattr(self, "_browser_pane_owner_session", "") or "")
@@ -253,6 +356,73 @@ class BrowserBridgeMixin:
 
     def _browser_pane_mark_content(self, session_name: str) -> None:
         self._browser_pane_content_owner = str(session_name or "")
+
+    def _browser_pane_tab_owners(self) -> Dict[str, str]:
+        """标签 id -> 归属会话名（多标签跨会话隔离依据）。"""
+        owners = getattr(self, "_browser_pane_tab_owner_map", None)
+        if not isinstance(owners, dict):
+            owners = {}
+            self._browser_pane_tab_owner_map = owners
+        return owners
+
+    def _browser_pane_session_tabs(self) -> Dict[str, str]:
+        """会话名 -> 最近活动/自动化绑定的标签 id。"""
+        mapping = getattr(self, "_browser_pane_session_tab_map", None)
+        if not isinstance(mapping, dict):
+            mapping = {}
+            self._browser_pane_session_tab_map = mapping
+        return mapping
+
+    def _browser_pane_bind_tab(self, tab_id: str, session_name: str) -> None:
+        tid = str(tab_id or "").strip()
+        sess = str(session_name or "").strip()
+        if not tid or not sess:
+            return
+        self._browser_pane_tab_owners()[tid] = sess
+        self._browser_pane_session_tabs()[sess] = tid
+
+    def embedded_browser_session_tab_id(self, session_name: str = "") -> str:
+        sess = str(session_name or "").strip()
+        if not sess:
+            return ""
+        return str(self._browser_pane_session_tabs().get(sess) or "")
+
+    def migrate_browser_pane_session(self, old_name: str, new_name: str) -> None:
+        """会话改名时同步迁移浏览器面板/标签归属，避免改名后状态与视图失配。"""
+        old = str(old_name or "").strip()
+        new = str(new_name or "").strip()
+        if not old or not new or old == new:
+            return
+        aliases = self._browser_pane_session_aliases()
+        # 避免改回旧名形成环，同时把历史指向 old 的链压缩到 new
+        aliases.pop(new, None)
+        for k, v in list(aliases.items()):
+            if v == old:
+                aliases[k] = new
+        aliases[old] = new
+        if self._browser_pane_owner() == old:
+            self._browser_pane_owner_session = new
+        if self._browser_pane_content_session() == old:
+            self._browser_pane_mark_content(new)
+        urls = self._browser_pane_urls()
+        if old in urls:
+            old_url = urls.pop(old)
+            if new not in urls and old_url:
+                urls[new] = old_url
+        pending = self._browser_pane_pending()
+        if old in pending:
+            old_pending = pending.pop(old)
+            if new not in pending:
+                pending[new] = old_pending
+        tab_owners = self._browser_pane_tab_owners()
+        for tid, owner in list(tab_owners.items()):
+            if owner == old:
+                tab_owners[tid] = new
+        sess_tabs = self._browser_pane_session_tabs()
+        if old in sess_tabs:
+            old_tid = sess_tabs.pop(old)
+            if new not in sess_tabs and old_tid:
+                sess_tabs[new] = old_tid
 
     def _browser_pane_is_foreground(self, session_name: str) -> bool:
         """是否就是 UI 当前查看的会话；空值按前台处理（兼容旧前端）。"""
@@ -348,6 +518,7 @@ class BrowserBridgeMixin:
             if isinstance(result, dict) and result.get("ok"):
                 if tab_key:
                     # 多标签：状态事件按标签归属会话推送（标签 id 全局唯一，不跨会话复用）
+                    self._browser_pane_bind_tab(tab_key, target)
                     self._browser_pane_mark_content(target)
                     state = result.get("state") if isinstance(result.get("state"), dict) else {}
                     url_now = str(state.get("url") or "")
@@ -368,6 +539,11 @@ class BrowserBridgeMixin:
         try:
             if not self._browser_pane_is_foreground(self._browser_pane_session(session_name)):
                 return {"ok": False, "error": "not_visible"}
+            tid = str(tab_id or "").strip()
+            if tid:
+                owner = self._browser_pane_tab_owners().pop(tid, "")
+                if owner and self._browser_pane_session_tabs().get(owner) == tid:
+                    self._browser_pane_session_tabs().pop(owner, None)
             ctrl = getattr(self, "_embedded_browser", None)
             if ctrl is None or not callable(getattr(ctrl, "tab_close", None)):
                 return {"ok": True}
@@ -380,8 +556,12 @@ class BrowserBridgeMixin:
     ) -> Dict[str, Any]:
         """切换活动浏览器标签（收起上一标签控件）。"""
         try:
-            if not self._browser_pane_is_foreground(self._browser_pane_session(session_name)):
+            target = self._browser_pane_session(session_name)
+            if not self._browser_pane_is_foreground(target):
                 return {"ok": False, "error": "not_visible"}
+            tid = str(tab_id or "").strip()
+            if tid and target:
+                self._browser_pane_bind_tab(tid, target)
             ctrl = getattr(self, "_embedded_browser", None)
             if ctrl is None or not callable(getattr(ctrl, "tab_activate", None)):
                 return {"ok": True}
@@ -405,7 +585,25 @@ class BrowserBridgeMixin:
             content = self._browser_pane_content_session()
             self._browser_pane_owner_session = target
             item = self._browser_pane_pending().pop(target, None)
+            ctrl = getattr(self, "_embedded_browser", None)
+            active_tab_id = str(getattr(ctrl, "_active_id", "") or "").strip() if ctrl is not None else ""
+            active_tab_owner = self._browser_pane_tab_owners().get(active_tab_id, "") if active_tab_id else ""
             if item and item.get("url"):
+                # 目标会话有待回放页面时，先收起当前仍显示着其它会话内容的控件，
+                # 避免回放加载落地前旧会话画面残留在新会话窗口上。
+                if (
+                    ctrl is not None
+                    and bool(getattr(ctrl, "_visible", False))
+                    and (
+                        (active_tab_owner and active_tab_owner != target)
+                        or (content and content != target)
+                        or (prev_owner and prev_owner != target)
+                    )
+                ):
+                    try:
+                        ctrl.hide()
+                    except Exception:
+                        logger.debug("切换会话回放前收起旧内嵌浏览器失败", exc_info=True)
                 try:
                     self.emit_event(
                         "embedded_browser_activation",
@@ -417,10 +615,11 @@ class BrowserBridgeMixin:
                 # 目标会话没有待显示页面：收起仍挂着旧会话内容的原生控件。
                 # 前端切会话时通常已随组件卸载 hide，这里只作跨端兜底；
                 # 若当前控件已由目标会话在前台正常打开且内容归属目标会话，避免竞态误收起。
-                ctrl = getattr(self, "_embedded_browser", None)
+                tab_matches = not active_tab_owner or active_tab_owner == target
                 already_showing_target = (
                     prev_owner == target
                     and content == target
+                    and tab_matches
                     and bool(getattr(ctrl, "_visible", False))
                 )
                 if ctrl is not None and not already_showing_target:
@@ -571,12 +770,25 @@ class BrowserBridgeMixin:
             # 校准口径与状态事件一致：快照描述的是「控件里这一页」，只能交给
             # 这一页所属的会话。别的会话来问（面板挂载/桥就绪时 calibrate）
             # 一律给 state=None，绝不把 A 会话的地址当成 B 会话的状态写进界面。
-            content = self._browser_pane_content_session()
             target = self._browser_pane_session(session_name)
-            if content and target and content != target:
+            tab_owners = self._browser_pane_tab_owners()
+            active_tab_id = str(state.get("tab_id") or "").strip()
+            active_tab_owner = tab_owners.get(active_tab_id, "") if active_tab_id else ""
+            if active_tab_owner and target and active_tab_owner != target:
+                return {"ok": True, "state": None}
+            content = self._browser_pane_content_session()
+            if not active_tab_owner and content and target and content != target:
                 return {"ok": True, "state": None}
             snapshot = dict(state)
-            snapshot["session_name"] = content or target
+            owner_out = active_tab_owner or content or target
+            if isinstance(snapshot.get("tabs"), list) and owner_out:
+                snapshot["tabs"] = [
+                    item
+                    for item in snapshot["tabs"]
+                    if isinstance(item, dict)
+                    and tab_owners.get(str(item.get("tab_id") or "").strip(), owner_out) == owner_out
+                ]
+            snapshot["session_name"] = owner_out
             return {"ok": True, "state": snapshot}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -625,25 +837,23 @@ class BrowserBridgeMixin:
                 "请在设置中把浏览器切换为 Edge 或 Chrome",
             )
         prepare_fn = ctrl.prepare_automation
-        try:
-            sig = inspect.signature(prepare_fn)
-            accepts_confirm = (
-                "confirm_recreate" in sig.parameters
-                or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD
-                    for p in sig.parameters.values()
-                )
-            )
-        except (TypeError, ValueError):
-            accepts_confirm = False
+        accepts_confirm = self._accepts_kwarg(prepare_fn, "confirm_recreate")
+        accepts_tab_id = self._accepts_kwarg(prepare_fn, "tab_id")
+        target_session = str(session_name or "").strip()
+        target_tab_id = ""
+        if accepts_tab_id and target_session:
+            target_tab_id = self._browser_pane_session_tabs().get(target_session, "")
+            if not target_tab_id:
+                target_tab_id = f"auto-{uuid.uuid4().hex[:10]}"
+                self._browser_pane_bind_tab(target_tab_id, target_session)
+        prepare_kwargs: Dict[str, Any] = {}
         if accepts_confirm:
-            result = prepare_fn(
-                confirm_recreate=lambda url: self._confirm_embedded_browser_recreate(
-                    session_name, url
-                )
+            prepare_kwargs["confirm_recreate"] = lambda url: self._confirm_embedded_browser_recreate(
+                session_name, url
             )
-        else:
-            result = prepare_fn()
+        if accepts_tab_id and target_tab_id:
+            prepare_kwargs["tab_id"] = target_tab_id
+        result = prepare_fn(**prepare_kwargs) if prepare_kwargs else prepare_fn()
         if not result.get("ok"):
             if result.get("error") == "recreate_confirmation_required":
                 raise ComputerControlError(
@@ -654,21 +864,24 @@ class BrowserBridgeMixin:
                 "computer_embedded_unavailable",
                 f"内置浏览器自动化准备失败：{result.get('error')}",
             )
-        if session_name:
-            # 自动化接下来驱动的就是这一页：把控件里的页面记到发起会话名下。
-            # 否则前端把面板摆过来（open 空 url）时会认为「控件里是别人的页面」
-            # 而换成空白页，正在被操控的页面就被清掉了。
-            self._browser_pane_mark_content(str(session_name))
+        bound_tab_id = str(result.get("tab_id") or target_tab_id or "").strip()
+        if bound_tab_id and target_session:
+            self._browser_pane_bind_tab(bound_tab_id, target_session)
+        if target_session:
+            # 多标签模式下标签归属已按 tab_id 隔离：后台会话启动自动化时绝不覆盖
+            # 当前前台会话的 _browser_pane_content_owner；仅前台或旧单控件时更新。
+            if not bound_tab_id or self._browser_pane_is_foreground(target_session):
+                self._browser_pane_mark_content(target_session)
         try:
             width, height = get_project_browser_viewport(get_workdir())
-            self.emit_event(
-                "embedded_browser_automation",
-                {
-                    "width": width,
-                    "height": height,
-                    "session_name": str(session_name or ""),
-                },
-            )
+            event_payload: Dict[str, Any] = {
+                "width": width,
+                "height": height,
+                "session_name": str(session_name or ""),
+            }
+            if bound_tab_id:
+                event_payload["tab_id"] = bound_tab_id
+            self.emit_event("embedded_browser_automation", event_payload)
         except Exception:
             logger.debug("推送内置浏览器自动化面板事件失败", exc_info=True)
         return str(result["endpoint"])
@@ -698,7 +911,11 @@ def wire_embedded_browser_automation(api, *, set_default_browser: bool = True) -
 
         if set_default_browser:
             set_process_default_browser("embedded")
-        get_computer_control_service().set_embedded_endpoint_provider(provider)
+        service = get_computer_control_service()
+        service.set_embedded_endpoint_provider(provider)
+        tab_id_provider = getattr(api, "embedded_browser_session_tab_id", None)
+        if callable(tab_id_provider):
+            service.set_embedded_tab_id_provider(tab_id_provider)
 
         def _on_browser_viewport_changed(_workdir, viewport):
             # 事件必须带发起会话：browser_set_viewport 由某个会话的回合调用，前端据此

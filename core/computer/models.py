@@ -243,6 +243,7 @@ class BackendIdentity:
     browser: str = ""
     profile_path: str = ""
     cdp_endpoint: str = ""
+    cdp_target_tab_id: str = ""
     viewport_width: int = 0
     viewport_height: int = 0
 

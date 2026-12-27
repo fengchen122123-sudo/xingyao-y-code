@@ -1020,3 +1020,91 @@ it('多标签：地址栏导航只更新当前活动标签的地址', async () =
   expect(store.browserTabs.find(t => t.id !== firstTabId)?.url).toBe('');
   wrapper.unmount();
 });
+
+it('切换会话时携带原会话名 hide 表面，并复位自动化视口框、隐藏他会话的停止按钮', async () => {
+  const api = mockApi();
+  (window as any).pywebview = { api };
+  const store = useAppStore();
+  store.currentSessionName = 'A';
+  store.embeddedBrowser.url = 'https://xh.token6688.com/docs';
+  store.embeddedBrowser.automationViewport = [1440, 900];
+  store.computerRun = {
+    ...store.computerRun,
+    run_id: 'run-a',
+    owner_session_id: 'A',
+    status: 'running',
+    target: 'browser',
+    browser: 'embedded',
+    browser_mode: 'embedded',
+  };
+
+  const wrapper = await mountPane(true, true);
+  await vi.waitFor(() => expect(api.browser_pane_open).toHaveBeenCalled());
+  expect(wrapper.find('[data-test="bp-computer-stop"]').exists()).toBe(true);
+  expect(wrapper.find('[data-test="bp-frame"]').exists()).toBe(true);
+
+  // 切到会话 B（B 未处于自动化）：立即以原会话名 'A' 调 hide，
+  // 且停止按钮与 A 会话自动化视口框不再显示在 B 中
+  store.currentSessionName = 'B';
+  store.embeddedBrowser.automationViewport = null;
+  store.embeddedBrowser.url = '';
+  await nextTick();
+  await nextTick();
+
+  await vi.waitFor(() => expect(api.browser_pane_hide).toHaveBeenCalled());
+  expect(api.browser_pane_hide.mock.calls[0][0]).toBe('A');
+  expect(wrapper.find('[data-test="bp-computer-stop"]').exists()).toBe(false);
+  expect(wrapper.find('[data-test="bp-frame"]').exists()).toBe(false);
+  expect(wrapper.find('[data-test="bp-start"]').exists()).toBe(true);
+  wrapper.unmount();
+});
+
+it('右栏展开首帧为 0x0 时收到外部导航：不抢跑 navigate，待布局出矩形后带 URL 调 open 并串行导航', async () => {
+  const api = mockApi();
+  (window as any).pywebview = { api };
+  const store = useAppStore();
+  store.currentSessionName = '星瑶年度使用报告';
+
+  // 先让占位区返回 0x0（模拟右栏刚从折叠态展开、DOM 尚未完成重排的首帧）
+  let laidOut = false;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => {
+    const w = laidOut ? 420 : 0;
+    const h = laidOut ? 680 : 0;
+    return {
+      left: 0, top: 0, width: w, height: h, right: w, bottom: h, x: 0, y: 0,
+      toJSON: () => ({}),
+    } as DOMRect;
+  });
+
+  const wrapper = await mountPane(true);
+  store.browserNavRequest = {
+    url: 'file:///E:/xingyaocodetmp/%E6%98%9F%E7%91%B6-2026-AI%E5%B9%B4%E5%BA%A6%E6%8A%A5%E5%91%8A.html',
+    path: '',
+    session: '星瑶年度使用报告',
+  };
+  store.browserNavNonce += 1;
+  await nextTick();
+  await nextTick();
+
+  // 0x0 时绝不能抢跑 browser_pane_navigate（否则后端会在默认 tab-1 建孤儿标签）
+  expect(api.browser_pane_open).not.toHaveBeenCalled();
+  expect(api.browser_pane_navigate).not.toHaveBeenCalled();
+
+  // 下一帧右栏完成布局、尺寸就绪，触发 resize 同步
+  laidOut = true;
+  window.dispatchEvent(new Event('resize'));
+
+  await vi.waitFor(() => expect(api.browser_pane_open).toHaveBeenCalled());
+  expect(api.browser_pane_open.mock.calls[0][1]).toBe(
+    'file:///E:/xingyaocodetmp/%E6%98%9F%E7%91%B6-2026-AI%E5%B9%B4%E5%BA%A6%E6%8A%A5%E5%91%8A.html',
+  );
+  await vi.waitFor(() =>
+    expect(api.browser_pane_navigate).toHaveBeenCalledWith(
+      'file:///E:/xingyaocodetmp/%E6%98%9F%E7%91%B6-2026-AI%E5%B9%B4%E5%BA%A6%E6%8A%A5%E5%91%8A.html',
+      '星瑶年度使用报告',
+    ),
+  );
+  wrapper.unmount();
+});
+
+

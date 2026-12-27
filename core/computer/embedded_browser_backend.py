@@ -39,6 +39,8 @@ class EmbeddedBrowserBackend(BrowserComputerBackend):
         command_timeout: float = 30.0,
         on_page_change=None,
         playwright_factory=None,
+        target_tab_id: str = "",
+        tab_match_timeout: float = 3.0,
     ) -> None:
         if _parse_cdp_port(cdp_endpoint) is None:
             raise ComputerControlError(
@@ -55,6 +57,8 @@ class EmbeddedBrowserBackend(BrowserComputerBackend):
             viewport=viewport,
         )
         self._cdp_endpoint = cdp_endpoint
+        self._target_tab_id = str(target_tab_id or "").strip()
+        self._tab_match_timeout = max(0.0, float(tab_match_timeout))
         # 浏览器归 GUI 所有：teardown 绝不关闭 context（只断开连接）。
         self._owns_context = False
 
@@ -94,14 +98,53 @@ class EmbeddedBrowserBackend(BrowserComputerBackend):
         self._context = contexts[0]
         self._screenshot_dir = Path(tempfile.mkdtemp(prefix="ycode-computer-embedded-"))
         context = self._context
-        pages = [page for page in context.pages if not page.is_closed()]
-        # 内置浏览器通常已有用户正在看的页面：附着到最新一页继续操作，
-        # 绝不新开标签页、绝不导航去 about:blank 打断用户。
-        self._active_page = pages[-1] if pages else context.new_page()
+        # 归属标签精确绑定：多会话/多标签共享同一 WebView2 CDP 端口，必须只附着
+        # 到发起会话的标签页并锁定 _explicit_active_page，避免切到其它会话看别的
+        # 标签页时后台自动化抢占前台页或报 computer_surface_ambiguous。
+        chosen = self._select_initial_page(context)
+        self._active_page = chosen
+        self._explicit_active_page = chosen
         # 初始 page 落定后再挂事件，避免启动过程误报页面变化。
         context.on("page", self._on_new_page)
         context.on("close", self._on_context_close)
         self._browser_pid = None
+
+    @staticmethod
+    def _read_page_tab_id(page) -> str:
+        try:
+            value = page.evaluate("() => window.__ycodeTabId || ''")
+            return str(value or "").strip()
+        except Exception:
+            return ""
+
+    def _select_initial_page(self, context):
+        target = self._target_tab_id
+        if not target:
+            pages = [page for page in context.pages if not page.is_closed()]
+            return pages[-1] if pages else context.new_page()
+        deadline = time.monotonic() + self._tab_match_timeout
+        while True:
+            pages = [page for page in context.pages if not page.is_closed()]
+            unmarked = []
+            for page in pages:
+                page_tab = self._read_page_tab_id(page)
+                if page_tab == target:
+                    return page
+                if not page_tab:
+                    unmarked.append(page)
+            if time.monotonic() >= deadline:
+                if unmarked:
+                    return unmarked[-1]
+                if not pages:
+                    return context.new_page()
+                raise ComputerControlError(
+                    "computer_embedded_unavailable",
+                    f"未能在内置浏览器中找到归属标签页 ({target})，已拒绝接管其它会话标签页",
+                )
+            if self._worker_stop.wait(0.1):
+                raise ComputerControlError(
+                    "computer_browser_closed", "内置浏览器连接已被取消"
+                )
 
     def _connect_with_retry(self):
         deadline = time.monotonic() + self._start_timeout

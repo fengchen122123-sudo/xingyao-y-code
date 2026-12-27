@@ -285,3 +285,60 @@ it('switchSession 先完成 switch_session 再调 browser_pane_set_active_sessio
   expect(store.embeddedBrowser.url).toBe('https://a.example.com');
 });
 
+it('后台会话浏览器自动化与导航更新仅写入其 runtime，不污染前台会话，切回即恢复最新页面', async () => {
+  const store = useAppStore();
+  await store.switchSession('B');
+  store.openRightPanelTab('browser');
+  const tabB = store.ensureBrowserTab();
+  store.embeddedBrowser.url = 'https://api.seedance.nz/console/agent-connect';
+  store.browserTabs[0].url = 'https://api.seedance.nz/console/agent-connect';
+
+  // 后台会话 A 启动自动化并持续导航
+  store.handleBridgeEvent({
+    type: 'embedded_browser_automation',
+    data: { width: 1440, height: 900, session_name: 'A', tab_id: 'auto-A' },
+  } as any);
+  store.handleBridgeEvent({
+    type: 'embedded_browser',
+    data: {
+      session_name: 'A',
+      tab_id: 'auto-A',
+      url: 'https://xh.token6688.com/zh-CN/api-docs',
+      title: '黑鲸 API 文档',
+      tabs: [{ tab_id: 'auto-A', url: 'https://xh.token6688.com/zh-CN/api-docs', title: '黑鲸 API 文档' }],
+    },
+  } as any);
+
+  // 当前前台会话 B 的界面完全不受污染
+  expect(store.currentSessionName).toBe('B');
+  expect(store.browserActiveTabId).toBe(tabB);
+  expect(store.browserTabs.map(t => t.id)).toEqual([tabB]);
+  expect(store.embeddedBrowser.url).toBe('https://api.seedance.nz/console/agent-connect');
+  expect(store.embeddedBrowser.automationViewport).toBeNull();
+
+  // 切回会话 A：立即恢复其自动化标签、视口和最新后台导航地址
+  await store.switchSession('A');
+  expect(store.rightPanelTabs).toContain('browser');
+  expect(store.browserActiveTabId).toBe('auto-A');
+  expect(store.embeddedBrowser.url).toBe('https://xh.token6688.com/zh-CN/api-docs');
+  expect(store.embeddedBrowser.title).toBe('黑鲸 API 文档');
+  expect(store.embeddedBrowser.automationViewport).toEqual([1440, 900]);
+});
+
+it('session_renamed 同步迁移 computerRun.owner_session_id 与 browserNavRequest.session', () => {
+  const store = useAppStore();
+  store.currentSessionName = 'session_123456';
+  store.computerRun.owner_session_id = 'session_123456';
+  store.browserNavRequest = { url: 'https://example.com', path: '', session: 'session_123456' };
+
+  store.handleBridgeEvent({
+    type: 'session_renamed',
+    data: { old: 'session_123456', new: '查看指定站点页面' },
+  } as any);
+
+  expect(store.currentSessionName).toBe('查看指定站点页面');
+  expect(store.computerRun.owner_session_id).toBe('查看指定站点页面');
+  expect(store.browserNavRequest?.session).toBe('查看指定站点页面');
+});
+
+

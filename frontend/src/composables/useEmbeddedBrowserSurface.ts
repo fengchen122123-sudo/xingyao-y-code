@@ -99,7 +99,9 @@ export function useEmbeddedBrowserSurface(
 
   let disposed = false;
   let lastVisible = false;
+  let lastShownSession = '';
   let lastRectKey = '';
+  let pendingNavUrl = '';
   let desiredGeneration = 0;
   let openAckedGeneration = 0;
   let hostChain: Promise<unknown> = Promise.resolve();
@@ -213,7 +215,7 @@ export function useEmbeddedBrowserSurface(
     return rect.width >= MIN_SIDE && rect.height >= MIN_SIDE;
   }
 
-  function hide(): void {
+  function hide(sessionOverride?: string): void {
     const wasActive = lastVisible || surfacePhase.value === 'opening' || surfacePhase.value === 'ready';
     if (!wasActive) return;
     lastVisible = false;
@@ -223,7 +225,13 @@ export function useEmbeddedBrowserSurface(
     const gen = desiredGeneration;
     surfaceGeneration.value = gen;
     surfacePhase.value = 'hidden';
-    const session = currentSession();
+    // 切换会话时前端 currentSessionName 已先切成目标会话，但后端 switch_session
+    // 仍在途：必须携带当初打开表面的原会话名（lastShownSession）发 hide，否则
+    // 后端会因「目标会话还不是前台」把 hide 拒成 not_visible，旧原生控件残留在屏幕。
+    const session = sessionOverride !== undefined
+      ? sessionOverride
+      : (lastShownSession || currentSession());
+    lastShownSession = '';
     const hidePromise = callApi('browser_pane_hide', session, gen).then((res) => {
       if (res && res.ok === false && res.error === 'unsupported_platform') markUnsupported();
       else if (res?.stale) syncBackendGeneration(res?.surface_generation ?? res?.state?.surface_generation);
@@ -242,6 +250,7 @@ export function useEmbeddedBrowserSurface(
     surfacePhase.value = 'opening';
     const zoom = currentZoom(opts);
     const session = currentSession();
+    lastShownSession = session;
     let retryArgs: { url: string; nextRetry: number; syncedGen: number } | null = null;
     const hostResult = enqueueHost(() => {
       if (disposed || !lastVisible || gen !== desiredGeneration) {
@@ -378,8 +387,15 @@ export function useEmbeddedBrowserSurface(
     });
   }
 
+  function sendNavigateToHost(url: string): Promise<any> {
+    const session = currentSession();
+    return session
+      ? callApi('browser_pane_navigate', url, session)
+      : callApi('browser_pane_navigate', url);
+  }
+
   /** 同步一次；本次触发了「隐藏→显示」翻转时返回 open 的 Promise，否则 null */
-  function syncNow(): Promise<any> | null {
+  function syncNow(initialUrl = ''): Promise<any> | null {
     try {
       if (opts.isUnsupported()) { hide(); return null; }
       const el = opts.getSurfaceEl();
@@ -389,7 +405,16 @@ export function useEmbeddedBrowserSurface(
       // 隐藏」期间对外信号恒为 false，语义失真）
       occluded.value = detectOccluded(el, rect);
       if (!canShow(rect) || occluded.value) { hide(); return null; }
-      if (!lastVisible) return show(rect, '');
+      if (!lastVisible) {
+        const queuedUrl = pendingNavUrl;
+        pendingNavUrl = '';
+        const openUrl = initialUrl || queuedUrl;
+        const p = show(rect, openUrl);
+        if (queuedUrl && !initialUrl) {
+          void p.then(() => enqueueHost(() => sendNavigateToHost(queuedUrl)));
+        }
+        return p;
+      }
       const key = rectKey(rect);
       if (key !== lastRectKey) {
         lastRectKey = key;
@@ -423,16 +448,27 @@ export function useEmbeddedBrowserSurface(
 
   function navigate(url: string): void {
     if (!url || opts.isUnsupported()) return;
+    const sendNavigate = () => sendNavigateToHost(url);
     // 评审 B1：pywebview 对每个 api 调用独立派发，open 与 navigate 背靠背
     // 发出时到达顺序无保证，且 WebView2 内核初始化是异步的——首次导航极易
-    // 撞上 not_open/not_ready 被静默丢弃。这里把 navigate 串到 open 的
-    // 宿主串行队列之后；后端另有 pending-url 补导航兜底（双保险）。
-    const opening = !lastVisible ? syncNow() : null;
-    if (opening && typeof opening.then === 'function') {
-      void opening.then(() => enqueueHost(() => callApi('browser_pane_navigate', url)));
+    // 撞上 not_open/not_ready 被静默丢弃；更关键的是右栏刚从隐藏态展开的
+    // 同一帧内占位区尚为 0×0，此时 syncNow() 返回 null，若直接发无 tab_id
+    // 的 browser_pane_navigate，后端会在默认 tab-1 建孤儿控件，下一帧前端
+    // 再用真实 tab_id open 空白页导致永远停在 about:blank。
+    // 因此 !lastVisible 时：能立即测量就带 url open + 串行 navigate；尚不可
+    // 测量则暂存 pendingNavUrl，等下一帧布局就绪触发 syncNow() 时随 open 落地。
+    if (!lastVisible) {
+      const opening = syncNow(url);
+      if (opening && typeof opening.then === 'function') {
+        pendingNavUrl = '';
+        void opening.then(() => enqueueHost(sendNavigate));
+        return;
+      }
+      pendingNavUrl = url;
       return;
     }
-    void enqueueHost(() => callApi('browser_pane_navigate', url));
+    pendingNavUrl = '';
+    void enqueueHost(sendNavigate);
   }
 
   function request(method: string, ...args: unknown[]): void {
@@ -523,13 +559,15 @@ export function useEmbeddedBrowserSurface(
   if (opts.getSessionName) {
     watch(
       () => opts.getSessionName?.() ?? '',
-      () => {
+      (_next, prev) => {
         if (disposed) return;
-        if (lastVisible) {
-          lastVisible = false;
-          surfaceVisible.value = false;
-          lastRectKey = '';
+        // 切换会话立即收起原会话表面（带原会话名 prev），不能只清本地标志而不通知宿主
+        if (lastVisible || surfacePhase.value === 'opening' || surfacePhase.value === 'ready') {
+          hide(lastShownSession || prev || '');
         }
+        lastVisible = false;
+        surfaceVisible.value = false;
+        lastRectKey = '';
         syncNow();
       },
       { flush: 'post' },

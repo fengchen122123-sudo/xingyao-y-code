@@ -1156,6 +1156,31 @@ def main():
 
                 if show_startup_recovery_dialog(migration_outcome) == "resolved":
                     migration_outcome = bootstrap_user_data_dir(force=True)
+                    # 模块导入期 config/gui_bridge 等已按恢复前目录绑定常量；
+                    # 若用户在恢复窗口改选了另一个数据目录，必须以新目录重启进程，
+                    # 否则各模块会产生脑裂写入（继续向被拒绝目录写库/配置）。
+                    if migration_outcome is not None and not migration_outcome.block_writes:
+                        try:
+                            import config as _cfg_mod
+
+                            bound_dir = os.path.normcase(os.path.abspath(str(_cfg_mod.YCODE_DIR)))
+                            chosen_dir = os.path.normcase(os.path.abspath(str(migration_outcome.active_dir)))
+                            if bound_dir != chosen_dir:
+                                from core.data_paths import ACTIVE_DATA_DIR_ENV
+
+                                env = os.environ.copy()
+                                env[ACTIVE_DATA_DIR_ENV] = str(migration_outcome.active_dir)
+                                cmd = (
+                                    [sys.executable, *sys.argv[1:]]
+                                    if getattr(sys, "frozen", False)
+                                    else [sys.executable, os.path.abspath(__file__), *sys.argv[1:]]
+                                )
+                                subprocess.Popen(cmd, env=env, close_fds=True)
+                                sys.exit(0)
+                        except SystemExit:
+                            raise
+                        except Exception:
+                            logger.warning("恢复后重启以刷新数据目录绑定失败", exc_info=True)
             except Exception:
                 pass
         if migration_outcome is not None and migration_outcome.block_writes:

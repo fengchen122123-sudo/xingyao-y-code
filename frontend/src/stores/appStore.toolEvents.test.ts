@@ -298,7 +298,7 @@ it('writes failed background subagent into a notice instead of an assistant erro
   // 超时/失败也走灰色「提示」：不再给 assistant 挂红色 error_note，
   // 也不 push 红色「运行错误」气泡。
   expect(store.messages.some(m => m.role === 'error')).toBe(false);
-  const notice = store.messages.find(m => m.role === 'notice' && m.content.includes('后台子代理'));
+  const notice = store.messages.find(m => m.role === 'notice' && String(m.content || '').includes('后台子代理'));
   expect(notice?.content).toBe('后台子代理已失败：子代理崩溃');
   const assistant = store.messages.find(m => m.role === 'assistant')!;
   expect(assistant.error_note).toBeUndefined();

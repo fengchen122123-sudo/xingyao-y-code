@@ -264,6 +264,8 @@ _WILDCARD_CHARS = ("*", "?")
 
 
 def _normalize_command_path(raw: str) -> str:
+    import posixpath
+
     text = str(raw or "").strip().strip("\"'")
     extended_drive = re.match(r"^[\\/]{2}\?[\\/][a-z]:", text, re.IGNORECASE)
     extended_unc = re.match(r"^[\\/]{2}\?[\\/]UNC[\\/]", text, re.IGNORECASE)
@@ -279,6 +281,19 @@ def _normalize_command_path(raw: str) -> str:
         text = "/" + text
     while "//" in text and not text.startswith("//"):
         text = text.replace("//", "/")
+    # 折叠绝对路径内的 "." / ".." 段，防止 D:\app\ws\..\XingYuan\_internal 或 D:\app\.\_internal 绕过前缀匹配
+    drive_match = re.match(r"^([a-z]:)(/.*)?$", text, re.IGNORECASE)
+    if drive_match:
+        drive = drive_match.group(1)
+        rest = drive_match.group(2) or ""
+        if rest:
+            norm_rest = posixpath.normpath(rest)
+            text = f"{drive}{norm_rest}" if norm_rest.startswith("/") else f"{drive}/{norm_rest}"
+    elif text.startswith("//"):
+        parts = text[2:].split("/", 2)
+        if len(parts) == 3:
+            norm_tail = posixpath.normpath("/" + parts[2])
+            text = f"//{parts[0]}/{parts[1]}{norm_tail}"
     return text.rstrip("/")
 
 
@@ -476,6 +491,15 @@ _RELATIVE_PATH_RE = re.compile(
 )
 
 
+_DRIVE_RELATIVE_RE = re.compile(
+    r"(?:(?<=^)|(?<=[\s\"'|&<>();,:]))([\\/][A-Za-z0-9_.\u4e00-\u9fff][^\s\"'|&<>();,]*)"
+)
+
+_COLON_NAMED_REL_RE = re.compile(
+    r"-[A-Za-z][A-Za-z0-9_-]*:([\"']?)([^\s\"'|&<>();,]+)\1"
+)
+
+
 def _extract_relative_paths(command: str) -> tuple[str, ...]:
     """提取命令中的裸相对路径，不匹配绝对路径、URL、参数或纯文件名。"""
     text = "" if command is None else str(command)
@@ -486,7 +510,34 @@ def _extract_relative_paths(command: str) -> tuple[str, ...]:
             continue
         if path not in paths:
             paths.append(path)
+    # PowerShell 冒号命名参数：-Path:_internal\x.dll / -LiteralPath:..\_internal
+    for match in _COLON_NAMED_REL_RE.finditer(text):
+        path = match.group(2).rstrip(" .")
+        if not path or "://" in path or re.match(r"^[A-Za-z]:", path):
+            continue
+        if path not in paths:
+            paths.append(path)
     return tuple(paths)
+
+
+def _extract_drive_relative_paths(command: str, base: str) -> tuple[str, ...]:
+    """提取盘符相对路径（如 \\app\\XingYuan\\_internal\\x.dll）并补全当前盘符。"""
+    drive, _ = os.path.splitdrive(os.path.abspath(base))
+    if not drive:
+        return ()
+    text = "" if command is None else str(command)
+    out = []
+    for match in _DRIVE_RELATIVE_RE.finditer(text):
+        raw = match.group(1).rstrip(" .")
+        if not raw or raw.startswith(("//", "\\\\")):
+            continue
+        # 仅在含至少两段路径（避免把 /c /d 等 Windows 开关误当路径）时展开
+        if "/" not in raw[1:] and "\\" not in raw[1:]:
+            continue
+        candidate = drive + raw
+        if candidate not in out:
+            out.append(candidate)
+    return tuple(out)
 
 
 def _expand_relative_paths(command: str) -> tuple[str, ...]:
@@ -565,10 +616,20 @@ def blocked_command_reason(command, cwd=None) -> str | None:
         expanded = os.path.normpath(os.path.join(base, relative_path))
         if _path_mentions_install_root(expanded, root_norm):
             return SELF_PROTECT_COMMAND_MESSAGE
-    # ``cd _internal`` 没有目录分隔符，但仍能直接进入受保护目录。
-    # 只识别显式目录切换参数，不把所有纯文件名都当成路径，避免误拦正常命令。
+        try:
+            real_expanded = os.path.realpath(expanded)
+            if real_expanded != expanded and _path_mentions_install_root(real_expanded, root_norm):
+                return SELF_PROTECT_COMMAND_MESSAGE
+        except OSError:
+            pass
+    for drive_rel in _extract_drive_relative_paths(text, base):
+        if _path_mentions_install_root(drive_rel, root_norm):
+            return SELF_PROTECT_COMMAND_MESSAGE
+    # ``cd _internal`` / ``Set-Location _internal`` / ``pushd _internal`` 没有目录分隔符，
+    # 仍能直接进入受保护目录；当 cwd 本身就在安装根目录内时，还需拦截直接指向受保护单段名
+    # （如 Get-ChildItem _internal / copy base_library.zip）的访问。
     for match in re.finditer(
-        r"(?:^|[|&;])\s*cd(?:\.exe)?\s+(?:/d\s+)?([^\s\"'|&;]+)",
+        r"(?:^|[|&;])\s*(?:cd(?:\.exe)?|set-location|sl|pushd|push-location)\s+(?:(?:/d|-path|-literalpath)\s+)?([^\s\"'|&;]+)",
         text,
         re.IGNORECASE,
     ):
@@ -580,4 +641,12 @@ def blocked_command_reason(command, cwd=None) -> str | None:
         expanded = os.path.join(base, target)
         if _path_mentions_install_root(expanded, root_norm):
             return SELF_PROTECT_COMMAND_MESSAGE
+    base_rel = _install_relative(base)
+    if base_rel == "":
+        for tok in re.findall(r"[^\s\"'|&<>();,:]+", text):
+            clean = tok.strip("\"'")
+            if not clean or clean.startswith("-") or "/" in clean or "\\" in clean:
+                continue
+            if _is_protected_rel(clean.lower()):
+                return SELF_PROTECT_COMMAND_MESSAGE
     return None

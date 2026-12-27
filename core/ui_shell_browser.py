@@ -315,11 +315,18 @@ class UiShellBrowserProxy:
         )
 
     def prepare_automation(
-        self, *, confirm_recreate: Optional[Callable[[str], bool]] = None
+        self,
+        *,
+        confirm_recreate: Optional[Callable[[str], bool]] = None,
+        tab_id: str = "",
     ) -> Dict[str, Any]:
+        req_args: Dict[str, Any] = {"allow_recreate": False}
+        clean_tab = str(tab_id or "").strip()
+        if clean_tab:
+            req_args["tab_id"] = clean_tab
         res = self._rpc(
             "prepare_automation",
-            {"allow_recreate": False},
+            req_args,
             timeout=55.0,
             wait_connect=12.0,
             allow_wake=True,
@@ -327,9 +334,12 @@ class UiShellBrowserProxy:
         if res.get("error") == "recreate_confirmation_required":
             current_url = str(res.get("current_url") or "")
             if callable(confirm_recreate) and confirm_recreate(current_url):
+                retry_args: Dict[str, Any] = {"allow_recreate": True}
+                if clean_tab:
+                    retry_args["tab_id"] = clean_tab
                 return self._rpc(
                     "prepare_automation",
-                    {"allow_recreate": True},
+                    retry_args,
                     timeout=55.0,
                     wait_connect=5.0,
                     allow_wake=False,
@@ -500,9 +510,13 @@ class UiShellBrowserAgent:
             return {"ok": True}
         if op == "prepare_automation":
             allow_recreate = bool(args.get("allow_recreate"))
+            tab_id = str(args.get("tab_id") or "").strip()
+            kwargs: Dict[str, Any] = {}
             if allow_recreate:
-                return ctrl.prepare_automation(confirm_recreate=lambda _url: True)
-            return ctrl.prepare_automation()
+                kwargs["confirm_recreate"] = lambda _url: True
+            if tab_id and _accepts_kwarg(ctrl.prepare_automation, "tab_id"):
+                kwargs["tab_id"] = tab_id
+            return ctrl.prepare_automation(**kwargs)
         if op == "shutdown":
             return ctrl.shutdown()
         return {"ok": False, "error": f"unknown_op:{op}"}

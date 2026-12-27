@@ -51,9 +51,10 @@ class GuiGoalExecutor:
     全部桥能力都用 getattr 兜底：单测替身与裸实例不需要实现整套桥接口。
     """
 
-    def __init__(self, bridge, session_name: str):
+    def __init__(self, bridge, session_name: str, *, turn_source: str = "goal"):
         self._bridge = bridge
         self._session_name = str(session_name or "")
+        self._turn_source = str(turn_source or "goal").strip() or "goal"
 
     def _is_turn_active(self) -> bool:
         checker = getattr(self._bridge, "_is_turn_active", None)
@@ -131,7 +132,7 @@ class GuiGoalExecutor:
         boundary = self._last_message_id()
         try:
             result = self._bridge.send_user_message(
-                prompt, session_name=self._session_name, turn_source="goal"
+                prompt, session_name=self._session_name, turn_source=self._turn_source
             )
         except Exception as exc:
             return RoundOutcome(
