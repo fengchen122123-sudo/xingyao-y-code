@@ -1570,6 +1570,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     _active_turn_snapshots: dict[str, dict] = {}
     _session_last_errors: dict[str, dict] = {}
     _session_last_errors_lock = threading.Lock()
+    _evolution_lock = threading.Lock()
 
     def __init__(self, mcp_manager=None):
         # 内部状态变量使用下划线开头，防止 PyWebView 在 Windows .NET 检查中产生属性递归问题
@@ -6709,7 +6710,13 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.exception("get_growth_settings 失败")
             return {"ok": False, "msg": str(e)}
 
-    def set_growth_settings(self, enabled=None, learning_enabled=None, user_key=None) -> Dict[str, Any]:
+    def set_growth_settings(
+        self,
+        enabled=None,
+        learning_enabled=None,
+        user_key=None,
+        rules_enabled=None,
+    ) -> Dict[str, Any]:
         """保存成长设置；只提交非 None 字段，user_key 传空串表示恢复自动解析。"""
         from core import identity_store
 
@@ -6721,11 +6728,125 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 patch["learning_enabled"] = learning_enabled
             if user_key is not None:
                 patch["user_key"] = user_key
+            if rules_enabled is not None:
+                patch["rules_enabled"] = rules_enabled
             settings = identity_store.save_growth_settings(**patch)
             return {"ok": True, "settings": settings}
         except Exception as e:  # pragma: no cover - 防御性兜底
             logger.exception("set_growth_settings 失败")
             return {"ok": False, "msg": str(e)}
+
+    def get_harness_rules(self, state: str = "") -> Dict[str, Any]:
+        """返回 Harness 规则列表与各状态计数（只读，空库零副作用）。"""
+        from core.harness_rules import store as rule_store
+
+        try:
+            filter_state = str(state or "").strip().lower() or None
+            if filter_state and filter_state not in rule_store.VALID_STATES:
+                return {"ok": False, "msg": "unknown state"}
+            all_rules = rule_store.list_rules()
+            counts = {"all": len(all_rules), "shadow": 0, "active": 0, "retired": 0, "recommended": 0}
+            for item in all_rules:
+                st = str(item.get("state") or "")
+                if st in counts:
+                    counts[st] += 1
+                if item.get("recommended"):
+                    counts["recommended"] += 1
+            shown = (
+                [r for r in all_rules if r.get("state") == filter_state]
+                if filter_state
+                else all_rules
+            )
+            return {"ok": True, "rules": shown, "counts": counts}
+        except Exception as e:
+            logger.exception("get_harness_rules 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def set_harness_rule_state(self, rule_id: str, state: str) -> Dict[str, Any]:
+        """迁移 Harness 规则状态（shadow / active / retired）。"""
+        from core import identity_store
+        from core.harness_rules import store as rule_store
+
+        try:
+            rid = str(rule_id or "").strip()
+            target = str(state or "").strip().lower()
+            if target not in rule_store.VALID_STATES:
+                return {"ok": False, "msg": "非法规则状态"}
+            retire_reason = "manual" if target == "retired" else None
+            ok = rule_store.update_rule_state(rid, target, retire_reason=retire_reason)
+            if not ok:
+                return {"ok": False, "msg": "规则不存在或状态更新失败"}
+            identity_store.append_changelog("rule", f"规则 [{rid[:6]}] 状态更新为 {target}")
+            note = (
+                "全局规则将在新会话首轮冻结生效"
+                if target == "active"
+                else "已更新规则状态"
+            )
+            return {"ok": True, "rule_id": rid, "state": target, "note": note}
+        except Exception as e:
+            logger.exception("set_harness_rule_state 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def delete_harness_rule(self, rule_id: str) -> Dict[str, Any]:
+        """删除单条 Harness 规则。"""
+        from core import identity_store
+        from core.harness_rules import store as rule_store
+
+        try:
+            rid = str(rule_id or "").strip()
+            ok = rule_store.delete_rule(rid)
+            if not ok:
+                return {"ok": False, "msg": "规则不存在或删除失败"}
+            identity_store.append_changelog("rule", f"删除规则 [{rid[:6]}]")
+            return {"ok": True, "rule_id": rid}
+        except Exception as e:
+            logger.exception("delete_harness_rule 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def get_lesson_skill_drafts(self) -> Dict[str, Any]:
+        """返回待确认的经验转技能草案列表（只读）。"""
+        try:
+            from core.lesson_skill_promoter import list_lesson_skill_drafts
+
+            drafts = list_lesson_skill_drafts()
+            return {"ok": True, "drafts": drafts}
+        except Exception as e:
+            logger.exception("get_lesson_skill_drafts 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def promote_lesson_to_skill(self, slug: str, action: str = "enable") -> Dict[str, Any]:
+        """对经验技能草案执行启用或忽略。"""
+        try:
+            from core.lesson_skill_promoter import promote_lesson_to_skill as _promote
+
+            return _promote(slug, action)
+        except Exception as e:
+            logger.exception("promote_lesson_to_skill 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def trigger_self_evolution(self) -> Dict[str, Any]:
+        """手动触发一次梦境整理与自我演化（带防重入锁）。"""
+        if not self._evolution_lock.acquire(blocking=False):
+            return {"ok": False, "msg": "梦境整理与自我演化正在进行中，请稍后再试"}
+        try:
+            from core.memory_kairos import run_dream_consolidation_sync
+            from core.model_manager import get_active_model
+
+            active = get_active_model(self._current_session)
+            if not active:
+                return {"ok": False, "msg": "未配置激活模型，无法执行整理与演化"}
+            model_name = active.get("litellm_model") or active.get("model") or ""
+            api_key = str(active.get("api_key") or "").strip()
+            api_base = active.get("base_url") or active.get("api_base") or ""
+            if not model_name or not api_key:
+                return {"ok": False, "msg": "当前模型密钥尚未配置，无法执行整理与演化"}
+            result = run_dream_consolidation_sync(model_name, api_key, api_base)
+            return {"ok": True, "summary": str(result or "")}
+        except Exception as e:
+            logger.exception("trigger_self_evolution 失败")
+            return {"ok": False, "msg": str(e)}
+        finally:
+            self._evolution_lock.release()
 
     def reset_growth(self, scope: str = "all") -> Dict[str, Any]:
         """重置成长数据；scope 取 self / user / all。"""
@@ -6747,10 +6868,12 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             return {"ok": False, "msg": str(e)}
 
     def export_growth_snapshot(self) -> Dict[str, Any]:
-        """导出自我演化快照（仅内存返回，不写盘）。"""
+        """导出自我演化快照（仅内存返回，不写盘；含脱敏规则与技能草案摘要）。"""
         from core import identity_store
 
         try:
+            from core.trace_export import _redact_bundle_text
+
             snapshot = dict(identity_store.get_growth_snapshot() or {})
             snapshot["changelog"] = identity_store.get_changelog(200)
             snapshot["self_model"] = identity_store.get_self_model()
@@ -6764,6 +6887,44 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 }
                 for item in (identity_store.iter_lessons() or [])[:100]
             ]
+            try:
+                from core.harness_rules import store as rule_store
+
+                snapshot["harness_rules"] = [
+                    {
+                        "id": str(r.get("id") or "")[:6],
+                        "kind": str(r.get("kind") or ""),
+                        "scope": "global"
+                        if str(r.get("scope") or "global").lower() == "global"
+                        else _redact_bundle_text(str(r.get("scope") or "")),
+                        "must": _redact_bundle_text(str(r.get("must") or "")),
+                        "why": _redact_bundle_text(str(r.get("why") or "")),
+                        "state": str(r.get("state") or ""),
+                        "evidence_count": int(r.get("evidence_count") or 1),
+                        "distinct_sessions": int(r.get("distinct_sessions") or 0),
+                        "hit_count": int(r.get("hit_count") or 0),
+                        "fp_count": int(r.get("fp_count") or 0),
+                        "recommended": bool(r.get("recommended")),
+                        "retire_reason": str(r.get("retire_reason") or ""),
+                    }
+                    for r in (rule_store.list_rules() or [])[:100]
+                ]
+            except Exception:
+                snapshot["harness_rules"] = []
+            try:
+                from core.lesson_skill_promoter import list_lesson_skill_drafts
+
+                snapshot["skill_drafts"] = [
+                    {
+                        "slug": str(d.get("slug") or ""),
+                        "name": str(d.get("name") or ""),
+                        "description": _redact_bundle_text(str(d.get("description") or "")),
+                        "hits": int(d.get("hits") or 0),
+                    }
+                    for d in (list_lesson_skill_drafts() or [])[:50]
+                ]
+            except Exception:
+                snapshot["skill_drafts"] = []
             return {"ok": True, "snapshot": snapshot}
         except Exception as e:  # pragma: no cover - 防御性兜底
             logger.exception("export_growth_snapshot 失败")

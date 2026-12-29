@@ -322,6 +322,14 @@ def _render_stable_system_extra_sections(session_name=None) -> tuple[list[str], 
                 parts.append(workspace_rules)
         except Exception:
             pass
+        try:
+            from core.harness_rules.injection import build_global_rules_section
+
+            global_rules = build_global_rules_section()
+            if global_rules:
+                parts.append(global_rules)
+        except Exception:
+            pass
     return parts, skills_len
 
 
@@ -1181,6 +1189,14 @@ def prepare_turn_messages(
         project_state = _build_project_state_prompt(manager, session_name)
         if project_state:
             dynamic_prompt = f"{dynamic_prompt}\n\n{project_state}" if dynamic_prompt else project_state
+        try:
+            from core.harness_rules.injection import build_scoped_rules_section
+
+            scoped_rules = build_scoped_rules_section(runtime.working_dir)
+            if scoped_rules:
+                dynamic_prompt = f"{dynamic_prompt}\n\n{scoped_rules}" if dynamic_prompt else scoped_rules
+        except Exception:
+            pass
     history.insert(0, system_message)
 
     time_note = "\n\n".join(
@@ -1259,6 +1275,37 @@ def prepare_turn_messages(
                 summary_msg = f"{summary_msg}\n\n{handoff_note}".strip() if summary_msg else handoff_note
     except Exception:
         logger.debug("跨压缩交接上下文注入失败（已忽略）", exc_info=True)
+    if not is_secretary_turn:
+        try:
+            from core.lesson_recall import build_recalled_lessons_section
+
+            last_user_text = ""
+            for msg in reversed(history):
+                if not isinstance(msg, dict) or msg.get("role") != "user":
+                    continue
+                content = msg.get("content")
+                if isinstance(content, str):
+                    last_user_text = content
+                elif isinstance(content, list):
+                    pieces = [
+                        str(block.get("text") or "")
+                        for block in content
+                        if isinstance(block, dict) and block.get("type") in ("text", "", None)
+                    ]
+                    last_user_text = "\n".join(pieces)
+                break
+            if last_user_text.strip():
+                recalled_lessons = build_recalled_lessons_section(
+                    last_user_text, workdir=runtime.working_dir
+                )
+                if recalled_lessons:
+                    summary_msg = (
+                        f"{summary_msg}\n\n{recalled_lessons}".strip()
+                        if summary_msg
+                        else recalled_lessons
+                    )
+        except Exception:
+            logger.debug("按需召回历史经验失败（已忽略）", exc_info=True)
     suffix_injected = _append_context_suffix_to_last_user(
         history, dynamic_prompt, summary_msg, time_note, manager, session_name,
         ref_block=ref_block,

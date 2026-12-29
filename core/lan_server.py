@@ -648,6 +648,13 @@ class LanServer:
         "download_playwright_component", "cancel_playwright_component_download",
         "download_ffmpeg_component", "cancel_ffmpeg_component_download",
         "download_search_component", "cancel_search_component_download",
+        # 成长系统、Harness 规则与技能草案写操作（防止远程客户端持久化篡改提示词或技能）
+        "set_growth_settings",
+        "reset_growth",
+        "set_harness_rule_state",
+        "delete_harness_rule",
+        "trigger_self_evolution",
+        "promote_lesson_to_skill",
     })
 
     MESSAGE_ENTRY_METHODS = frozenset({"send_user_message"})

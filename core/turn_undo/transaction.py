@@ -820,6 +820,13 @@ def _run_revert_transaction(storage, coordinator, checkpoint, operation, files) 
             storage.conn.rollback()
             raise
 
+    try:
+        from core.harness_rules.feedback import record_turn_undo_feedback
+
+        record_turn_undo_feedback(checkpoint.turn_id)
+    except Exception:
+        pass
+
     _cleanup_stages(stages)
     _cleanup_transaction_dir(storage, operation_id)
     return TurnUndoResult(

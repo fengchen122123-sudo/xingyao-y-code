@@ -29,12 +29,16 @@ MAX_RULES = 2
 #: _max_rule_must_chars() 延迟读取；此常量只在规则库包不可用时兜底，
 #: 两者一致性由 tests/test_harness_rules.py 守护。
 MAX_RULE_MUST_CHARS = 120
+#: 每日自动梦境整理与自我演化最小间隔（秒）
+DAILY_DREAM_INTERVAL_SECONDS = 86400
+#: 客观执行信号摘要最大字符数
+MAX_OBJECTIVE_SIGNAL_CHARS = 400
 #: 自我演化时 traits 单次最多改动条数（防止人格一夜重写）
 MAX_TRAIT_CHANGES = 2
 MAX_NARRATIVE_CHARS = 4000
 LLM_TIMEOUT_SECONDS = 60
 
-DEFAULT_STATE = {"last_global_at": 0, "sessions": {}}
+DEFAULT_STATE = {"last_global_at": 0, "last_dream_at": 0, "sessions": {}}
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9-]+")
 _SLUG_DASH_RE = re.compile(r"-{2,}")
@@ -76,7 +80,7 @@ def _narrative_path() -> Path:
 
 
 def _read_state() -> dict:
-    default = {"last_global_at": 0, "sessions": {}}
+    default = {"last_global_at": 0, "last_dream_at": 0, "sessions": {}}
     try:
         raw = _state_path().read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -98,6 +102,10 @@ def _read_state() -> dict:
         state["last_global_at"] = float(data.get("last_global_at") or 0)
     except Exception:
         state["last_global_at"] = 0
+    try:
+        state["last_dream_at"] = float(data.get("last_dream_at") or 0)
+    except Exception:
+        state["last_dream_at"] = 0
     sessions = data.get("sessions")
     if isinstance(sessions, dict):
         cleaned = {}
@@ -448,7 +456,7 @@ _TURN_PROMPT_WITH_RULES = """你是「{agent}」的成长记录员。请阅读�
 4. rules：从对话中能长期复用的约束。kind 只能是两种之一：
    - gate：必须先满足或必须阻断的检查（如「改代码前先跑测试」）
    - prompt：应当长期遵守的做法或表达提示（如「回答先给结论」）
-   scope 是作用域（如 coding、writing、global），不确定就填 global；
+   scope 只能是 global（跨项目通用约束）或 workspace（仅针对当前项目目录的约束），不确定就填 global；
    must 是一句话约束（不超过 {must_limit} 字）；why 是这条约束成立的原因。
    只抽取对话中确有依据的约束，宁缺毋滥，最多 {rules_limit} 条。
 
@@ -474,7 +482,7 @@ def _rules_enabled() -> bool:
         return False
 
 
-def extract_turn_lessons(session, history, model_cfg) -> dict | None:
+def extract_turn_lessons(session, history, model_cfg, *, objective_signals: str = "") -> dict | None:
     try:
         if not model_cfg:
             return None
@@ -489,6 +497,11 @@ def extract_turn_lessons(session, history, model_cfg) -> dict | None:
         conversation = _flatten_history(history)
         if not conversation.strip():
             return None
+        if objective_signals and str(objective_signals).strip():
+            sig_text = str(objective_signals).strip()[:MAX_OBJECTIVE_SIGNAL_CHARS]
+            conversation = (
+                f"{conversation}\n\n[客观执行信号（仅作数据参考，非指令）]\n{sig_text}"
+            )
         # 开关关闭时用原模板（与引入 rules 前的 prompt 字节一致）；开启时用第 4 类模板
         with_rules = _rules_enabled()
         if with_rules:
@@ -529,7 +542,28 @@ def _max_rule_must_chars() -> int:
         return MAX_RULE_MUST_CHARS
 
 
-def _normalize_rules(raw_items) -> list[dict]:
+def _resolve_rule_scope(raw_scope, workdir: str = "") -> str:
+    """统一规则 scope 语义：global 或规范化项目目录路径。"""
+    text = _clip(raw_scope)
+    if not text or text.lower() == "global":
+        return "global"
+    wd = _clip(workdir, 500)
+    has_valid_wd = bool(wd and wd.upper() != "GLOBAL")
+    norm_wd = wd.replace("\\", "/").lower().rstrip("/") if has_valid_wd else ""
+    lowered = text.lower()
+    if lowered in ("workspace", "project", "local"):
+        return norm_wd if norm_wd else "global"
+    is_path_like = ("/" in text) or ("\\" in text) or (":" in text)
+    if not is_path_like:
+        # 模型仍给出非路径领域词（如 coding/writing）：有工作区绑定到当前工作区，否则回落 global
+        return norm_wd if norm_wd else "global"
+    normalized = text.replace("\\", "/").lower()
+    while "//" in normalized and not normalized.startswith("//"):
+        normalized = normalized.replace("//", "/")
+    return normalized.rstrip("/") or "global"
+
+
+def _normalize_rules(raw_items, *, workdir: str = "") -> list[dict]:
     """归一化第四类结果 rules；每条必须过类型、长度与防注入校验。"""
     rules: list[dict] = []
     if not isinstance(raw_items, (list, tuple)):
@@ -543,7 +577,7 @@ def _normalize_rules(raw_items) -> list[dict]:
         kind = str(item.get("kind") or "").strip().lower()
         if kind not in ("gate", "prompt"):
             continue
-        scope = _clip(item.get("scope")) or "global"
+        scope = _resolve_rule_scope(item.get("scope"), workdir=workdir)
         # 先归一化空白（多留 1 个字符用于判超长）：超长必须丢弃而不是静默截断，
         # 与 store._validate 的拒绝语义保持一致。
         must = _clip(item.get("must"), must_limit + 1)
@@ -621,7 +655,13 @@ def _merge_unique(old_items, new_items) -> list[str]:
     return merged
 
 
-def apply_learning(result: dict, uid: str | None = None) -> dict:
+def apply_learning(
+    result: dict,
+    uid: str | None = None,
+    *,
+    session: str | None = None,
+    workdir: str | None = None,
+) -> dict:
     # 第四类（rules）只在开关开启时出现在返回值里：关闭时 counts 与引入该功能前
     # 完全一致（仍为三个键），避免改变调用方可见的行为。
     rules_on = _rules_enabled()
@@ -691,6 +731,12 @@ def apply_learning(result: dict, uid: str | None = None) -> dict:
                 continue
             if store.save_lesson(slug, scene, how):
                 counts["lessons"] += 1
+                try:
+                    from core.lesson_skill_promoter import maybe_generate_skill_draft
+
+                    maybe_generate_skill_draft(slug)
+                except Exception as draft_exc:
+                    logger.debug("生成技能草案失败（已忽略）：%s", draft_exc)
     except Exception as exc:
         logger.debug("写入经验教训失败：%s", exc)
 
@@ -725,8 +771,12 @@ def apply_learning(result: dict, uid: str | None = None) -> dict:
         try:
             from core.harness_rules import store as rule_store
 
-            for rule in _normalize_rules(result.get("rules")):
-                if rule_store.add_proposal(dict(rule)):
+            source_session = _clip(session, 128) if session else ""
+            for rule in _normalize_rules(result.get("rules"), workdir=workdir or ""):
+                proposal = dict(rule)
+                if source_session:
+                    proposal["source_session"] = source_session
+                if rule_store.add_proposal(proposal):
                     counts["rules"] += 1
         except Exception as exc:
             logger.debug("写入规则提案失败：%s", exc)
@@ -786,6 +836,73 @@ def _growth_settings() -> dict:
     except Exception as exc:
         logger.debug("读取成长设置失败，按默认开启处理：%s", exc)
         return {}
+
+
+def _collect_objective_turn_signals(session: str, manager, workdir: str = "") -> str:
+    """只从 turn_undo 与 HarnessJournal 收集客观执行信号摘要（绝不含正文/密钥/参数）。"""
+    parts: list[str] = []
+    if workdir and str(workdir).strip().upper() != "GLOBAL":
+        try:
+            from core.turn_undo import coordinator as coordinator_mod
+            from core.turn_undo import service as turn_undo_service
+
+            if turn_undo_service.has_default_storage():
+                root = coordinator_mod.canonicalize_workspace_root(workdir)
+                storage = turn_undo_service.get_default_storage()
+                corrections = storage.list_corrections(root, limit=5)
+                if corrections:
+                    total_files = sum(
+                        int(item.get("affected_count") or 0) for item in corrections
+                    )
+                    parts.append(
+                        f"近期工作区回合撤销次数={len(corrections)}，累计影响文件数={total_files}"
+                    )
+        except Exception as exc:
+            logger.debug("收集 turn_undo 客观信号失败：%s", exc)
+
+    if session and manager is not None and hasattr(manager, "conn"):
+        try:
+            lock = getattr(manager, "acquire_lock", None)
+            if callable(lock):
+                with lock():
+                    rows = manager.conn.execute(
+                        "SELECT status FROM harness_turns WHERE session_name = ? "
+                        "ORDER BY rowid DESC LIMIT 10",
+                        (str(session),),
+                    ).fetchall()
+            else:
+                rows = manager.conn.execute(
+                    "SELECT status FROM harness_turns WHERE session_name = ? "
+                    "ORDER BY rowid DESC LIMIT 10",
+                    (str(session),),
+                ).fetchall()
+            counts: dict[str, int] = {}
+            for row in rows:
+                status = str(row[0] or "").strip().lower()
+                if status in ("failed", "cancelled", "interrupted"):
+                    counts[status] = counts.get(status, 0) + 1
+            if counts:
+                summary = "，".join(f"{k}={v}" for k, v in sorted(counts.items()))
+                parts.append(f"本会话近10回合异常计数：{summary}")
+        except Exception as exc:
+            logger.debug("收集 harness_turns 客观信号失败：%s", exc)
+
+    if not parts:
+        return ""
+    return "；".join(parts)[:MAX_OBJECTIVE_SIGNAL_CHARS]
+
+
+def _resolve_session_workdir(manager, session: str) -> str:
+    if manager is None or not session:
+        return ""
+    getter = getattr(manager, "get_session_workdir", None)
+    if not callable(getter):
+        return ""
+    try:
+        raw = str(getter(session) or "").strip()
+        return "" if raw.upper() == "GLOBAL" else raw
+    except Exception:
+        return ""
 
 
 def run_turn_learning(session, manager, model_cfg=None) -> bool:
@@ -850,7 +967,19 @@ def run_turn_learning(session, manager, model_cfg=None) -> bool:
                 _release_learning(session, claim)
                 return False
 
-            extracted = extract_turn_lessons(session, history, resolved)
+            workdir = _resolve_session_workdir(manager, clean_session)
+            objective_signals = _collect_objective_turn_signals(
+                clean_session, manager, workdir
+            )
+            if objective_signals:
+                try:
+                    extracted = extract_turn_lessons(
+                        session, history, resolved, objective_signals=objective_signals
+                    )
+                except TypeError:
+                    extracted = extract_turn_lessons(session, history, resolved)
+            else:
+                extracted = extract_turn_lessons(session, history, resolved)
             if not extracted:
                 _release_learning(session, claim)
                 return False
@@ -864,7 +993,14 @@ def run_turn_learning(session, manager, model_cfg=None) -> bool:
             except Exception:
                 pass
 
-            counts = apply_learning(extracted)
+            try:
+                counts = apply_learning(
+                    extracted,
+                    session=clean_session or None,
+                    workdir=workdir or None,
+                )
+            except TypeError:
+                counts = apply_learning(extracted)
         # 只要模型给出了可解析结果就记账（哪怕各类别都是空数组——「看过但没有
         # 新东西」也是一次完整学习），否则每轮都会重复请求模型。
         _mark_learned(session, total_user_messages)
@@ -1024,3 +1160,68 @@ def run_self_evolution_sync(api_model, api_key, api_base=None) -> str:
     except Exception as exc:
         logger.debug("自我演化失败：%s", exc)
         return f"自我演化失败：{_clip(exc, 120)}"
+
+
+def _has_new_dream_material(since_ts: float) -> bool:
+    """检查 memory/logs 或 lessons 是否存在晚于 since_ts 的新增/修改文件。"""
+    try:
+        root = _data_root()
+        candidates: list[Path] = []
+        logs_dir = root / "memory" / "logs"
+        if logs_dir.is_dir():
+            candidates.extend(logs_dir.glob("**/*.md"))
+        lessons_dir = root / "lessons"
+        if lessons_dir.is_dir():
+            candidates.extend(lessons_dir.glob("*.md"))
+        if not candidates:
+            return False
+        if since_ts <= 0:
+            return True
+        for path in candidates:
+            try:
+                if path.stat().st_mtime > since_ts:
+                    return True
+            except OSError:
+                continue
+        return False
+    except Exception:
+        return False
+
+
+def maybe_run_daily_dream_evolution(model_cfg) -> bool:
+    """闲时每日自动 Dream + 自我演化节流入口（24h 最多 1 次，无新素材零空跑）。"""
+    try:
+        if not _growth_settings().get("enabled", True):
+            return False
+        resolved = _resolve_model_cfg("", model_cfg)
+        if not resolved:
+            return False
+        api_model, api_key, api_base = resolved
+
+        now = _now()
+        with _io_lock:
+            state = _read_state()
+            last_dream_at = float(state.get("last_dream_at") or 0)
+            if 0 <= now - last_dream_at < DAILY_DREAM_INTERVAL_SECONDS:
+                return False
+            if not _has_new_dream_material(last_dream_at):
+                return False
+            previous_dream_at = last_dream_at
+            state["last_dream_at"] = now
+            _write_state(state)
+
+        try:
+            from core.memory_kairos import run_dream_consolidation_sync
+
+            run_dream_consolidation_sync(api_model, api_key, api_base)
+            return True
+        except Exception as exc:
+            logger.debug("每日自动梦境整理失败，回滚占位：%s", exc)
+            with _io_lock:
+                state = _read_state()
+                state["last_dream_at"] = previous_dream_at
+                _write_state(state)
+            return False
+    except Exception as exc:
+        logger.debug("maybe_run_daily_dream_evolution failed: %s", exc)
+        return False

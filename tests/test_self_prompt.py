@@ -199,6 +199,14 @@ def test_session_helper_swallows_errors(monkeypatch, ycode_dir):
     assert isinstance(self_prompt.build_identity_prompt_block_for_session("x"), str)
 
 
+def test_disabled_growth_settings_stops_identity_injection(ycode_dir):
+    _fill_identity()
+    assert "自我模型" in self_prompt.build_identity_prompt_block()
+    store.save_growth_settings(enabled=False)
+    assert self_prompt.build_identity_prompt_block() == ""
+    assert self_prompt.build_identity_prompt_block_for_session("普通会话") == ""
+
+
 def test_module_never_writes(ycode_dir):
     _fill_identity()
     before = sorted(str(p.relative_to(ycode_dir)) for p in ycode_dir.rglob("*") if p.is_file())

@@ -259,9 +259,45 @@ def test_learning_disabled_skips_llm_call(ycode_dir, monkeypatch):
 def test_self_evolution_disabled_skipped(ycode_dir, monkeypatch):
     calls = _patch_completion(monkeypatch, {"traits": ["新特质"], "narrative": "新叙事"})
     store.save_growth_settings(enabled=False)
-
     assert learning.run_self_evolution_sync("m", "sk-test") == "skipped"
     assert calls == []
+
+
+def test_normalize_rules_maps_workspace_and_coding_scope(ycode_dir):
+    rules = learning._normalize_rules(
+        [
+            {"kind": "prompt", "scope": "workspace", "must": "本仓库先跑单测", "why": "防回归"},
+            {"kind": "prompt", "scope": "coding", "must": "保持最小改动", "why": "稳健"},
+        ],
+        workdir=r"D:\repo\demo",
+    )
+    assert rules[0]["scope"] == "d:/repo/demo"
+    assert rules[1]["scope"] == "d:/repo/demo"
+
+    no_wd = learning._normalize_rules(
+        [{"kind": "prompt", "scope": "workspace", "must": "回落全局", "why": "无目录"}]
+    )
+    assert no_wd[0]["scope"] == "global"
+
+
+def test_daily_dream_evolution_skips_without_material_and_throttles(ycode_dir, monkeypatch):
+    import core.memory_kairos as mk
+
+    calls = []
+    monkeypatch.setattr(mk, "run_dream_consolidation_sync", lambda *a: calls.append(a) or "ok")
+
+    # 无日志也无经验 → 不空跑
+    assert learning.maybe_run_daily_dream_evolution(MODEL_CFG) is False
+    assert calls == []
+
+    # 写入经验后首次触发成功
+    store.save_lesson("first-lesson", "场景", "做法")
+    assert learning.maybe_run_daily_dream_evolution(MODEL_CFG) is True
+    assert len(calls) == 1
+
+    # 24 小时内再次调用被节流
+    assert learning.maybe_run_daily_dream_evolution(MODEL_CFG) is False
+    assert len(calls) == 1
     assert store.get_self_model()["traits"] == []
 
 

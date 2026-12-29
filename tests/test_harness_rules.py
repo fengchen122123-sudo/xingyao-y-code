@@ -305,15 +305,104 @@ def test_apply_learning_counts_rules_when_store_works(rules_enabled, ycode_dir, 
     assert store.count_rules("shadow") == 2
 
 
+def test_store_dedup_recommendation_and_no_side_effect_on_read(rules_db):
+    """空库只读不建库；同指纹去重聚合，跨 2 会话标推荐；退役后不复活。"""
+    assert store.list_rules() == []
+    assert store.count_rules() == 0
+    assert not rules_db.exists()
+
+    first_id = store.add_proposal(
+        _rule(must="先跑测试", why="防回归") | {"source_session": "s1"}
+    )
+    second_id = store.add_proposal(
+        _rule(must="先跑测试！", why="防回归") | {"source_session": "s2"}
+    )
+    assert first_id and first_id == second_id
+    rows = store.list_rules()
+    assert len(rows) == 1
+    assert rows[0]["evidence_count"] == 2
+    assert rows[0]["distinct_sessions"] == 2
+    assert rows[0]["recommended"] is True
+
+    assert store.update_rule_state(first_id, "retired", retire_reason="manual") is True
+    assert store.add_proposal(_rule(must="先跑测试", why="防回归") | {"source_session": "s3"}) is None
+    assert store.count_rules() == 1
+
+
+def test_store_delete_rule_and_legacy_migration(tmp_path, monkeypatch):
+    """老表无新增列时幂等迁移且可正常写入与删除。"""
+    import sqlite3
+
+    db_file = tmp_path / "legacy" / "rules.db"
+    db_file.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_file))
+    conn.execute(
+        """
+        CREATE TABLE harness_rule(
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            must TEXT NOT NULL,
+            why TEXT NOT NULL,
+            state TEXT NOT NULL,
+            hit_count INTEGER DEFAULT 0,
+            fp_count INTEGER DEFAULT 0,
+            created_at REAL NOT NULL,
+            activated_at REAL,
+            retired_at REAL,
+            source_session TEXT,
+            source_turn TEXT
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO harness_rule VALUES ('legacy1','prompt','global','旧规则','历史','active',1,0,1.0,1.0,NULL,'old-s',NULL)"
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(store, "db_path", lambda: str(db_file))
+    rows = store.list_rules("active")
+    assert len(rows) == 1
+    assert rows[0]["id"] == "legacy1"
+    assert rows[0]["distinct_sessions"] == 1
+    assert store.delete_rule("legacy1") is True
+    assert store.count_rules() == 0
+
+
 # ---------------------------------------------------------------------------
-# 5. 注入占位
+# 5. 注入（空库零字节 + active 渲染与上限）
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("kind", ["gate", "prompt", "", "unknown", None, 123])
-def test_build_rules_section_is_placeholder(kind):
-    """第一阶段的证据：任何入参都返回空串，请求字节零变化。"""
+def test_build_rules_section_empty_when_no_db(rules_db, kind):
+    """库不存在或非法 kind 时恒返回空串，请求字节零变化。"""
     assert injection.build_rules_section(kind) == ""
+    assert not rules_db.exists()
+
+
+def test_build_rules_section_active_and_disabled(rules_db, ycode_dir, monkeypatch):
+    from core import identity_store
+
+    rid_g = store.add_proposal(_rule(kind="prompt", scope="global", must="全局测试约束", why="统一"))
+    rid_s = store.add_proposal(_rule(kind="prompt", scope="D:/repo/appA", must="项目A约束", why="局部"))
+    store.update_rule_state(rid_g, "active")
+    store.update_rule_state(rid_s, "active")
+
+    global_sec = injection.build_global_rules_section()
+    assert "全局测试约束" in global_sec
+    assert "不得覆盖系统安全" in global_sec
+    assert "项目A约束" not in global_sec
+
+    scoped_a = injection.build_scoped_rules_section(r"d:\repo\appA\sub")
+    scoped_b = injection.build_scoped_rules_section(r"d:\repo\appB")
+    assert "项目A约束" in scoped_a
+    assert scoped_b == ""
+
+    identity_store.save_growth_settings(rules_enabled=False)
+    assert injection.build_global_rules_section() == ""
+    assert injection.build_scoped_rules_section(r"d:\repo\appA") == ""
 
 
 # ---------------------------------------------------------------------------

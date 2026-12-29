@@ -2,20 +2,21 @@
 
 设计要点：
 
-* 数据库独立存放在 ``~/.ycode/harness/rules.db``，**不复用项目内的 ycode.db**，
-  避免任何迁移风险与版本耦合。
-* 模块导入时零副作用：不建目录、不建库、不建表；只有真正调用函数时才初始化。
+* 数据库独立存放在 ``~/.xingyaocode/harness/rules.db``（尊重 ``config.YCODE_DIR``
+  与数据目录环境变量覆盖），**不复用项目内的 ycode.db**，避免任何迁移风险与版本耦合。
+* 模块导入与只读查询零副作用：库文件不存在时不建目录、不建库、不建表。
 * 每次操作使用独立连接（``sqlite3.connect(path, timeout=5)``），``finally`` 中关闭，
-  不跨线程共享连接对象；首次连接时开启 WAL。
+  不跨线程共享连接对象；首次连接时开启 WAL 并做幂等 schema 迁移。
 * 所有函数都被 try/except 包裹：异常只记 ``logger.debug``，返回安全默认值，绝不上浮。
-
-本模块当前不接任何调用点（第二阶段才启用），只提供能力。
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -38,6 +39,17 @@ MAX_MUST_CHARS: int = 120
 #: 连接超时秒数。
 CONNECT_TIMEOUT_SECONDS: float = 5.0
 
+#: 推荐启用门槛：同一指纹在至少 2 个不同会话中累计出现至少 2 次。
+RECOMMEND_MIN_EVIDENCE: int = 2
+RECOMMEND_MIN_SESSIONS: int = 2
+
+#: 自动退役门槛：误报次数 >= 3 且误报率 > 0.4。
+AUTO_RETIRE_MIN_FP: int = 3
+AUTO_RETIRE_FP_RATIO: float = 0.4
+
+#: 单条规则最多保留的去重来源会话数。
+MAX_SOURCE_SESSIONS: int = 20
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS harness_rule(
     id TEXT PRIMARY KEY,
@@ -52,9 +64,24 @@ CREATE TABLE IF NOT EXISTS harness_rule(
     activated_at REAL,
     retired_at REAL,
     source_session TEXT,
-    source_turn TEXT
+    source_turn TEXT,
+    fingerprint TEXT,
+    evidence_count INTEGER DEFAULT 1,
+    source_sessions TEXT,
+    last_seen_at REAL,
+    last_hit_at REAL,
+    retire_reason TEXT
 )
 """
+
+_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("fingerprint", "TEXT"),
+    ("evidence_count", "INTEGER DEFAULT 1"),
+    ("source_sessions", "TEXT"),
+    ("last_seen_at", "REAL"),
+    ("last_hit_at", "REAL"),
+    ("retire_reason", "TEXT"),
+)
 
 _COLUMNS: tuple[str, ...] = (
     "id",
@@ -70,14 +97,51 @@ _COLUMNS: tuple[str, ...] = (
     "retired_at",
     "source_session",
     "source_turn",
+    "fingerprint",
+    "evidence_count",
+    "source_sessions",
+    "last_seen_at",
+    "last_hit_at",
+    "retire_reason",
 )
+
+_PUNCT_WS_RE = re.compile(r"[\s，。；：、！？,.!?;:\"'`“”‘’()（）\[\]【】{}]+")
 
 
 def db_path() -> str:
-    """返回规则库数据库文件的绝对路径（尊重数据目录覆盖）。不创建任何东西。"""
+    """返回规则库数据库文件的绝对路径（优先尊重 config.YCODE_DIR 与数据目录覆盖）。
+
+    不创建任何目录或文件。
+    """
+    try:
+        import config
+
+        raw = getattr(config, "YCODE_DIR", "") or ""
+        if raw and str(raw).strip():
+            return os.path.join(str(raw).strip(), "harness", "rules.db")
+    except Exception:
+        pass
     from core.data_paths import get_data_dir_str
 
     return os.path.join(get_data_dir_str(), "harness", "rules.db")
+
+
+def _ensure_schema(conn: sqlite3.Connection) -> None:
+    """建表并幂等补齐新增列。"""
+    conn.execute(_SCHEMA_SQL)
+    existing = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(harness_rule)").fetchall()
+    }
+    for col_name, col_type in _MIGRATION_COLUMNS:
+        if col_name not in existing:
+            conn.execute(
+                f"ALTER TABLE harness_rule ADD COLUMN {col_name} {col_type}"
+            )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_harness_rule_fingerprint "
+        "ON harness_rule(fingerprint)"
+    )
 
 
 def _connect() -> sqlite3.Connection:
@@ -92,17 +156,12 @@ def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=CONNECT_TIMEOUT_SECONDS)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(_SCHEMA_SQL)
+        _ensure_schema(conn)
         conn.commit()
     except Exception:  # pragma: no cover - 建表失败时关掉连接再上抛
         conn.close()
         raise
     return conn
-
-
-def _row_to_dict(row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
-    """把一行结果转成字段名字典（连接已设置 row_factory 时直接映射）。"""
-    return {key: row[key] for key in _COLUMNS}
 
 
 def _text(value: Any) -> str:
@@ -112,8 +171,87 @@ def _text(value: Any) -> str:
     return str(value).strip()
 
 
+def _normalize_scope(raw: Any) -> str:
+    """归一化 scope：global 保留小写；路径统一正斜杠、去尾斜杠、转小写。"""
+    text = _text(raw)
+    if not text or text.lower() == "global":
+        return "global"
+    normalized = text.replace("\\", "/").lower()
+    while "//" in normalized and not normalized.startswith("//"):
+        normalized = normalized.replace("//", "/")
+    return normalized.rstrip("/") or "global"
+
+
+def _rule_fingerprint(kind: str, scope: str, must: str) -> str:
+    """按 (kind, normalized_scope, 归一化 must) 计算稳定指纹（16 位 hex）。"""
+    norm_kind = _text(kind).lower()
+    norm_scope = _normalize_scope(scope)
+    norm_must = _PUNCT_WS_RE.sub("", _text(must).lower())
+    payload = f"{norm_kind}|{norm_scope}|{norm_must}"
+    return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _has_directive(value: Any) -> bool:
+    try:
+        from core.memory_kairos import _contains_memory_directive
+
+        return bool(_contains_memory_directive(value))
+    except Exception:
+        return False
+
+
+def _parse_source_sessions(raw_sessions: Any, fallback_session: Any = None) -> list[str]:
+    sessions: list[str] = []
+    if isinstance(raw_sessions, str) and raw_sessions.strip():
+        try:
+            loaded = json.loads(raw_sessions)
+            if isinstance(loaded, list):
+                for item in loaded:
+                    text = _text(item)
+                    if text and text not in sessions:
+                        sessions.append(text)
+        except Exception:
+            pass
+    elif isinstance(raw_sessions, (list, tuple)):
+        for item in raw_sessions:
+            text = _text(item)
+            if text and text not in sessions:
+                sessions.append(text)
+    fallback = _text(fallback_session)
+    if fallback and fallback not in sessions:
+        sessions.append(fallback)
+    if len(sessions) > MAX_SOURCE_SESSIONS:
+        sessions = sessions[-MAX_SOURCE_SESSIONS:]
+    return sessions
+
+
+def _row_to_dict(row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
+    """把一行结果转成字段名字典，并附带派生字段 distinct_sessions 与 recommended。"""
+    keys = set(row.keys()) if isinstance(row, sqlite3.Row) else set()
+    data: dict[str, Any] = {}
+    for key in _COLUMNS:
+        data[key] = row[key] if (not keys or key in keys) else None
+    sessions = _parse_source_sessions(data.get("source_sessions"), data.get("source_session"))
+    evidence = data.get("evidence_count")
+    try:
+        evidence_count = max(1, int(evidence)) if evidence is not None else 1
+    except (TypeError, ValueError):
+        evidence_count = 1
+    data["evidence_count"] = evidence_count
+    data["source_sessions"] = json.dumps(sessions, ensure_ascii=False)
+    data["distinct_sessions"] = len(sessions)
+    data["hit_count"] = int(data.get("hit_count") or 0)
+    data["fp_count"] = int(data.get("fp_count") or 0)
+    data["recommended"] = bool(
+        data.get("state") == "shadow"
+        and evidence_count >= RECOMMEND_MIN_EVIDENCE
+        and len(sessions) >= RECOMMEND_MIN_SESSIONS
+    )
+    return data
+
+
 def _validate(rule: dict) -> dict[str, str] | None:
-    """校验候选规则，返回归一化后的必需字段；不合法返回 None。"""
+    """校验候选规则，返回归一化后的必需字段；不合法或含注入返回 None。"""
     if not isinstance(rule, dict):
         return None
     kind = _text(rule.get("kind"))
@@ -125,20 +263,24 @@ def _validate(rule: dict) -> dict[str, str] | None:
     why = _text(rule.get("why"))
     if not why:
         return None
+    if _has_directive(must) or _has_directive(why):
+        return None
+    scope = _normalize_scope(rule.get("scope"))
     return {
         "kind": kind,
-        "scope": _text(rule.get("scope")) or "global",
+        "scope": scope,
         "must": must,
         "why": why,
     }
 
 
 def add_proposal(rule: dict) -> str | None:
-    """写入一条 state=shadow 的规则提案，成功返回规则 id，失败返回 None。
+    """写入一条 state=shadow 的规则提案（同指纹去重聚合），返回规则 id 或 None。
 
-    规则 id 由 ``uuid4().hex`` 前 12 位构成。入库前校验 ``kind`` 必须是
-    gate/prompt、``must`` 非空且不超过 120 字、``why`` 非空；任何异常都只记
-    debug 日志并返回 None，绝不上浮。
+    - 已存在 ``state='retired'`` 的同指纹规则：不复活、不重复插入，返回 None；
+    - 已存在 ``state in ('shadow', 'active')`` 的同指纹规则：累加 evidence_count、
+      合并去重 source_sessions、更新 last_seen_at，返回原规则 id；
+    - 否则插入新 ``shadow`` 规则。
     """
     conn: sqlite3.Connection | None = None
     try:
@@ -146,16 +288,81 @@ def add_proposal(rule: dict) -> str | None:
         if fields is None:
             logger.debug("harness rule rejected by validation: %r", rule)
             return None
-        rule_id = uuid.uuid4().hex[:12]
-        created_at = time.time()
+        source_session = _text(rule.get("source_session")) or None
+        source_turn = _text(rule.get("source_turn")) or None
+        fingerprint = _rule_fingerprint(fields["kind"], fields["scope"], fields["must"])
+        now = time.time()
+
         conn = _connect()
+        conn.row_factory = sqlite3.Row
+        existing_rows = conn.execute(
+            "SELECT * FROM harness_rule WHERE fingerprint = ? ORDER BY created_at DESC",
+            (fingerprint,),
+        ).fetchall()
+        # 兼容升级前的旧行（fingerprint 为 NULL）：按内存指纹比对补齐
+        if not existing_rows:
+            legacy_rows = conn.execute(
+                "SELECT * FROM harness_rule WHERE fingerprint IS NULL"
+            ).fetchall()
+            for row in legacy_rows:
+                row_fp = _rule_fingerprint(row["kind"], row["scope"], row["must"])
+                if row_fp == fingerprint:
+                    conn.execute(
+                        "UPDATE harness_rule SET fingerprint = ? WHERE id = ?",
+                        (fingerprint, row["id"]),
+                    )
+                    existing_rows.append(row)
+                    break
+
+        if existing_rows:
+            # 优先识别已退役的同指纹规则（不复活），否则聚合到 shadow/active
+            live_row = next(
+                (r for r in existing_rows if str(r["state"]) in ("shadow", "active")),
+                None,
+            )
+            if live_row is None:
+                # 全是 retired
+                conn.commit()
+                return None
+            sessions = _parse_source_sessions(
+                live_row["source_sessions"], live_row["source_session"]
+            )
+            if source_session and source_session not in sessions:
+                sessions.append(source_session)
+                if len(sessions) > MAX_SOURCE_SESSIONS:
+                    sessions = sessions[-MAX_SOURCE_SESSIONS:]
+            conn.execute(
+                """
+                UPDATE harness_rule
+                   SET fingerprint = ?,
+                       evidence_count = COALESCE(evidence_count, 1) + 1,
+                       source_sessions = ?,
+                       last_seen_at = ?,
+                       source_session = COALESCE(source_session, ?)
+                 WHERE id = ?
+                """,
+                (
+                    fingerprint,
+                    json.dumps(sessions, ensure_ascii=False),
+                    now,
+                    source_session,
+                    live_row["id"],
+                ),
+            )
+            conn.commit()
+            return str(live_row["id"])
+
+        rule_id = uuid.uuid4().hex[:12]
+        sessions = [source_session] if source_session else []
         conn.execute(
             """
             INSERT INTO harness_rule(
                 id, kind, scope, must, why, state,
                 hit_count, fp_count, created_at, activated_at, retired_at,
-                source_session, source_turn
-            ) VALUES (?, ?, ?, ?, ?, 'shadow', 0, 0, ?, NULL, NULL, ?, ?)
+                source_session, source_turn,
+                fingerprint, evidence_count, source_sessions,
+                last_seen_at, last_hit_at, retire_reason
+            ) VALUES (?, ?, ?, ?, ?, 'shadow', 0, 0, ?, NULL, NULL, ?, ?, ?, 1, ?, ?, NULL, NULL)
             """,
             (
                 rule_id,
@@ -163,9 +370,12 @@ def add_proposal(rule: dict) -> str | None:
                 fields["scope"],
                 fields["must"],
                 fields["why"],
-                created_at,
-                _text(rule.get("source_session")) or None,
-                _text(rule.get("source_turn")) or None,
+                now,
+                source_session,
+                source_turn,
+                fingerprint,
+                json.dumps(sessions, ensure_ascii=False),
+                now,
             ),
         )
         conn.commit()
@@ -182,13 +392,12 @@ def add_proposal(rule: dict) -> str | None:
 
 
 def list_rules(state: str | None = None) -> list[dict]:
-    """按 created_at 倒序返回规则字典列表；state 为 None 时返回全部。
-
-    非法 state 视为查询无结果（返回空列表），不抛异常。
-    """
+    """按 created_at 倒序返回规则字典列表；库不存在或非法 state 时返回空列表（零副作用）。"""
     conn: sqlite3.Connection | None = None
     try:
         if state is not None and state not in VALID_STATES:
+            return []
+        if not os.path.exists(db_path()):
             return []
         conn = _connect()
         conn.row_factory = sqlite3.Row
@@ -214,31 +423,35 @@ def list_rules(state: str | None = None) -> list[dict]:
                 pass
 
 
-def update_rule_state(rule_id: str, state: str) -> bool:
-    """迁移一条规则的状态，成功返回 True；非法状态或目标不存在返回 False。
-
-    切换到 active 时写入 activated_at，切换到 retired 时写入 retired_at。
-    """
+def update_rule_state(
+    rule_id: str,
+    state: str,
+    *,
+    retire_reason: str | None = None,
+) -> bool:
+    """迁移一条规则的状态，成功返回 True；非法状态、库不存在或目标不存在返回 False。"""
     conn: sqlite3.Connection | None = None
     try:
         if state not in VALID_STATES:
             return False
         target = _text(rule_id)
-        if not target:
+        if not target or not os.path.exists(db_path()):
             return False
         conn = _connect()
         now = time.time()
         activated_at = now if state == "active" else None
         retired_at = now if state == "retired" else None
+        reason_value = _text(retire_reason) or None if state == "retired" else None
         cursor = conn.execute(
             """
             UPDATE harness_rule
                SET state = ?,
                    activated_at = COALESCE(?, activated_at),
-                   retired_at = COALESCE(?, retired_at)
+                   retired_at = COALESCE(?, retired_at),
+                   retire_reason = CASE WHEN ? = 'retired' THEN COALESCE(?, retire_reason) ELSE NULL END
              WHERE id = ?
             """,
-            (state, activated_at, retired_at, target),
+            (state, activated_at, retired_at, state, reason_value, target),
         )
         conn.commit()
         return cursor.rowcount > 0
@@ -253,11 +466,35 @@ def update_rule_state(rule_id: str, state: str) -> bool:
                 pass
 
 
+def delete_rule(rule_id: str) -> bool:
+    """按 id 删除单条规则；库不存在或目标不存在返回 False。"""
+    conn: sqlite3.Connection | None = None
+    try:
+        target = _text(rule_id)
+        if not target or not os.path.exists(db_path()):
+            return False
+        conn = _connect()
+        cursor = conn.execute("DELETE FROM harness_rule WHERE id = ?", (target,))
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception as exc:  # noqa: BLE001 - 契约要求永不上浮
+        logger.debug("harness rule delete_rule failed: %s", exc)
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def count_rules(state: str | None = None) -> int:
-    """统计规则条数；state 为 None 时统计全部。异常或非法 state 返回 0。"""
+    """统计规则条数；库不存在、异常或非法 state 返回 0（零副作用）。"""
     conn: sqlite3.Connection | None = None
     try:
         if state is not None and state not in VALID_STATES:
+            return 0
+        if not os.path.exists(db_path()):
             return 0
         conn = _connect()
         if state is None:
@@ -280,21 +517,86 @@ def count_rules(state: str | None = None) -> int:
 
 
 def bump_hit(rule_id: str, false_positive: bool = False) -> None:
-    """累加一条规则的命中次数或误报次数；失败静默（只记 debug）。"""
+    """累加一条规则的命中次数或误报次数；库不存在或失败时静默。"""
     conn: sqlite3.Connection | None = None
     try:
         target = _text(rule_id)
-        if not target:
+        if not target or not os.path.exists(db_path()):
             return
-        column = "fp_count" if false_positive else "hit_count"
         conn = _connect()
-        conn.execute(
-            f"UPDATE harness_rule SET {column} = COALESCE({column}, 0) + 1 WHERE id = ?",
-            (target,),
-        )
+        if false_positive:
+            conn.execute(
+                "UPDATE harness_rule SET fp_count = COALESCE(fp_count, 0) + 1 WHERE id = ?",
+                (target,),
+            )
+        else:
+            conn.execute(
+                "UPDATE harness_rule SET hit_count = COALESCE(hit_count, 0) + 1, last_hit_at = ? WHERE id = ?",
+                (time.time(), target),
+            )
         conn.commit()
     except Exception as exc:  # noqa: BLE001 - 契约要求永不上浮
         logger.debug("harness rule bump_hit failed: %s", exc)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def evaluate_auto_retire(rule_id: str | None = None) -> list[dict]:
+    """检查 active 规则误报率，达标则自动退役并返回被退役规则列表。
+
+    库不存在时直接返回 ``[]``（零副作用）。
+    """
+    conn: sqlite3.Connection | None = None
+    try:
+        if not os.path.exists(db_path()):
+            return []
+        conn = _connect()
+        conn.row_factory = sqlite3.Row
+        if rule_id is not None:
+            target = _text(rule_id)
+            if not target:
+                return []
+            rows = conn.execute(
+                "SELECT * FROM harness_rule WHERE id = ? AND state = 'active'",
+                (target,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM harness_rule WHERE state = 'active'"
+            ).fetchall()
+
+        retired: list[dict] = []
+        now = time.time()
+        for row in rows:
+            hits = int(row["hit_count"] or 0)
+            fps = int(row["fp_count"] or 0)
+            total = max(hits + fps, 1)
+            if fps >= AUTO_RETIRE_MIN_FP and (fps / total) > AUTO_RETIRE_FP_RATIO:
+                conn.execute(
+                    """
+                    UPDATE harness_rule
+                       SET state = 'retired',
+                           retired_at = ?,
+                           retire_reason = 'auto_fp_threshold'
+                     WHERE id = ? AND state = 'active'
+                    """,
+                    (now, row["id"]),
+                )
+                item = _row_to_dict(row)
+                item["state"] = "retired"
+                item["retired_at"] = now
+                item["retire_reason"] = "auto_fp_threshold"
+                retired.append(item)
+        if retired:
+            conn.commit()
+        return retired
+    except Exception as exc:  # noqa: BLE001 - 契约要求永不上浮
+        logger.debug("harness rule evaluate_auto_retire failed: %s", exc)
+        return []
     finally:
         if conn is not None:
             try:

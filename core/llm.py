@@ -1575,6 +1575,22 @@ def _chat_with_model_generator(
 
     repeat_call_guard = RepeatCallGuard()
     verification_tracker = TurnVerificationTracker()
+    try:
+        from core.harness_rules.feedback import (
+            collect_active_rule_ids_for_turn,
+            record_turn_active_rules,
+        )
+        from core.secretary import is_secretary_session as _is_sec_for_rules
+
+        _rule_session_id = _resolve_cache_session_identity(cache_session_id)
+        if not _is_sec_for_rules(_rule_session_id):
+            from core.workspace_context import get_workdir as _get_wd_for_rules
+
+            _active_rule_ids = collect_active_rule_ids_for_turn(str(_get_wd_for_rules() or ""))
+            if _active_rule_ids:
+                record_turn_active_rules(resolved_turn_id, _active_rule_ids)
+    except Exception:
+        pass
     from core.harness.progress_guard import (
         FailureWindow,
         TurnProgressGuard,
@@ -3349,6 +3365,12 @@ def _chat_with_model_generator(
                     current_step.complete()
                 if harness_runtime is not None:
                     harness_runtime.complete()
+                try:
+                    from core.harness_rules.feedback import record_turn_outcome
+
+                    record_turn_outcome(resolved_turn_id, success=True)
+                except Exception:
+                    pass
                 computer_exit_kind = "completed"
                 return
 
@@ -3787,6 +3809,12 @@ def _chat_with_model_generator(
                         harness_runtime.fail("FailureCycleError")
                     except Exception:
                         pass
+                try:
+                    from core.harness_rules.feedback import record_turn_outcome
+
+                    record_turn_outcome(resolved_turn_id, success=False)
+                except Exception:
+                    pass
                 _notify_event(event_callback, "error", {"message": stop_msg})
                 _notify_event(event_callback, "turn_error", {"message": stop_msg})
                 return

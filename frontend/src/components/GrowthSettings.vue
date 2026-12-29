@@ -69,6 +69,30 @@
         </button>
       </div>
 
+      <div class="setting-row">
+        <div class="setting-copy">
+          <div class="title-line">
+            <h3>启用规则自学习</h3>
+            <span class="state-pill" :class="{ on: rulesDraft }">
+              {{ rulesDraft ? '已启用' : '已关闭' }}
+            </span>
+          </div>
+          <p>从对话与客观失败信号提炼候选工程规则，默认处于待审阅影子态。</p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          class="setting-switch"
+          data-test="growth-rules-toggle"
+          aria-label="启用规则自学习"
+          :aria-checked="rulesDraft ? 'true' : 'false'"
+          :disabled="loading || saving"
+          @click="toggleRulesSetting(!rulesDraft)"
+        >
+          <span class="switch-knob" />
+        </button>
+      </div>
+
       <div class="setting-row setting-row--top">
         <div class="setting-copy">
           <h3>用户标识</h3>
@@ -142,6 +166,129 @@
       </div>
     </section>
 
+    <!-- 学习规则库 -->
+    <section class="setting-group" data-test="growth-rules-section">
+      <div class="group-title-row">
+        <div class="group-title">
+          <AppIcon name="shield" :size="14" />
+          <span>学习规则库</span>
+        </div>
+        <div class="growth-rule-filters">
+          <button
+            v-for="tab in RULE_TABS"
+            :key="tab.value"
+            type="button"
+            class="rule-filter-tab"
+            :class="{ active: ruleFilter === tab.value }"
+            :data-test="`growth-rule-filter-${tab.value || 'all'}`"
+            @click="ruleFilter = tab.value"
+          >
+            {{ tab.label }} ({{ ruleCountFor(tab.value) }})
+          </button>
+        </div>
+      </div>
+      <div class="setting-card list-card">
+        <div v-if="filteredRules.length" class="growth-item-list" data-test="growth-rules-list">
+          <div
+            v-for="rule in filteredRules"
+            :key="rule.id"
+            class="growth-item-row"
+            :data-test="`growth-rule-row-${rule.id}`"
+          >
+            <div class="growth-item-main">
+              <div class="title-line">
+                <span class="state-pill" :class="{ on: rule.state === 'active' }">
+                  {{ ruleStateLabel(rule.state) }}
+                </span>
+                <span class="rule-meta-tag">{{ rule.kind === 'gate' ? '阻断提示' : '行为提示' }}</span>
+                <span v-if="rule.recommended" class="state-pill rec" data-test="growth-rule-recommended">推荐</span>
+                <span class="rule-meta-tag mono">
+                  {{ rule.scope === 'global' ? '全局' : rule.scope }}
+                </span>
+              </div>
+              <p class="growth-item-title">{{ rule.must }}</p>
+              <p class="growth-item-sub">
+                原因：{{ rule.why }} · 复现 {{ rule.evidence_count || 1 }} 次 · 命中 {{ rule.hit_count || 0 }} / 误报 {{ rule.fp_count || 0 }}
+                <template v-if="rule.retire_reason"> · 退役原因：{{ rule.retire_reason }}</template>
+              </p>
+            </div>
+            <div class="growth-item-actions">
+              <button
+                v-if="rule.state !== 'active'"
+                type="button"
+                class="secondary-button compact-sm"
+                :data-test="`growth-rule-enable-${rule.id}`"
+                :disabled="loading || saving"
+                @click="changeRuleState(rule.id, 'active')"
+              >启用</button>
+              <button
+                v-if="rule.state === 'active'"
+                type="button"
+                class="secondary-button compact-sm"
+                :data-test="`growth-rule-retire-${rule.id}`"
+                :disabled="loading || saving"
+                @click="changeRuleState(rule.id, 'retired')"
+              >退役</button>
+              <button
+                type="button"
+                class="secondary-button compact-sm danger-soft"
+                :data-test="`growth-rule-delete-${rule.id}`"
+                :disabled="loading || saving"
+                @click="removeRule(rule.id)"
+              >删除</button>
+            </div>
+          </div>
+        </div>
+        <p v-else class="growth-empty" data-test="growth-rules-empty">暂无匹配规则</p>
+      </div>
+    </section>
+
+    <!-- 技能草案 -->
+    <section class="setting-group" data-test="growth-skill-drafts">
+      <div class="group-title-row">
+        <div class="group-title">
+          <AppIcon name="chart" :size="14" />
+          <span>技能草案</span>
+        </div>
+        <span class="group-meta">高命中经验自动生成，确认后才启用</span>
+      </div>
+      <div class="setting-card list-card">
+        <div v-if="skillDrafts.length" class="growth-item-list">
+          <div
+            v-for="draft in skillDrafts"
+            :key="draft.slug"
+            class="growth-item-row"
+            :data-test="`growth-draft-row-${draft.slug}`"
+          >
+            <div class="growth-item-main">
+              <div class="title-line">
+                <strong class="growth-item-title">{{ draft.name }}</strong>
+                <span class="rule-meta-tag">命中 {{ draft.hits || 0 }} 次</span>
+              </div>
+              <p class="growth-item-sub">{{ draft.description || draft.scene || '—' }}</p>
+            </div>
+            <div class="growth-item-actions">
+              <button
+                type="button"
+                class="primary-button compact-sm"
+                :data-test="`growth-draft-enable-${draft.slug}`"
+                :disabled="loading || saving"
+                @click="handleDraftAction(draft.slug, 'enable')"
+              >启用为技能</button>
+              <button
+                type="button"
+                class="secondary-button compact-sm"
+                :data-test="`growth-draft-dismiss-${draft.slug}`"
+                :disabled="loading || saving"
+                @click="handleDraftAction(draft.slug, 'dismiss')"
+              >忽略</button>
+            </div>
+          </div>
+        </div>
+        <p v-else class="growth-empty" data-test="growth-drafts-empty">暂无待确认技能草案</p>
+      </div>
+    </section>
+
     <!-- 变化日志 -->
     <section class="setting-group">
       <div class="group-title-row">
@@ -172,6 +319,13 @@
             <p>重置前会自动备份旧数据；导出快照仅在本地生成 JSON 文件。</p>
           </div>
           <div class="growth-actions">
+            <button
+              data-test="growth-trigger-evolution"
+              class="secondary-button"
+              type="button"
+              :disabled="loading || saving || evolving"
+              @click="triggerEvolution"
+            >{{ evolving ? '整理演化中…' : '立即整理并演化' }}</button>
             <button
               data-test="growth-reset-self"
               class="secondary-button danger-soft"
@@ -210,16 +364,45 @@ import AppIcon from './AppIcon.vue';
 
 const loading = ref(false);
 const saving = ref(false);
+const evolving = ref(false);
 const errorMsg = ref('');
 const tipMsg = ref('');
 const apiAvailable = ref(true);
 
 const enabledDraft = ref(false);
 const learningDraft = ref(false);
+const rulesDraft = ref(true);
 const userKeyDraft = ref('');
 
 const snapshot = ref<Record<string, any>>({});
+const rules = ref<Array<Record<string, any>>>([]);
+const ruleCounts = ref<Record<string, number>>({ all: 0, shadow: 0, active: 0, retired: 0 });
+const ruleFilter = ref<'' | 'shadow' | 'active' | 'retired'>('');
+const skillDrafts = ref<Array<Record<string, any>>>([]);
 let tipTimer: ReturnType<typeof setTimeout> | null = null;
+
+const RULE_TABS: Array<{ value: '' | 'shadow' | 'active' | 'retired'; label: string }> = [
+  { value: '', label: '全部' },
+  { value: 'shadow', label: '待审阅' },
+  { value: 'active', label: '已生效' },
+  { value: 'retired', label: '已退役' },
+];
+
+const filteredRules = computed(() => {
+  if (!ruleFilter.value) return rules.value;
+  return rules.value.filter((item) => item.state === ruleFilter.value);
+});
+
+function ruleCountFor(value: '' | 'shadow' | 'active' | 'retired'): number {
+  return Number(ruleCounts.value[value || 'all'] || 0);
+}
+
+function ruleStateLabel(state: unknown): string {
+  const key = String(state || '');
+  if (key === 'active') return '已生效';
+  if (key === 'retired') return '已退役';
+  return '待审阅';
+}
 
 /** 最近 50 条变化日志：后端按写入顺序返回（旧→新），展示最新在上 */
 const changelogRows = computed<string[]>(() => {
@@ -257,7 +440,38 @@ function showTip(message: string) {
 function applySettings(settings: any) {
   enabledDraft.value = Boolean(settings?.enabled);
   learningDraft.value = Boolean(settings?.learning_enabled);
+  rulesDraft.value = settings?.rules_enabled !== undefined ? Boolean(settings.rules_enabled) : true;
   userKeyDraft.value = String(settings?.user_key ?? '');
+}
+
+async function loadRulesAndDrafts() {
+  const api = (window as any).pywebview?.api;
+  if (api?.get_harness_rules) {
+    try {
+      const res = await api.get_harness_rules();
+      if (res?.ok) {
+        rules.value = Array.isArray(res.rules) ? res.rules : [];
+        ruleCounts.value = res.counts || {
+          all: rules.value.length,
+          shadow: rules.value.filter((r) => r.state === 'shadow').length,
+          active: rules.value.filter((r) => r.state === 'active').length,
+          retired: rules.value.filter((r) => r.state === 'retired').length,
+        };
+      }
+    } catch {
+      // 忽略旁路读取异常
+    }
+  }
+  if (api?.get_lesson_skill_drafts) {
+    try {
+      const res = await api.get_lesson_skill_drafts();
+      if (res?.ok) {
+        skillDrafts.value = Array.isArray(res.drafts) ? res.drafts : [];
+      }
+    } catch {
+      // 忽略旁路读取异常
+    }
+  }
 }
 
 async function loadGrowth(options: { silent?: boolean } = {}) {
@@ -275,6 +489,7 @@ async function loadGrowth(options: { silent?: boolean } = {}) {
     if (res?.ok) {
       applySettings(res.settings);
       snapshot.value = res.snapshot || {};
+      await loadRulesAndDrafts();
     } else {
       errorMsg.value = res?.msg || '加载成长设置失败';
     }
@@ -289,17 +504,145 @@ async function saveGrowthPatch(patch: {
   enabled?: boolean;
   learning_enabled?: boolean;
   user_key?: string;
+  rules_enabled?: boolean;
 }) {
   const api = (window as any).pywebview?.api;
   if (!api?.set_growth_settings) {
     errorMsg.value = 'GUI 接口不可用，无法保存成长设置';
     return null;
   }
+  if (patch.rules_enabled !== undefined) {
+    return api.set_growth_settings(
+      patch.enabled ?? null,
+      patch.learning_enabled ?? null,
+      patch.user_key ?? null,
+      patch.rules_enabled,
+    );
+  }
   return api.set_growth_settings(
     patch.enabled ?? null,
     patch.learning_enabled ?? null,
     patch.user_key ?? null,
   );
+}
+
+async function toggleRulesSetting(value: boolean) {
+  if (saving.value) return;
+  saving.value = true;
+  errorMsg.value = '';
+  rulesDraft.value = value;
+  try {
+    const res: any = await saveGrowthPatch({ rules_enabled: Boolean(value) });
+    if (res?.ok) {
+      applySettings(res.settings);
+      showTip('设置已保存');
+      await loadGrowth({ silent: true });
+    } else {
+      rulesDraft.value = !value;
+      errorMsg.value = res?.msg || '保存规则开关失败';
+    }
+  } catch {
+    rulesDraft.value = !value;
+    errorMsg.value = '保存规则开关失败';
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function changeRuleState(ruleId: string, state: 'active' | 'retired') {
+  if (saving.value) return;
+  saving.value = true;
+  errorMsg.value = '';
+  try {
+    const api = (window as any).pywebview?.api;
+    if (!api?.set_harness_rule_state) {
+      errorMsg.value = 'GUI 接口不可用，无法更新规则状态';
+      return;
+    }
+    const res = await api.set_harness_rule_state(ruleId, state);
+    if (res?.ok) {
+      showTip(res?.note || '规则状态已更新');
+      await loadGrowth({ silent: true });
+    } else {
+      errorMsg.value = res?.msg || '更新规则状态失败';
+    }
+  } catch {
+    errorMsg.value = '更新规则状态失败';
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function removeRule(ruleId: string) {
+  if (saving.value) return;
+  saving.value = true;
+  errorMsg.value = '';
+  try {
+    const api = (window as any).pywebview?.api;
+    if (!api?.delete_harness_rule) {
+      errorMsg.value = 'GUI 接口不可用，无法删除规则';
+      return;
+    }
+    const res = await api.delete_harness_rule(ruleId);
+    if (res?.ok) {
+      showTip('规则已删除');
+      await loadGrowth({ silent: true });
+    } else {
+      errorMsg.value = res?.msg || '删除规则失败';
+    }
+  } catch {
+    errorMsg.value = '删除规则失败';
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function handleDraftAction(slug: string, action: 'enable' | 'dismiss') {
+  if (saving.value) return;
+  saving.value = true;
+  errorMsg.value = '';
+  try {
+    const api = (window as any).pywebview?.api;
+    if (!api?.promote_lesson_to_skill) {
+      errorMsg.value = 'GUI 接口不可用，无法处理技能草案';
+      return;
+    }
+    const res = await api.promote_lesson_to_skill(slug, action);
+    if (res?.ok) {
+      showTip(action === 'enable' ? '已启用为技能' : '已忽略该草案');
+      await loadGrowth({ silent: true });
+    } else {
+      errorMsg.value = res?.msg || '处理技能草案失败';
+    }
+  } catch {
+    errorMsg.value = '处理技能草案失败';
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function triggerEvolution() {
+  if (evolving.value || saving.value) return;
+  evolving.value = true;
+  errorMsg.value = '';
+  try {
+    const api = (window as any).pywebview?.api;
+    if (!api?.trigger_self_evolution) {
+      errorMsg.value = 'GUI 接口不可用，无法触发自我演化';
+      return;
+    }
+    const res = await api.trigger_self_evolution();
+    if (res?.ok) {
+      showTip(res?.summary ? '整理与演化完成' : '已触发整理与演化');
+      await loadGrowth({ silent: true });
+    } else {
+      errorMsg.value = res?.msg || '整理与演化失败';
+    }
+  } catch {
+    errorMsg.value = '整理与演化失败';
+  } finally {
+    evolving.value = false;
+  }
 }
 
 async function toggleSetting(key: 'enabled' | 'learning_enabled', value: boolean) {
@@ -777,6 +1120,98 @@ onUnmounted(() => {
   padding: 6px 4px;
   color: var(--text-faint);
   font-size: 12.5px;
+}
+
+.list-card {
+  padding: 10px 14px;
+}
+
+.growth-rule-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rule-filter-tab {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+  color: var(--text-faint);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.rule-filter-tab.active {
+  color: var(--text);
+  border-color: var(--xy-border-strong, var(--border));
+  background: var(--bg3);
+}
+
+.growth-item-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.growth-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 4px;
+  border-bottom: 1px dashed var(--border);
+}
+
+.growth-item-row:last-child {
+  border-bottom: 0;
+}
+
+.growth-item-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.growth-item-title {
+  margin: 4px 0 2px;
+  font-size: 13px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.growth-item-sub {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.growth-item-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+  flex-wrap: wrap;
+}
+
+.rule-meta-tag {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--text-faint);
+  background: var(--bg2);
+  border: 1px solid var(--border);
+}
+
+.state-pill.rec {
+  color: var(--accent, var(--green));
+  border-color: color-mix(in srgb, var(--accent, var(--green)) 35%, transparent);
+  background: color-mix(in srgb, var(--accent, var(--green)) 10%, transparent);
+}
+
+.compact-sm {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
 }
 
 /* 维护操作 */

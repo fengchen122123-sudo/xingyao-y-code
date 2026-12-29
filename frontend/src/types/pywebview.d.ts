@@ -2057,6 +2057,21 @@ export interface PyWebViewAPI {
   add_permission_rule(ruleType: 'command' | 'write' | 'edit', value: string): Promise<any>;
   remove_permission_rule(ruleType: 'command' | 'write' | 'edit', value: string): Promise<any>;
   clear_permission_rules(): Promise<any>;
+  get_growth_settings?(): Promise<any>;
+  set_growth_settings?(
+    enabled?: boolean | null,
+    learning_enabled?: boolean | null,
+    user_key?: string | null,
+    rules_enabled?: boolean | null,
+  ): Promise<any>;
+  reset_growth?(scope?: 'self' | 'user' | 'all'): Promise<any>;
+  export_growth_snapshot?(): Promise<any>;
+  get_harness_rules?(state?: string): Promise<any>;
+  set_harness_rule_state?(ruleId: string, state: 'shadow' | 'active' | 'retired'): Promise<any>;
+  delete_harness_rule?(ruleId: string): Promise<any>;
+  get_lesson_skill_drafts?(): Promise<any>;
+  promote_lesson_to_skill?(slug: string, action: 'enable' | 'dismiss'): Promise<any>;
+  trigger_self_evolution?(): Promise<any>;
   respond_permission(requestId: string, allow: boolean, always: boolean): Promise<any>;
   respond_permission_option(requestId: string, optionKey: string): Promise<any>;
   respond_permission_choice(requestId: string, choiceIndex: number, customText?: string): Promise<any>;

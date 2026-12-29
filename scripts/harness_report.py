@@ -4,7 +4,7 @@
     venv\\Scripts\\python scripts/harness_report.py
     venv\\Scripts\\python scripts/harness_report.py shadow   # 只看某个状态
 
-输出：开关状态、规则总数与各状态分布、每条规则的约束/来源/命中统计。
+输出：开关状态、规则总数与各状态分布、每条规则的约束/来源/复现/命中统计。
 """
 
 from __future__ import annotations
@@ -46,9 +46,11 @@ def main(argv: list[str]) -> int:
         return 0
 
     dist = Counter(str(item.get("state") or "") for item in rules)
-    print("  规则总数            : %d  (%s)" % (
+    rec_count = sum(1 for item in rules if item.get("recommended"))
+    print("  规则总数            : %d  (%s%s)" % (
         len(rules),
         "，".join("%s %d" % (name, count) for name, count in sorted(dist.items())),
+        f"，推荐启用 {rec_count}" if rec_count else "",
     ))
 
     shown = [r for r in rules if state_filter is None or r.get("state") == state_filter]
@@ -58,16 +60,23 @@ def main(argv: list[str]) -> int:
 
     print("")
     for item in shown:
-        print("[%s] %-8s %-6s 命中 %-3s 误报 %-3s scope=%s" % (
+        rec_tag = " [推荐启用]" if item.get("recommended") else ""
+        print("[%s] %-8s %-6s 复现 %-3s 会话 %-2s 命中 %-3s 误报 %-3s scope=%s%s" % (
             str(item.get("id") or "")[:6],
             item.get("state") or "",
             item.get("kind") or "",
+            item.get("evidence_count") or 1,
+            item.get("distinct_sessions") or 0,
             item.get("hit_count") or 0,
             item.get("fp_count") or 0,
             item.get("scope") or "",
+            rec_tag,
         ))
         print("       约束：%s" % (item.get("must") or ""))
         print("       来源：%s" % (item.get("why") or ""))
+        reason = item.get("retire_reason") or ""
+        if reason:
+            print("       退役原因：%s" % reason)
         src = item.get("source_session") or ""
         if src:
             print("       会话：%s" % src)

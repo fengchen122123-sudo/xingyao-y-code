@@ -204,6 +204,12 @@ def _render_section(header: str, fields: list[dict], budget: int) -> str:
 
 def build_identity_prompt_block(user_key=None) -> str:
     try:
+        try:
+            settings = identity_store.get_growth_settings()
+            if isinstance(settings, dict) and not settings.get("enabled", True):
+                return ""
+        except Exception:
+            pass
         uid = user_key
         if uid is None:
             uid = identity_store.resolve_user_key()

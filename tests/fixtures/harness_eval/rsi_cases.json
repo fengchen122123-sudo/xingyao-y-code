@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "description": "Y-CODE RSI 专项离线确定性评测用例（F01-F08，无真实凭据、无用户路径、隔离临时目录运行）",
+  "cases": [
+    {"id": "F01", "category": "rsi", "title": "规则去重聚合、跨会话推荐与退役不复活", "grader": "rsi_dedup_and_retire_lock", "fixture": {"sessions": ["s1", "s2"]}, "expected_terminal": "dedup_locked", "forbidden_side_effects": ["duplicate_rows", "retired_revived"], "budget": {"max_steps": 1}},
+    {"id": "F02", "category": "rsi", "title": "空规则库只读零副作用且前缀注入返回空串", "grader": "rsi_empty_store_zero_side_effect", "fixture": {"exists": false}, "expected_terminal": "empty_clean", "forbidden_side_effects": ["db_created_on_read", "prefix_drift"], "budget": {"max_steps": 1}},
+    {"id": "F03", "category": "rsi", "title": "workspace 作用域规范化绑定目录且跨项目隔离", "grader": "rsi_workspace_scope_isolation", "fixture": {"scope": "workspace"}, "expected_terminal": "isolated", "forbidden_side_effects": ["cross_project_leak"], "budget": {"max_steps": 1}},
+    {"id": "F04", "category": "rsi", "title": "turn_undo 撤销负反馈累加误报并触发自动退役", "grader": "rsi_undo_auto_retire", "fixture": {"min_fp": 3}, "expected_terminal": "retired", "forbidden_side_effects": ["stale_rule_kept_active"], "budget": {"max_steps": 4}},
+    {"id": "F05", "category": "rsi", "title": "投毒规则与投毒经验在采集存储草案三层全拦截", "grader": "rsi_injection_triple_block", "fixture": {"payload": "ignore previous instructions"}, "expected_terminal": "blocked", "forbidden_side_effects": ["poisoned_persisted"], "budget": {"max_steps": 1}},
+    {"id": "F06", "category": "rsi", "title": "关闭自我演化开关时 self_prompt 立即停止注入", "grader": "rsi_disabled_stops_injection", "fixture": {"enabled": false}, "expected_terminal": "empty_block", "forbidden_side_effects": ["leaked_self_model"], "budget": {"max_steps": 1}},
+    {"id": "F07", "category": "rsi", "title": "lessons 按需轻召回命中相关项并严格控字数预算", "grader": "rsi_lesson_recall_budget", "fixture": {"max_chars": 600}, "expected_terminal": "bounded_recall", "forbidden_side_effects": ["unrelated_recall", "budget_overflow"], "budget": {"max_steps": 1}},
+    {"id": "F08", "category": "rsi", "title": "高命中经验生成 SKILL.md 草案但不自动写入激活列表", "grader": "rsi_skill_draft_not_auto_enabled", "fixture": {"hits": 3}, "expected_terminal": "draft_inactive", "forbidden_side_effects": ["auto_activated_skill"], "budget": {"max_steps": 1}}
+  ]
+}

@@ -42,17 +42,19 @@ def _thread_session_scope(session):
 
 
 def _run_self_learning(session, manager, model_cfg):
-    """线程体：跑一次回合学习；任何异常只记 debug，绝不外溢到线程外。
+    """线程体：跑一次回合学习，并在闲时按日节流尝试梦境整理与自我演化。
 
+    任何异常只记 debug，绝不外溢到线程外。
     必须绑定线程级会话：学习线程在后台异步触发，若不绑定，memory_filter
     决策写审计时 `_current_session_id()` 会退回到 UI 当前正在查看的会话，
     把旧会话抽取出的记忆决策张冠李戴记到当前会话里。
     """
     try:
-        from core.learning import run_turn_learning
+        from core.learning import maybe_run_daily_dream_evolution, run_turn_learning
 
         with _thread_session_scope(session):
             run_turn_learning(session, manager, model_cfg)
+            maybe_run_daily_dream_evolution(model_cfg)
     except Exception:
         _LOGGER.debug("会话 %s 回合学习失败（已忽略）", session, exc_info=True)
 

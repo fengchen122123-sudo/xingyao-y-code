@@ -1,34 +1,120 @@
-"""占位注入层：规则注入的入口形状，本阶段一律返回空字符串。
+"""规则注入层：在开关开启且存在 active 规则时提供稳定渲染文本。
 
-第一阶段约束（重要）：
+零副作用与字节稳定守卫：
 
-* 所有函数**直接 ``return ""``**，不读数据库、不读设置、不碰文件系统；
-* 入口形状先固定下来，方便第二阶段在不改调用点签名的情况下接入真实渲染；
-* 现在返回空串意味着接入后请求字节零变化——前缀缓存与既有回归基线不会
-  被动过，符合"先建库、后接线"的分阶段策略。
-
-第二阶段才启用的注入入口：
-
-* ``build_rules_section("gate")`` / ``build_rules_section("prompt")`` 将改为
-  读取 store 中的 active 规则、经 compiler 渲染后返回文本。
-
-本模块当前不被任何现有模块 import。
+* ``rules_enabled`` 关闭、规则库文件不存在、或没有匹配的 ``active`` 规则时，
+  所有入口恒返回 ``""``，绝不建库、绝不产生多余字节；
+* 全局规则（``scope=global``）经 :func:`build_global_rules_section` 注入会话
+  冻结的稳定前缀，会话中途不漂移；
+* 目录规则经 :func:`build_scoped_rules_section` 注入动态上下文段。
 """
 
 from __future__ import annotations
 
+import logging
+import os
 from typing import Final
 
-#: 已知的规则种类；目前仅用于文档化，第二阶段的真实实现会按它分流。
+from core.harness_rules import compiler, store
+
+logger = logging.getLogger(__name__)
+
+#: 已知的规则种类。
 KNOWN_KINDS: Final[tuple[str, ...]] = ("gate", "prompt")
 
 
-def build_rules_section(kind: str) -> str:
-    """按种类返回规则注入片段。
+def _rules_enabled() -> bool:
+    try:
+        from core import identity_store
 
-    占位实现：**恒返回空字符串**，不读数据库、不读设置，保证请求字节零变化。
-    ``kind`` 目前仅作为第二阶段的分流键，本阶段不参与任何判断（也不校验，
-    以免占位期产生新的失败面）。
+        return bool(identity_store.get_growth_settings().get("rules_enabled", True))
+    except Exception:
+        return True
+
+
+def _load_active_rules() -> list[dict]:
+    if not _rules_enabled():
+        return []
+    if not os.path.exists(store.db_path()):
+        return []
+    return store.list_rules("active")
+
+
+def _has_directive(rule: dict) -> bool:
+    try:
+        from core.memory_kairos import _contains_memory_directive
+
+        return bool(
+            _contains_memory_directive(rule.get("must") or "")
+            or _contains_memory_directive(rule.get("why") or "")
+        )
+    except Exception:
+        return False
+
+
+def _safe_active_rules() -> list[dict]:
+    rules = _load_active_rules()
+    return [r for r in rules if isinstance(r, dict) and not _has_directive(r)]
+
+
+def build_rules_section(kind: str, *, workdir: str = "") -> str:
+    """按种类返回 active 规则注入片段。
+
+    非法 kind、开关关闭、库不存在或无匹配 active 规则时恒返回 ``""``。
     """
-    # 第二阶段才启用的注入入口；现在返回空串意味着请求字节零变化。
-    return ""
+    try:
+        if kind not in KNOWN_KINDS:
+            return ""
+        rules = [r for r in _safe_active_rules() if str(r.get("kind") or "") == kind]
+        if not rules:
+            return ""
+        if workdir:
+            return compiler.render_scoped_section(
+                rules,
+                workdir,
+                max_rules=compiler.MAX_ACTIVE_SCOPED_RULES,
+                include_header=True,
+            )
+        return compiler.render_prefix_section(
+            rules,
+            max_rules=compiler.MAX_ACTIVE_GLOBAL_RULES,
+            include_header=True,
+        )
+    except Exception as exc:
+        logger.debug("build_rules_section failed: %s", exc)
+        return ""
+
+
+def build_global_rules_section() -> str:
+    """渲染全部 active + global 规则（gate + prompt 合并，按 id 升序，上限 6 条）。"""
+    try:
+        rules = _safe_active_rules()
+        if not rules:
+            return ""
+        return compiler.render_prefix_section(
+            rules,
+            max_rules=compiler.MAX_ACTIVE_GLOBAL_RULES,
+            include_header=True,
+        )
+    except Exception as exc:
+        logger.debug("build_global_rules_section failed: %s", exc)
+        return ""
+
+
+def build_scoped_rules_section(workdir: str) -> str:
+    """渲染匹配给定 workdir 的 active 目录级规则（上限 5 条）。"""
+    try:
+        if not workdir or not str(workdir).strip():
+            return ""
+        rules = _safe_active_rules()
+        if not rules:
+            return ""
+        return compiler.render_scoped_section(
+            rules,
+            workdir,
+            max_rules=compiler.MAX_ACTIVE_SCOPED_RULES,
+            include_header=True,
+        )
+    except Exception as exc:
+        logger.debug("build_scoped_rules_section failed: %s", exc)
+        return ""
