@@ -6,6 +6,35 @@
       </div>
     </div>
 
+    <!-- 空白新会话页上的提示（如拖放失败）：留在本页展示，不写消息流，
+         避免页面被一条 notice 顶成对话视图 -->
+    <div
+      v-if="store.emptyStateNotice"
+      class="kimi-empty-notice"
+      :class="{ 'is-error': store.emptyStateNotice.kind === 'error' }"
+      data-test="empty-state-notice"
+      role="status"
+    >
+      <span class="kimi-empty-notice-icon">
+        <AppIcon
+          :name="store.emptyStateNotice.kind === 'error' ? 'triangle-alert' : 'info'"
+          :size="15"
+        />
+      </span>
+      <div class="kimi-empty-notice-body">
+        <span class="kimi-empty-notice-title">提示</span>
+        <span class="kimi-empty-notice-text">{{ store.emptyStateNotice.message }}</span>
+      </div>
+      <button
+        type="button"
+        class="kimi-empty-notice-close"
+        data-test="empty-state-notice-close"
+        title="关闭提示"
+        aria-label="关闭提示"
+        @click="store.dismissEmptyStateNotice()"
+      ><AppIcon name="x" :size="13" :stroke-width="2" /></button>
+    </div>
+
     <div class="kimi-card" ref="kimiCardRef" :class="{ 'drop-hover': dragging }">
       <AttachmentChips :items="attachments" @remove="removeAttachment" @open="openAttachmentImage" />
       <InputSuggest
@@ -550,6 +579,71 @@ function handleKeydown(e: KeyboardEvent) {
 .kimi-field {
   font-size: 15px;
   line-height: 1.6;
+}
+.kimi-empty-notice {
+  width: 100%;
+  max-width: var(--empty-col-width, 660px);
+  margin-bottom: 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid var(--xy-border, var(--border));
+  border-radius: 10px;
+  background: var(--xy-surface, var(--bg2));
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.kimi-empty-notice.is-error {
+  border-color: color-mix(in srgb, var(--red) 45%, var(--xy-border, var(--border)));
+}
+.kimi-empty-notice-icon {
+  flex-shrink: 0;
+  color: var(--xy-text-3, var(--text-faint));
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+}
+.kimi-empty-notice.is-error .kimi-empty-notice-icon {
+  color: var(--red);
+}
+.kimi-empty-notice-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.kimi-empty-notice-title {
+  flex-shrink: 0;
+  font-weight: 500;
+  color: var(--xy-text-2, var(--text-dim));
+}
+.kimi-empty-notice-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--xy-text-2, var(--text-dim));
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.kimi-empty-notice-close {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin: -1px -2px -1px 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--xy-text-3, var(--text-faint));
+  cursor: pointer;
+}
+.kimi-empty-notice-close:hover {
+  background: var(--xy-hover, var(--bg3));
+  color: var(--xy-text, var(--text));
 }
 .workdir-dropdown {
   z-index: 999;

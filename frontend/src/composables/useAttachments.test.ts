@@ -185,6 +185,9 @@ describe('useAttachments 会话草稿归属', () => {
     const store = useAppStore();
     vi.spyOn(store, 'getFilesInfo').mockImplementation(async paths =>
       paths.map(path => ({ path, name: path.split('/').pop()!, ext: '.txt', size: 1, ok: true })));
+    // A 的路径推送超时后走上传兜底：这里让上传直接失败，保持「不拿 B 的路径」断言
+    const upload = vi.spyOn(store, 'uploadFile').mockResolvedValue('');
+    vi.spyOn(store, 'notifyChat').mockImplementation(() => {});
     const boxA = document.createElement('div');
     const boxB = document.createElement('div');
     const draftA = useAttachments();
@@ -198,10 +201,12 @@ describe('useAttachments 会话草稿归属', () => {
     dispatchDrop(boxB, makeFile('b.txt', 1));
 
     await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(100);
     await flushPromises();
 
     store.currentSessionName = 'session-a';
     expect(draftA.attachments.value).toEqual([]);
+    expect(upload).toHaveBeenCalledWith('a.txt', expect.any(String));
     store.currentSessionName = 'session-b';
     expect(draftB.attachments.value.map(a => a.path)).toEqual(['C:/tmp/b.txt']);
     expect(report).toHaveBeenCalledTimes(1);
@@ -281,6 +286,34 @@ describe('useAttachments 远程粘贴与拖拽文件上传', () => {
     expect(attachments.value).toEqual([]);
     store.currentSessionName = 'session-a';
     expect(attachments.value.map(a => a.path)).toEqual(['C:/remote_tmp/spec.pdf']);
+  });
+
+  it('桌面端路径推送超时时兜底上传拖入文件，不再提示未获取到文件路径', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = useAppStore();
+      store.currentSessionName = 'session-drop-fallback';
+      const upload = vi.spyOn(store, 'uploadFile').mockResolvedValue('C:/tmp/ycode_upload/demo.bat');
+      vi.spyOn(store, 'getFilesInfo').mockImplementation(async paths =>
+        paths.map(path => ({ path, name: 'demo.bat', ext: 'bat', size: 3, ok: true })));
+      const notify = vi.spyOn(store, 'notifyChat').mockImplementation(() => {});
+      const box = document.createElement('div');
+      const { bindDrop, unbindDrop, attachments } = useAttachments();
+      bindDrop(box);
+
+      dispatchDrop(box, makeFile('demo.bat', 3));
+      await vi.advanceTimersByTimeAsync(4000);
+      await vi.advanceTimersByTimeAsync(100);
+      await flushPromises();
+      expect(upload).toHaveBeenCalledTimes(1);
+
+      expect(notify).not.toHaveBeenCalledWith(expect.stringContaining('未获取到文件路径'));
+      expect(attachments.value.map(a => a.path)).toEqual(['C:/tmp/ycode_upload/demo.bat']);
+      expect(attachments.value[0].loading).toBeUndefined();
+      unbindDrop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('远程桥接模式下拖拽文件直接走 uploadFile 并清理 loading 占位，不走 report_dropped_files', async () => {

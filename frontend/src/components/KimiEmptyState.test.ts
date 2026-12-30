@@ -401,3 +401,20 @@ it('新对话页展示 AI 年度报告按钮，点击自动填入提示词且不
   delete (window as any).pywebview;
   wrapper.unmount();
 });
+
+it('空白新会话页内的提示横幅渲染 emptyStateNotice，可点关闭，不写入消息流', async () => {
+  const store = useAppStore();
+  store.currentSessionName = '';
+  store.pendingWorkdir = 'GLOBAL';
+  store.notifyChatLocal('未获取到文件路径，请重试或改用「＋」按钮选择文件', 'notice');
+
+  const wrapper = mount(KimiEmptyState);
+  const notice = wrapper.get('[data-test="empty-state-notice"]');
+  expect(notice.text()).toContain('未获取到文件路径，请重试或改用「＋」按钮选择文件');
+  expect(store.messages).toHaveLength(0);
+
+  await wrapper.get('[data-test="empty-state-notice-close"]').trigger('click');
+  expect(store.emptyStateNotice).toBeNull();
+  expect(wrapper.find('[data-test="empty-state-notice"]').exists()).toBe(false);
+  wrapper.unmount();
+});

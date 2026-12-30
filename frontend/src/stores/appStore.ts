@@ -1044,6 +1044,10 @@ export const useAppStore = defineStore('app', {
     workflowLiveEvents: {} as Record<string, import('../types/pywebview').WorkflowRunEvent[]>,
 
     messages: [] as ChatMessage[],
+    // 空白新会话（欢迎页）上的提示：只在该页展示，不写进 messages。
+    // 往 messages 里 push 一条 notice 会让 App.vue 立刻离开空态页切到对话视图，
+    // 用户看到的是"操作失败页面自己跳走了"。
+    emptyStateNotice: null as { message: string; kind: 'notice' | 'error' } | null,
 historyHasMore: false,
 historyOldestId: null as number | null,
 historyLoading: false,
@@ -2868,10 +2872,18 @@ navItems: [] as Array<{ id: number; preview: string }>,
     // 阻断打开会话时的数据库历史回填，只剩一条提示。
     // 回合进行中 notice 必须插到 running assistant 之前：push 到末尾会破坏
     // "回合中最后一条是 assistant" 的事件契约（后续 tool_finish 会失配）。
+    // 空白新会话页（欢迎页）不写消息流：提示落在页内（emptyStateNotice），
+    // 否则 messages 变非空会让 App.vue 切到对话视图（表现为页面跳转）。
     notifyChatLocal(msg: string, kind: 'notice' | 'error' = 'notice', sessionName?: string) {
       const target = sessionName || this.currentSessionName;
       let msgs: ChatMessage[];
       if (target === this.currentSessionName) {
+        if (this.messages.length === 0 && !this.sessionSwitching) {
+          const current = this.emptyStateNotice;
+          if (current && current.message === msg && current.kind === kind) return;
+          this.emptyStateNotice = { message: msg, kind };
+          return;
+        }
         msgs = this.messages;
       } else {
         const runtime = this._getSessionRuntime(target);
@@ -2892,6 +2904,10 @@ navItems: [] as Array<{ id: number; preview: string }>,
       } else {
         msgs.push({ role: kind, content: msg });
       }
+    },
+
+    dismissEmptyStateNotice() {
+      this.emptyStateNotice = null;
     },
 
     // 双端同步的对话提示：经桥 post_notice 广播到全部客户端（桌面 GUI + 手机端），
@@ -4817,6 +4833,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this._captureCurrentRuntime();
       this.pendingWorkdir = null;
       this.currentSessionName = sessionName;
+      this.emptyStateNotice = null;
       if (displayName) this.currentSessionDisplayName = displayName;
       // 目标状态条属于会话级数据：切会话先清空再重拉，避免上一个会话的目标串显
       // 在新会话上（在途响应由 loadGoalState 的序号 + 会话名校验丢弃）
@@ -5206,6 +5223,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.pendingWorkdir = 'GLOBAL';
       this.currentSessionName = '';
       this.currentSessionDisplayName = '新对话';
+      this.emptyStateNotice = null;
       // 决策入口只属于具体会话：草稿会话还没开始，必须复位上一个会话的点亮态，
       // 否则空白新对话上会挂着上一个会话遗留的「决策」按钮
       this.decisionHasRecords = false;
@@ -5255,6 +5273,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       this.pendingWorkdir = targetWorkdir;
       this.currentSessionName = '';
       this.currentSessionDisplayName = '新会话';
+      this.emptyStateNotice = null;
       // 同上：分组里的草稿会话也未开始，入口随会话切换一并复位
       this.decisionHasRecords = false;
       this.decisionUnread = 0;
@@ -6082,6 +6101,7 @@ navItems: [] as Array<{ id: number; preview: string }>,
       const willQueue = this.runningSessions.includes(this.currentSessionName);
       const attachList = (attachments || []).filter(p => p && p.trim());
       if (!text.trim() && !attachList.length) return;
+      this.emptyStateNotice = null;
       this.followupSuggestions = [];
       const api = window.pywebview && window.pywebview.api;
       if (!api) {

@@ -3,16 +3,71 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { useAppStore } from './appStore';
 
 
-beforeEach(() => setActivePinia(createPinia()));
+beforeEach(() => {
+  setActivePinia(createPinia());
+  delete (window as any).pywebview;
+});
 
 it('notifyChat pushes a notice message into the current conversation', () => {
   const store = useAppStore();
+  store.currentSessionName = 's1';
+  store.messages.push({ role: 'user', content: '你好' } as never);
 
   store.notifyChat('已中断当前回合');
 
   const last = store.messages[store.messages.length - 1];
   expect(last.role).toBe('notice');
   expect(last.content).toBe('已中断当前回合');
+});
+
+// 空白新会话页（欢迎页）上的提示不得写进消息流：messages 变非空会让
+// App.vue 立刻离开空态页切到对话视图（用户反馈的"页面跳转"）。
+it('空白新会话页的提示落在 emptyStateNotice，不写消息流也不切走空态页', () => {
+  const store = useAppStore();
+  store.currentSessionName = '';
+  store.pendingWorkdir = 'GLOBAL';
+
+  store.notifyChat('未获取到文件路径，请重试或改用「＋」按钮选择文件');
+
+  expect(store.messages).toHaveLength(0);
+  expect(store.emptyStateNotice).toEqual({
+    message: '未获取到文件路径，请重试或改用「＋」按钮选择文件',
+    kind: 'notice',
+  });
+  // 同一条提示重复到达不重复刷新
+  store.notifyChat('未获取到文件路径，请重试或改用「＋」按钮选择文件');
+  expect(store.emptyStateNotice?.message).toBe('未获取到文件路径，请重试或改用「＋」按钮选择文件');
+
+  store.dismissEmptyStateNotice();
+  expect(store.emptyStateNotice).toBeNull();
+});
+
+it('notice 桥事件落到空白新会话页时同样走 emptyStateNotice', () => {
+  const store = useAppStore();
+  store.currentSessionName = '';
+
+  store.handleBridgeEvent({
+    type: 'notice',
+    data: { message: '暂不支持直接粘贴文件夹，请粘贴文件或使用 @ 引用', kind: 'notice', session_name: '' },
+  } as any);
+
+  expect(store.messages).toHaveLength(0);
+  expect(store.emptyStateNotice?.message).toBe('暂不支持直接粘贴文件夹，请粘贴文件或使用 @ 引用');
+});
+
+it('切走会话或发送消息后清空空态页提示，不残留到下一次新建会话', async () => {
+  const store = useAppStore();
+  store.currentSessionName = '';
+  store.notifyChatLocal('提示 A', 'notice');
+  expect(store.emptyStateNotice?.message).toBe('提示 A');
+
+  await store.createGlobalSession();
+  expect(store.emptyStateNotice).toBeNull();
+
+  store.notifyChatLocal('提示 B', 'notice');
+  expect(store.emptyStateNotice?.message).toBe('提示 B');
+  await store.sendMessage('你好');
+  expect(store.emptyStateNotice).toBeNull();
 });
 
 it('notifyModal opens a single-button notice modal that stays until confirmed', () => {
@@ -82,9 +137,9 @@ it('setPermissionMode 失败时即使在空会话也保留失败提示', async (
 
   await store.setPermissionMode('auto' as never);
 
-  const last = store.messages[store.messages.length - 1];
-  expect(last.role).toBe('notice');
-  expect(last.content).toContain('权限模式调整失败');
+  // 空白新会话页不写消息流：失败提示落在空态页提示条上，仍可见
+  expect(store.messages).toHaveLength(0);
+  expect(store.emptyStateNotice?.message).toContain('权限模式调整失败');
 });
 
 it('setPermissionMode 切到 auto_decision 且后端返回 decision_warning 时弹窗提示且不污染消息流', async () => {
@@ -141,6 +196,8 @@ it('post_notice 调用失败时降级为本地插入', async () => {
     api: { post_notice: vi.fn(async () => { throw new Error('桥断开'); }) },
   };
   const store = useAppStore();
+  store.currentSessionName = 's1';
+  store.messages.push({ role: 'user', content: '你好' } as never);
 
   store.notifyChat('提示内容');
   await new Promise(r => setTimeout(r, 0));

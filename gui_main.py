@@ -1282,46 +1282,22 @@ def main():
         lifecycle.start_tray()
         window.events.closing += lifecycle.on_closing
 
-        def _register_daemon_dnd():
+        def _forward_daemon_dropped(items):
             try:
-                body = None
-                for _ in range(12):
-                    if window.events.loaded.wait(timeout=5):
-                        body = window.dom.get_element("body")
-                        if body:
-                            break
-                if not body:
-                    return
+                from core.serve.cli_client import DaemonWsClient
 
-                def _on_body_drop(event):
-                    files = event.get("dataTransfer", {}).get("files", [])
-                    items = [
-                        {
-                            "name": f.get("name") or os.path.basename(f.get("pywebviewFullPath") or ""),
-                            "path": f.get("pywebviewFullPath"),
-                        }
-                        for f in files
-                        if f.get("pywebviewFullPath")
-                    ]
-                    if not items:
-                        return
-                    try:
-                        from core.serve.cli_client import DaemonWsClient
-
-                        cli = DaemonWsClient(d_port, d_token, host=d_host, client_kind="desktop_dnd")
-                        cli.connect(timeout=2.0)
-                        try:
-                            cli.call("push_dropped_paths", [items], timeout=3.0)
-                        finally:
-                            cli.close()
-                    except Exception:
-                        logger.debug("外部 Daemon 拖放路径转发失败", exc_info=True)
-
-                body.on("drop", _on_body_drop)
+                cli = DaemonWsClient(d_port, d_token, host=d_host, client_kind="desktop_dnd")
+                cli.connect(timeout=2.0)
+                try:
+                    cli.call("push_dropped_paths", [items], timeout=3.0)
+                finally:
+                    cli.close()
             except Exception:
-                pass
+                logger.debug("外部 Daemon 拖放路径转发失败", exc_info=True)
 
-        threading.Thread(target=_register_daemon_dnd, daemon=True, name="gui-dnd-register").start()
+        from core.ui_shell import register_drop_listener
+
+        register_drop_listener(window, _forward_daemon_dropped)
         from core.ui_shell_browser import start_ui_shell_browser_agent
 
         browser_agent = start_ui_shell_browser_agent(
@@ -1528,39 +1504,15 @@ def main():
 
     dist_watchdog_stop = _start_frontend_dist_watchdog(api)
 
-    def _register_dnd():
+    def _forward_dropped(items):
         try:
-            # loaded 事件 + 轮询双保险：冻结版冷启动（杀毒扫描）可能超过单次
-            # wait 超时；body 拿不到时 5s 重试，最多 60s。订阅成功前
-            # _dnd_state['num_listeners'] 为 0，WebView2 不放行系统拖拽（拖入无效），
-            # 所以必须保证慢启动下也能完成订阅。
-            body = None
-            for _ in range(12):
-                if window.events.loaded.wait(timeout=5):
-                    body = window.dom.get_element('body')
-                    if body:
-                        break
-                logger.info("等待页面就绪以注册拖拽订阅（冷启动慢）...")
-            if not body:
-                logger.error("60s 内未能注册拖拽订阅：拖放文件功能将不可用")
-                return
-
-            def _on_body_drop(event):
-                files = event.get('dataTransfer', {}).get('files', [])
-                items = [
-                    {'name': f.get('name') or os.path.basename(f.get('pywebviewFullPath') or ''),
-                     'path': f.get('pywebviewFullPath')}
-                    for f in files if f.get('pywebviewFullPath')
-                ]
-                if not items:
-                    return
-                api.push_dropped_paths(items)
-
-            body.on('drop', _on_body_drop)
+            api.push_dropped_paths(items)
         except Exception:
-            pass
+            logger.debug("拖放路径推送失败", exc_info=True)
 
-    threading.Thread(target=_register_dnd, daemon=True, name="gui-dnd-register").start()
+    from core.ui_shell import register_drop_listener
+
+    register_drop_listener(window, _forward_dropped)
 
     # 启动 WebView 消息主循环（默认关闭开发者工具，YCODE_GUI_DEBUG=1 时打开）
     logger.info("准备启动 WebView 消息主循环（webview.start）")

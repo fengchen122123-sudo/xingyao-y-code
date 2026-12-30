@@ -41,6 +41,51 @@ def _app_title() -> str:
     return "星瑶Code · 星瑶"
 
 
+def register_drop_listener(window, on_dropped_paths: Callable[[list], None]) -> None:
+    """把系统拖放文件监听挂到页面 body 上，并在每次整页加载后自动重新挂载。
+
+    pywebview 注入完整本地路径（pywebviewFullPath）依赖挂在 body 元素上的原生
+    drop 监听。页面一旦整页刷新（前端产物自愈重载 / 手动刷新 / Vite HMR），旧
+    document 的监听随 DOM 一起销毁，而 Python 侧 _dnd_state['num_listeners']
+    仍 > 0，WebView2 继续放行系统拖放，但 drop 事件再也到不了 Python，前端等
+    待路径推送超时后报「未获取到文件路径」。因此订阅 window.events.loaded：
+    首次加载与每次重载后都会再次触发，重新挂载监听即可覆盖两种时机。
+    """
+
+    def _on_body_drop(event):
+        files = (event or {}).get("dataTransfer", {}).get("files", []) or []
+        items = [
+            {
+                "name": f.get("name") or os.path.basename(f.get("pywebviewFullPath") or ""),
+                "path": f.get("pywebviewFullPath"),
+            }
+            for f in files
+            if isinstance(f, dict) and f.get("pywebviewFullPath")
+        ]
+        if not items:
+            return
+        on_dropped_paths(items)
+
+    # 同一份 document 的 body 节点 id 不变：loaded 若对同一次加载重复触发，
+    # 跳过重复挂载，避免同一次 drop 被转发多次
+    installed_node_id = {"id": None}
+
+    def _install_on_loaded(*_args):
+        try:
+            body = window.dom.get_element("body")
+            if not body:
+                return
+            node_id = getattr(body, "_node_id", None)
+            if node_id and node_id == installed_node_id["id"]:
+                return
+            body.on("drop", _on_body_drop)
+            installed_node_id["id"] = node_id
+        except Exception:
+            logger.warning("注册页面拖放监听失败", exc_info=True)
+
+    window.events.loaded += _install_on_loaded
+
+
 def _cursor_snap_vk() -> Optional[int]:
     if sys.platform != "win32":
         return None
@@ -395,46 +440,20 @@ def run_ui_shell(
     host_api.attach_window(window)
 
     if port and token:
-        def _register_dnd():
+        def _forward_dropped(items):
             try:
-                body = None
-                for _ in range(12):
-                    if window.events.loaded.wait(timeout=5):
-                        body = window.dom.get_element("body")
-                        if body:
-                            break
-                if not body:
-                    return
+                from core.serve.cli_client import DaemonWsClient
 
-                def _on_body_drop(event):
-                    files = event.get("dataTransfer", {}).get("files", [])
-                    items = [
-                        {
-                            "name": f.get("name") or os.path.basename(f.get("pywebviewFullPath") or ""),
-                            "path": f.get("pywebviewFullPath"),
-                        }
-                        for f in files
-                        if f.get("pywebviewFullPath")
-                    ]
-                    if not items:
-                        return
-                    try:
-                        from core.serve.cli_client import DaemonWsClient
-
-                        cli = DaemonWsClient(port, token, host=host, client_kind="ui_shell_dnd")
-                        cli.connect(timeout=2.0)
-                        try:
-                            cli.call("push_dropped_paths", [items], timeout=3.0)
-                        finally:
-                            cli.close()
-                    except Exception:
-                        logger.debug("UI 壳转发拖放路径失败", exc_info=True)
-
-                body.on("drop", _on_body_drop)
+                cli = DaemonWsClient(port, token, host=host, client_kind="ui_shell_dnd")
+                cli.connect(timeout=2.0)
+                try:
+                    cli.call("push_dropped_paths", [items], timeout=3.0)
+                finally:
+                    cli.close()
             except Exception:
-                pass
+                logger.debug("UI 壳转发拖放路径失败", exc_info=True)
 
-        threading.Thread(target=_register_dnd, daemon=True, name="ui-shell-dnd").start()
+        register_drop_listener(window, _forward_dropped)
 
     from core.ui_shell_browser import start_ui_shell_browser_agent
 

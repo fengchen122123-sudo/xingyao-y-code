@@ -331,8 +331,8 @@ export function useAttachments() {
     const dropped = Array.from(files).filter(f => f.name);
     if (!dropped.length) return;
     const pendingKeys: string[] = [];
-    for (const f of dropped) {
-      const key = `__pending__${Date.now()}_${f.name}`;
+    dropped.forEach((f, idx) => {
+      const key = `__pending__${Date.now()}_${idx}_${f.name}`;
       pendingKeys.push(key);
       target.push({
         path: key,
@@ -341,7 +341,7 @@ export function useAttachments() {
         size: typeof f.size === 'number' ? f.size : null,
         loading: true,
       });
-    }
+    });
     const removePending = () => {
       for (let i = target.length - 1; i >= 0; i--) {
         if (pendingKeys.includes(target[i].path)) target.splice(i, 1);
@@ -398,15 +398,19 @@ export function useAttachments() {
     const removedNames = new Set(
       pendingKeys
         .filter(k => !target.some(a => a.path === k))
-        .map(k => k.replace(/^__pending__\d+_/, '')),
+        .map(k => k.replace(/^__pending__\d+_\d+_/, '')),
     );
     removePending();
     paths = paths.filter(p => !removedNames.has(baseName(p)));
     if (paths.length) {
       await addPaths(paths, target);
-    } else if (!removedNames.size) {
-      store.notifyChat('未获取到文件路径，请重试或改用「＋」按钮选择文件');
+      return;
     }
+    // 路径推送超时/缺失（如页面刷新后 pywebview 挂在 body 上的拖放监听丢失、
+    // 旧桥接无记录）时兜底：直接读取拖入 File 的内容上传落盘，仍把附件加到
+    // 输入框；上传失败由 uploadFiles 逐文件提示。
+    const remainingFiles = dropped.filter(f => !removedNames.has(f.name));
+    if (remainingFiles.length) await uploadFiles(remainingFiles, target);
   }
 
   // 必须用原生 addEventListener 注册 drop：pywebview 只拦截原生监听器的 drop 事件，
