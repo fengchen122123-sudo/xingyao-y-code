@@ -13966,6 +13966,115 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.exception("get_mcp_servers 失败")
             return []
 
+    def get_mcp_builtins(self) -> List[Dict[str, Any]]:
+        """返回内置 MCP 预设（Exa / Tavily / 元宝 / 基元律动）及安装状态，供星桥页内置服务区展示。"""
+        try:
+            from core.mcp_builtins import list_builtin_presets
+
+            installed: Dict[str, Dict[str, Any]] = {}
+            if self._mcp is not None:
+                try:
+                    raw = json.loads(self._mcp.list_servers() or "[]")
+                    if isinstance(raw, list):
+                        installed = {
+                            str(item.get("name")): item
+                            for item in raw
+                            if isinstance(item, dict)
+                        }
+                except Exception:
+                    logger.debug("读取 MCP 服务列表失败", exc_info=True)
+            result = []
+            for preset in list_builtin_presets():
+                server = installed.get(preset["id"]) or {}
+                result.append({
+                    "id": preset["id"],
+                    "title": preset.get("title", preset["id"]),
+                    "description": preset.get("description", ""),
+                    "quota_note": preset.get("quota_note", ""),
+                    "api_key_required": bool(preset.get("api_key_required")),
+                    # auto_key=True：启用时可自动从基元律动登录态/模型配置取 Key 并校验
+                    "auto_key": bool(preset.get("auto_key_source")),
+                    "api_key_label": preset.get("api_key_label", "API Key"),
+                    "api_key_hint": preset.get("api_key_hint", ""),
+                    "signup_url": preset.get("signup_url", ""),
+                    "installed": bool(server),
+                    "enabled": bool(server.get("enabled", False)) if server else False,
+                    "connected": bool(server.get("connected", False)) if server else False,
+                })
+            return result
+        except Exception:
+            logger.exception("get_mcp_builtins 失败")
+            return []
+
+    @staticmethod
+    def _builtin_need_key_response(preset: Dict[str, Any], key_status: str) -> Dict[str, Any]:
+        """构造内置服务缺少可用 API Key 时的提示响应（不写盘，交给前端弹输入框）。"""
+        if key_status == "invalid":
+            prefix = "API Key 无法使用（已失效或无权限），请重新填写"
+        elif key_status == "error":
+            prefix = "暂时无法校验 API Key（网络异常），请稍后重试或重新填写"
+        elif preset.get("auto_key_source"):
+            prefix = "未找到可用的 API Key（未登录基元律动账号或未绑定 Key），请填写 API Key"
+        else:
+            prefix = "该服务需要 API Key，请先注册并获取后再启用"
+        return {
+            "ok": False,
+            "need_key": True,
+            "key_status": key_status,
+            "signup_url": preset.get("signup_url", ""),
+            "api_key_hint": preset.get("api_key_hint", ""),
+            "msg": prefix,
+        }
+
+    def enable_mcp_builtin(
+        self, preset_id: str, api_key: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """启用一个内置 MCP 预设。
+
+        需要 API Key 的服务先解析 Key：未填写时尝试从基元律动登录态对应的模型
+        配置里自动取 Key 并校验（如基元律动工具预设）；缺失/失效/校验失败均不
+        写盘，返回 need_key + 注册链接提示，由用户自行注册或重新填写后再提交；
+        拿到可用 Key 后后台线程写入配置（headers 加密落盘）并重连。
+        """
+        if self._mcp is None:
+            return {"ok": False, "msg": "MCP 管理器不可用（依赖未安装）"}
+        try:
+            from core.mcp_builtins import get_builtin_preset, resolve_builtin_api_key
+        except Exception as e:
+            return {"ok": False, "msg": str(e)}
+        preset = get_builtin_preset(preset_id)
+        if preset is None:
+            return {"ok": False, "msg": f"未知的内置 MCP 服务: {preset_id}"}
+        key = str(api_key or "").strip()
+        try:
+            resolved, key_status = resolve_builtin_api_key(preset, key or None)
+        except ValueError as error:
+            response = self._builtin_need_key_response(preset, "invalid")
+            response["msg"] = str(error)
+            response["need_key"] = bool(preset.get("api_key_required"))
+            return response
+        if preset.get("api_key_required") and not resolved:
+            return self._builtin_need_key_response(preset, key_status)
+
+        def _job():
+            try:
+                ok, msg = self._mcp.install_builtin_server(preset["id"], resolved or None)
+            except Exception as e:
+                ok, msg = False, str(e)
+            time.sleep(1.5)
+            self.emit_event("mcp_status", {"mcps": self._build_mcp_list(), "ok": ok, "msg": msg})
+
+        try:
+            threading.Thread(target=_job, daemon=True, name="gui-mcp-builtin").start()
+            return {
+                "ok": True,
+                "msg": f"正在启用 {preset.get('title', preset['id'])}，连接完成后会自动刷新状态",
+                "mcps": self._build_mcp_list(),
+            }
+        except Exception as e:
+            logger.exception("enable_mcp_builtin 失败")
+            return {"ok": False, "msg": str(e)}
+
     def toggle_mcp_server(self, name: str, enabled: bool) -> Dict[str, Any]:
         """切换 MCP 服务开关：配置写入后的重连放到后台线程，避免阻塞界面。"""
         if self._mcp is None:
@@ -13997,30 +14106,48 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         args: Any,
         env: Optional[Dict[str, str]] = None,
         enabled: bool = True,
+        url: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """添加自定义 MCP 服务：先做基础字段校验，写盘与重连放后台线程避免阻塞界面。
 
-        命令白名单、危险 env 键等安全校验由 mcp_manager.add_server 强制执行，
-        这里只做 GUI 表单层面的类型/空值校验。"""
+        本地 stdio 服务填 command+args（可带 env）；远程 streamable-HTTP 服务填 url
+        （可带 headers）。命令白名单、危险 env 键、URL 协议等安全校验由
+        mcp_manager.add_server 强制执行，这里只做 GUI 表单层面的类型/空值校验。"""
         if self._mcp is None:
             return {"ok": False, "msg": "MCP 管理器不可用（依赖未安装）"}
         name = str(name or "").strip()
         command = str(command or "").strip()
+        url_text = str(url or "").strip()
+        is_remote = bool(url_text)
         if not name:
             return {"ok": False, "msg": "服务名不能为空"}
-        if not command:
+        if not is_remote and not command:
             return {"ok": False, "msg": "启动命令不能为空"}
         if not isinstance(args, list):
             return {"ok": False, "msg": "args 必须是数组"}
         if env is not None and not isinstance(env, dict):
             return {"ok": False, "msg": "env 必须是对象"}
+        if headers is not None and not isinstance(headers, dict):
+            return {"ok": False, "msg": "headers 必须是对象"}
         clean_args = [str(a) for a in args]
         clean_env = {str(k): str(v) for k, v in (env or {}).items()} or None
+        clean_headers = {str(k): str(v) for k, v in (headers or {}).items()} or None
 
         def _job():
             try:
+                extra: Dict[str, Any] = {}
+                if is_remote:
+                    extra["url"] = url_text
+                if clean_headers:
+                    extra["headers"] = clean_headers
                 ok, msg = self._mcp.add_server(
-                    name, command, clean_args, env=clean_env, enabled=bool(enabled)
+                    name,
+                    command or None,
+                    clean_args,
+                    env=clean_env,
+                    enabled=bool(enabled),
+                    **extra,
                 )
             except Exception as e:
                 ok, msg = False, str(e)

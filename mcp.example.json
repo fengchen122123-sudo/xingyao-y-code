@@ -57,6 +57,11 @@
             "args": ["-y", "wigolo"],
             "comment": "wigolo 本地优先免费搜索，需 1.5GB 磁盘空间。"
         },
+        "exa": {
+            "enabled": false,
+            "url": "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa",
+            "comment": "远程 streamable-HTTP MCP（免 Key 可试用）。远程服务只需 url，鉴权头放 headers（值写盘时自动加密）；仅支持 https，本机 localhost 可 http。"
+        },
         "sequential-thinking": {
             "enabled": false,
             "command": "npx",

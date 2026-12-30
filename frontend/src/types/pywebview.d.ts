@@ -651,6 +651,23 @@ export interface McpInfo {
   last_error?: string | null;
 }
 
+// 内置 MCP 预设（Exa / Tavily / 腾讯元宝）：随版本内置，需要 Key 的服务由用户自行注册获取
+export interface McpBuiltinInfo {
+  id: string;
+  title: string;
+  description: string;
+  quota_note: string;
+  api_key_required: boolean;
+  // true：启用时可自动从基元律动登录态对应的模型配置取 Key 并校验
+  auto_key?: boolean;
+  api_key_label: string;
+  api_key_hint: string;
+  signup_url: string;
+  installed?: boolean;
+  enabled?: boolean;
+  connected?: boolean;
+}
+
 // 斜杠命令清单（后端 core/slash_commands 注册表的只读投影，供输入补全使用）
 export interface SlashCommandInfo {
   name: string;
@@ -2139,6 +2156,8 @@ export interface PyWebViewAPI {
   delete_hook(sourcePath: string, digest: string): Promise<{ ok: boolean; msg?: string; hooks?: HookInfo[]; workdir?: string }>;
   set_hook_disabled(sourcePath: string, digest: string, disabled: boolean): Promise<{ ok: boolean; msg?: string; hooks?: HookInfo[]; workdir?: string }>;
   get_mcp_servers(): Promise<McpInfo[]>;
+  get_mcp_builtins(): Promise<McpBuiltinInfo[]>;
+  enable_mcp_builtin(presetId: string, apiKey?: string): Promise<any>;
   // 只读：返回全部内置斜杠命令的元数据（无副作用，异常时回 {ok:false,msg}）
   list_slash_commands(): Promise<{ ok: boolean; commands?: SlashCommandInfo[]; msg?: string }>;
   get_goal_state(sessionName?: string): Promise<{ ok: boolean; state?: GoalStateInfo | null; msg?: string }>;
@@ -2146,7 +2165,7 @@ export interface PyWebViewAPI {
   goal_resume(sessionName?: string): Promise<{ ok: boolean; msg?: string }>;
   goal_confirm(sessionName?: string): Promise<{ ok: boolean; msg?: string }>;
   toggle_mcp_server(name: string, enabled: boolean): Promise<any>;
-  add_mcp_server(name: string, command: string, args: string[], env?: Record<string, string>, enabled?: boolean): Promise<any>;
+  add_mcp_server(name: string, command: string, args: string[], env?: Record<string, string>, enabled?: boolean, url?: string, headers?: Record<string, string>): Promise<any>;
   remove_mcp_server(name: string): Promise<any>;
   reconnect_mcp(): Promise<any>;
 

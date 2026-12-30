@@ -30,6 +30,8 @@ DEFAULT_CONTEXT_WINDOW = 128000
 API_KEY_NAME = "星瑶Code"
 
 _REQUEST_TIMEOUT = 20.0
+# MCP 启用时校验 Key 的探测超时：短于常规请求，避免点「启用」后界面长时间等待
+_KEY_PROBE_TIMEOUT = 8.0
 _TERMS_CACHE_TTL = 30 * 60
 # 会话健康检查结果缓存时长：对话入口每轮都会问一次，60 秒内复用上次结论，
 # 避免每发一条消息都打一次 /api/auth/me。
@@ -1513,8 +1515,10 @@ def _models_url(base_url: str) -> str:
     return base + "/v1/models"
 
 
-def _verify_api_key(base_url: str, api_key: str) -> bool:
-    """用 GET {base_url}/models 验证 Key 是否可用；任何异常都视为不可用。"""
+def _probe_api_key_status(
+    base_url: str, api_key: str, timeout: float = _REQUEST_TIMEOUT
+) -> str:
+    """用 GET {base_url}/models 探测 Key：返回 ok / invalid（401/403）/ error（其它）。"""
     url = _models_url(base_url)
     headers = {
         "accept": "application/json",
@@ -1528,11 +1532,48 @@ def _verify_api_key(base_url: str, api_key: str) -> bool:
         pass
     try:
         response = _get_client().request(
-            "GET", url, headers=headers, timeout=_REQUEST_TIMEOUT
+            "GET", url, headers=headers, timeout=timeout
         )
     except Exception:
-        return False
-    return int(getattr(response, "status_code", 0) or 0) == 200
+        return "error"
+    status = int(getattr(response, "status_code", 0) or 0)
+    if status == 200:
+        return "ok"
+    if status in (401, 403):
+        return "invalid"
+    return "error"
+
+
+def _verify_api_key(base_url: str, api_key: str) -> bool:
+    """用 GET {base_url}/models 验证 Key 是否可用；任何异常都视为不可用。"""
+    return _probe_api_key_status(base_url, api_key) == "ok"
+
+
+def api_key_status(api_key: str) -> str:
+    """校验基元律动 API Key 可用性：返回 "ok" / "invalid" / "error"。
+
+    探测用免费的 GET /v1/models，不消耗调用额度；401/403 判为失效，
+    网络异常等其它失败归为 error，避免把网络抖动误报成 Key 无效。
+    """
+    key = str(api_key or "").strip()
+    if not key:
+        return "invalid"
+    return _probe_api_key_status(API_BASE_URL, key, timeout=_KEY_PROBE_TIMEOUT)
+
+
+def current_api_key() -> str:
+    """读取本地模型配置里基元律动厂商绑定的 API Key（明文）；没有则返回空串。"""
+    try:
+        providers = _load_providers()
+    except Exception:
+        return ""
+    for provider in providers:
+        if not _is_tokenrhythm_provider(provider):
+            continue
+        key = _existing_key(provider)
+        if key:
+            return key
+    return ""
 
 
 def _extract_plain_key(data: Any) -> str:

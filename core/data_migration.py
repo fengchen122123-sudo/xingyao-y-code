@@ -1446,11 +1446,13 @@ def _collect_protected_secrets(data_root: Path) -> list[tuple[str, str]]:
                 for sname, sdata in servers.items():
                     if not isinstance(sdata, dict):
                         continue
-                    env_map = sdata.get("env")
-                    if isinstance(env_map, dict):
-                        for ek, ev in env_map.items():
+                    for field in ("env", "headers"):
+                        secret_map = sdata.get(field)
+                        if not isinstance(secret_map, dict):
+                            continue
+                        for ek, ev in secret_map.items():
                             if isinstance(ev, str) and ev.startswith(("dpapi:", "keyring:", "local:")):
-                                found.append((f"mcp.{sname}.env.{ek}", ev))
+                                found.append((f"mcp.{sname}.{field}.{ek}", ev))
     return found
 
 

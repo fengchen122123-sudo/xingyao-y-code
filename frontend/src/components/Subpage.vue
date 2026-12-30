@@ -80,16 +80,55 @@
          <div v-if="addForm.show" class="mcp-add-form">
            <div class="maf-row">
              <input v-model="addForm.name" placeholder="服务名（如 filesystem）" style="width:180px" />
-             <input v-model="addForm.command" placeholder="启动命令：npx / node / python" style="width:200px" />
-             <input v-model="addForm.args" placeholder="参数，空格分隔（如 -y @modelcontextprotocol/server-filesystem）" style="flex:1;min-width:220px" />
+             <select v-model="addForm.mode" class="maf-mode" data-test="mcp-add-mode" title="接入方式">
+               <option value="stdio">本地 stdio</option>
+               <option value="http">远程 HTTP</option>
+             </select>
+             <template v-if="addForm.mode === 'stdio'">
+               <input v-model="addForm.command" placeholder="启动命令：npx / node / python" style="width:200px" />
+               <input v-model="addForm.args" placeholder="参数，空格分隔（如 -y @modelcontextprotocol/server-filesystem）" style="flex:1;min-width:220px" />
+             </template>
+             <input v-else v-model="addForm.url" data-test="mcp-add-url" placeholder="远程 MCP 地址，如 https://mcp.exa.ai/mcp?tools=web_search_exa" style="flex:1;min-width:260px" />
            </div>
-           <div class="maf-hint">启动命令仅支持 npx / node / python 裸名，不能填路径；其他 CLI 类服务可用 node 启动它的入口脚本。</div>
-           <textarea v-model="addForm.env" class="maf-env" rows="3" placeholder="环境变量（可选），每行一个 KEY=VALUE，如：&#10;API_KEY=sk-xxx"></textarea>
+           <div v-if="addForm.mode === 'stdio'" class="maf-hint">启动命令仅支持 npx / node / python 裸名，不能填路径；其他 CLI 类服务可用 node 启动它的入口脚本。</div>
+           <textarea v-if="addForm.mode === 'stdio'" v-model="addForm.env" class="maf-env" rows="3" placeholder="环境变量（可选），每行一个 KEY=VALUE，如：&#10;API_KEY=sk-xxx"></textarea>
+           <template v-else>
+             <div class="maf-hint">仅支持 https（本机 localhost 可 http）；请求头值写入 mcp.json 前会自动加密。</div>
+             <textarea v-model="addForm.headers" class="maf-env" data-test="mcp-add-headers" rows="3" placeholder="请求头（可选），每行一个 KEY: VALUE，如：&#10;Authorization: Bearer sk-xxx"></textarea>
+           </template>
            <div class="maf-row maf-actions">
              <label class="maf-check"><input type="checkbox" v-model="addForm.enabled" /> 添加后立即启用</label>
              <span style="flex:1"></span>
              <button class="chip-btn" @click="addForm.show = false">取消</button>
              <button class="chip-btn maf-confirm" @click="submitAddMcp">添加</button>
+           </div>
+         </div>
+         <div v-if="builtinCards.length" class="mcp-builtin-block" data-test="mcp-builtin-block">
+           <div class="mcp-builtin-head">
+             内置 MCP 服务
+             <span class="mcp-builtin-hint" data-test="mcp-builtin-default-off">默认关闭 · 需手动启用后才会连接</span>
+           </div>
+           <div
+             v-for="b in builtinCards"
+             :key="b.id"
+             class="mcp-builtin-card"
+             :data-test="`mcp-builtin-${b.id}`"
+           >
+             <div class="mcp-builtin-info">
+               <div class="row-name">{{ b.title }}</div>
+               <div class="mcp-builtin-desc">{{ b.description }}</div>
+               <div class="mcp-builtin-quota">{{ b.quota_note }}</div>
+             </div>
+             <div class="mcp-builtin-side">
+               <span v-if="b.connected" class="mcp-builtin-state ok">已启用</span>
+               <span v-else-if="b.installed" class="mcp-builtin-state wait">已添加 · 未连接</span>
+               <button
+                 v-else
+                 class="chip-btn"
+                 :data-test="`mcp-builtin-enable-${b.id}`"
+                 @click="onEnableBuiltin(b)"
+               >启用</button>
+             </div>
            </div>
          </div>
         <div v-if="store.mcps.length === 0" class="sub-empty">暂无已配置的 MCP 服务</div>
@@ -289,15 +328,82 @@
     </div>
 
   </div>
+
+  <Teleport to="body">
+    <div
+      v-if="keyDialog"
+      class="mcp-key-mask"
+      data-test="mcp-key-dialog-mask"
+      @click.self="closeKeyDialog"
+    >
+      <div
+        class="mcp-key-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mcp-key-dialog-title"
+        tabindex="-1"
+        data-test="mcp-key-dialog"
+        @keydown.esc.stop="closeKeyDialog"
+      >
+        <div class="mcp-key-head">
+          <h3 id="mcp-key-dialog-title" class="mcp-key-title">{{ keyDialog.title }}</h3>
+          <button
+            type="button"
+            class="mcp-key-close"
+            aria-label="关闭"
+            data-test="mcp-key-dialog-close"
+            @click="closeKeyDialog"
+          ><AppIcon name="x" :size="14" /></button>
+        </div>
+        <p v-if="keyDialog.message" class="mcp-key-msg" data-test="mcp-key-dialog-msg">{{ keyDialog.message }}</p>
+        <p class="mcp-key-hint">{{ keyDialog.hint }}</p>
+        <input
+          ref="keyDialogInput"
+          v-model="keyDialog.apiKey"
+          type="password"
+          class="mcp-key-input"
+          data-test="mcp-key-dialog-input"
+          :placeholder="keyDialog.placeholder"
+          autocomplete="off"
+          spellcheck="false"
+          @keyup.enter="submitKeyDialog"
+        />
+        <div v-if="keyDialog.signupUrl" class="mcp-key-signup">
+          <button
+            type="button"
+            class="chip-btn"
+            data-test="mcp-key-dialog-signup"
+            @click="store.openExternalUrl(keyDialog.signupUrl)"
+          >去注册 / 获取 API Key</button>
+          <span class="mcp-key-url">{{ keyDialog.signupUrl }}</span>
+        </div>
+        <div class="mcp-key-foot">
+          <button
+            type="button"
+            class="chip-btn"
+            data-test="mcp-key-dialog-cancel"
+            @click="closeKeyDialog"
+          >取消</button>
+          <button
+            type="button"
+            class="chip-btn maf-confirm"
+            data-test="mcp-key-dialog-confirm"
+            :disabled="keyDialog.busy"
+            @click="submitKeyDialog"
+          >{{ keyDialog.busy ? '校验中…' : '确认启用' }}</button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 import AppIcon from './AppIcon.vue';
 import AutomationPane from './AutomationPane.vue';
 import WorkflowPane from './WorkflowPane.vue';
 import { useAppStore, type SubpageType } from '../stores/appStore';
-import type { SkillInfo, McpInfo, ModelInfo, PluginInfo } from '../types/pywebview';
+import type { SkillInfo, McpInfo, McpBuiltinInfo, ModelInfo, PluginInfo } from '../types/pywebview';
 import { parseModelTestError } from '../utils/errorParser';
 
 const props = defineProps<{
@@ -425,37 +531,160 @@ function mcpErrorText(m: McpInfo): string {
 
 const addForm = reactive({
   show: false,
+  mode: 'stdio' as 'stdio' | 'http',
   name: '',
   command: 'npx',
   args: '',
   env: '',
+  url: '',
+  headers: '',
   enabled: true,
 });
 
-function submitAddMcp() {
-  const name = addForm.name.trim();
-  const command = addForm.command.trim();
-  if (!name || !command) {
-    store.notifyModal('表单校验', '请填写服务名和启动命令');
+// 内置 MCP 服务（Exa / Tavily / 腾讯元宝 / 基元律动）：元数据来自后端预设目录，安装/连接状态
+// 由 store.mcps 派生，mcp_status 事件刷新 mcps 后这里自动同步
+type BuiltinCard = McpBuiltinInfo & { installed: boolean; connected: boolean };
+
+const builtinCards = computed<BuiltinCard[]>(() =>
+  store.mcpBuiltins.map((b) => {
+    const server = store.mcps.find((m) => m.name === b.id);
+    return { ...b, installed: !!server, connected: !!server?.connected };
+  }),
+);
+
+type BuiltinKeyDialog = {
+  id: string;
+  title: string;
+  apiKey: string;
+  hint: string;
+  placeholder: string;
+  signupUrl: string;
+  message?: string;
+  busy?: boolean;
+};
+
+const keyDialog = ref<BuiltinKeyDialog | null>(null);
+const keyDialogInput = ref<HTMLInputElement | null>(null);
+
+function openKeyDialog(b: BuiltinCard, message = '') {
+  keyDialog.value = {
+    id: b.id,
+    title: `启用「${b.title}」需要 API Key`,
+    apiKey: '',
+    hint: b.api_key_hint || '',
+    placeholder: b.api_key_label || 'API Key',
+    signupUrl: b.signup_url || '',
+    message,
+    busy: false,
+  };
+  void nextTick(() => {
+    keyDialogInput.value?.focus();
+  });
+}
+
+function closeKeyDialog() {
+  keyDialog.value = null;
+}
+
+async function onEnableBuiltin(b: BuiltinCard) {
+  // 需要 API Key / 注册且不能自动取 Key 的服务：弹出填写 Key 对话框
+  // （获取 Key 指引 + 注册链接 + 输入框），由用户自行注册获取后再提交，绝不在包内预置任何密钥
+  if (b.api_key_required && !b.auto_key) {
+    openKeyDialog(b);
     return;
   }
-  const args = addForm.args.split(/\s+/).filter(Boolean);
-  const env: Record<string, string> = {};
-  for (const line of addForm.env.split('\n')) {
+  // auto_key 预设（基元律动）：先让后端从模型配置取 Key 并校验，不可用再弹对话框
+  const res = await store.enableMcpBuiltin(b.id);
+  if (res && !res.ok && res.need_key) {
+    openKeyDialog(b, res.msg || '');
+  }
+}
+
+async function submitKeyDialog() {
+  const dialog = keyDialog.value;
+  if (!dialog || dialog.busy) return;
+  const key = dialog.apiKey.trim();
+  if (!key) {
+    dialog.message = '请先填写 API Key';
+    return;
+  }
+  dialog.busy = true;
+  const res = await store.enableMcpBuiltin(dialog.id, key);
+  const current = keyDialog.value;
+  if (!current || current.id !== dialog.id) return; // 等待期间对话框已关闭/切换
+  if (res && !res.ok && res.need_key) {
+    // Key 校验不通过：保留对话框并展示原因，让用户重新填写
+    current.message = res.msg || 'API Key 无法使用，请重新填写';
+    current.busy = false;
+    return;
+  }
+  keyDialog.value = null;
+}
+
+function parseMcpHeaderLines(text: string): Record<string, string> | null {
+  const headers: Record<string, string> = {};
+  for (const line of text.split('\n')) {
     const t = line.trim();
     if (!t) continue;
-    const eq = t.indexOf('=');
-    if (eq <= 0) {
-      store.notifyModal('表单校验', '环境变量格式应为 KEY=VALUE: ' + t);
+    const idx = t.indexOf(':');
+    if (idx <= 0) return null;
+    headers[t.slice(0, idx).trim()] = t.slice(idx + 1).trim();
+  }
+  return headers;
+}
+
+function submitAddMcp() {
+  const name = addForm.name.trim();
+  if (!name) {
+    store.notifyModal('表单校验', '请填写服务名');
+    return;
+  }
+  if (addForm.mode === 'http') {
+    const url = addForm.url.trim();
+    if (!url) {
+      store.notifyModal('表单校验', '请填写远程 MCP 地址');
       return;
     }
-    env[t.slice(0, eq).trim()] = t.slice(eq + 1).trim();
+    const headers = parseMcpHeaderLines(addForm.headers);
+    if (headers === null) {
+      store.notifyModal('表单校验', '请求头格式应为 KEY: VALUE');
+      return;
+    }
+    store.addMcpServer(
+      name,
+      '',
+      [],
+      undefined,
+      addForm.enabled,
+      url,
+      Object.keys(headers).length ? headers : undefined,
+    );
+  } else {
+    const command = addForm.command.trim();
+    if (!command) {
+      store.notifyModal('表单校验', '请填写启动命令');
+      return;
+    }
+    const args = addForm.args.split(/\s+/).filter(Boolean);
+    const env: Record<string, string> = {};
+    for (const line of addForm.env.split('\n')) {
+      const t = line.trim();
+      if (!t) continue;
+      const eq = t.indexOf('=');
+      if (eq <= 0) {
+        store.notifyModal('表单校验', '环境变量格式应为 KEY=VALUE: ' + t);
+        return;
+      }
+      env[t.slice(0, eq).trim()] = t.slice(eq + 1).trim();
+    }
+    store.addMcpServer(name, command, args, Object.keys(env).length ? env : undefined, addForm.enabled);
   }
-  store.addMcpServer(name, command, args, Object.keys(env).length ? env : undefined, addForm.enabled);
   addForm.show = false;
   addForm.name = '';
   addForm.args = '';
   addForm.env = '';
+  addForm.url = '';
+  addForm.headers = '';
 }
 
 function mcpStatusClass(m: McpInfo) {
@@ -515,6 +744,7 @@ watch(
     if (!visible) return;
     if (type === 'mcp') {
       store.refreshMcpServers();
+      store.refreshMcpBuiltins();
     } else if (type === 'plugins') {
       store.refreshPlugins();
     } else if (type === 'automations' || type === 'workflows') {
@@ -896,7 +1126,8 @@ async function testModelRow(m: ModelInfo) {
   gap: 8px;
   margin-bottom: 8px;
 }
-.mcp-add-form input {
+.mcp-add-form input,
+.mcp-add-form select {
   background: var(--bg2);
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -906,8 +1137,12 @@ async function testModelRow(m: ModelInfo) {
   outline: none;
 }
 .mcp-add-form input:focus,
+.mcp-add-form select:focus,
 .maf-env:focus {
   border-color: var(--accent);
+}
+.maf-mode {
+  min-width: 108px;
 }
 .maf-env {
   width: 100%;
@@ -944,6 +1179,154 @@ async function testModelRow(m: ModelInfo) {
   border-color: var(--accent);
   color: var(--accent);
   background: var(--accent-soft);
+}
+
+.mcp-builtin-block {
+  max-width: 960px;
+  margin: 0 auto 12px;
+}
+.mcp-builtin-head {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+.mcp-builtin-hint {
+  margin-left: 6px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+.mcp-builtin-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg1);
+  margin-bottom: 8px;
+}
+.mcp-builtin-info {
+  flex: 1;
+  min-width: 220px;
+}
+.mcp-builtin-desc {
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+.mcp-builtin-quota {
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+.mcp-builtin-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mcp-builtin-state {
+  font-size: 12px;
+}
+.mcp-builtin-state.ok {
+  color: var(--green);
+}
+.mcp-builtin-state.wait {
+  color: var(--orange);
+}
+.mcp-key-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 5500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--xy-modal-mask, rgba(0, 0, 0, 0.36));
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.mcp-key-dialog {
+  width: min(480px, calc(100vw - 32px));
+  background: var(--xy-card, var(--bg1));
+  border: 1px solid var(--xy-border-strong, var(--border));
+  border-radius: 16px;
+  box-shadow: var(--xy-shadow-pop, 0 16px 40px rgba(0, 0, 0, 0.32));
+  padding: 18px 20px 16px;
+  color: var(--xy-text, var(--text));
+  outline: none;
+}
+.mcp-key-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mcp-key-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.mcp-key-close {
+  width: 26px;
+  height: 26px;
+  margin: -2px -6px 0 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.mcp-key-close:hover {
+  background: var(--bg3);
+  color: var(--text);
+}
+.mcp-key-msg {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--orange);
+}
+.mcp-key-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+.mcp-key-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 12px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+.mcp-key-input:focus {
+  border-color: var(--accent);
+}
+.mcp-key-signup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.mcp-key-url {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  word-break: break-all;
+}
+.mcp-key-foot {
+  margin-top: 16px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .switch {

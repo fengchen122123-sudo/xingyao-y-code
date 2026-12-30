@@ -1212,23 +1212,33 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
             name="mcp_add_server",
             description=(
                 "新增一个 MCP server 配置并立即重连生效。用于让 AI 帮用户配置 MCP（如 Firecrawl、wigolo 等）。"
-                "会写入 ~/.ycode/mcp.json 并触发重连。若已存在同名 server 会失败，需先调用 mcp_remove_server。"
+                "本地 stdio 服务填 command+args（可带 env）；远程 streamable-HTTP 服务填 url（可带 headers），"
+                "两者二选一。会写入 ~/.ycode/mcp.json 并触发重连（env/headers 值加密落盘）。"
+                "若已存在同名 server 会失败，需先调用 mcp_remove_server。"
             ),
             input_schema=_schema({
                 "name": {"type": "string", "description": "server 名称（用作工具名前缀，如 'firecrawl'）"},
-                "command": {"type": "string", "description": "启动命令，通常为 'npx'"},
+                "command": {"type": "string", "description": "本地服务启动命令，通常为 'npx'；远程 HTTP 服务不需要"},
                 "args": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "命令参数数组，如 ['-y', 'firecrawl-mcp']",
+                    "description": "命令参数数组，如 ['-y', 'firecrawl-mcp']；远程 HTTP 服务不需要",
                 },
                 "env": {
                     "type": "object",
                     "description": "环境变量字典（可选），如 {\"FIRECRAWL_API_KEY\": \"fc-xxx\"}",
                 },
+                "url": {
+                    "type": "string",
+                    "description": "远程 streamable-HTTP MCP 地址（与 command 二选一），如 https://mcp.exa.ai/mcp?tools=web_search_exa",
+                },
+                "headers": {
+                    "type": "object",
+                    "description": "远程 MCP 的 HTTP 请求头（可选），如 {\"Authorization\": \"Bearer sk-xxx\"}，写盘前加密",
+                },
                 "enabled": {"type": "boolean", "default": True},
-            }, ["name", "command", "args"]),
-            execute=lambda name, command, args, env=None, enabled=True: _mcp_add_server_wrapper(name, command, args, env, enabled),
+            }, ["name"]),
+            execute=lambda name, command=None, args=None, env=None, enabled=True, url=None, headers=None: _mcp_add_server_wrapper(name, command, args, env, enabled, url, headers),
             requires_permission=True,
             parallel_safe=False,
             activity_description="新增 MCP server",
@@ -1268,8 +1278,8 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
         ToolSpec(
             name="mcp_list_servers",
             description=(
-                "列出所有已配置的 MCP server（含 enabled/command/args/env/connected 字段）。"
-                "env 中的 API Key 会做掩码处理（前4位+****+后4位），避免敏感信息泄露。"
+                "列出所有已配置的 MCP server（含 enabled/transport/command/args/env/url/headers/connected 字段）。"
+                "env/headers 中的 API Key 与 url 查询串密钥会做掩码处理，避免敏感信息泄露。"
                 "用于 AI 在配置前查看现状。"
             ),
             input_schema=_schema({}),
@@ -1918,9 +1928,11 @@ def _apply_managed_tool_filter(registry: ToolRegistry) -> None:
         _LOGGER.warning("受管策略已禁用工具: %s", ", ".join(sorted(removed)))
 
 
-def _mcp_add_server_wrapper(name, command, args, env, enabled):
+def _mcp_add_server_wrapper(name, command=None, args=None, env=None, enabled=True, url=None, headers=None):
     from core.mcp_client import mcp_manager
-    ok, msg = mcp_manager.add_server(name, command, args, env, enabled)
+    ok, msg = mcp_manager.add_server(
+        name, command, args, env, enabled, url=url, headers=headers
+    )
     return ToolResult(content=msg, is_error=not ok)
 
 

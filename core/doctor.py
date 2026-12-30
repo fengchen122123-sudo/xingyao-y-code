@@ -241,23 +241,28 @@ def check_mcp() -> CheckResult:
     if not isinstance(servers, dict) or not servers:
         return CheckResult("MCP 服务", STATUS_OK, "未配置 MCP 服务")
 
-    from core.mcp_client import _validate_mcp_launch
+    from core.mcp_client import _validate_mcp_launch, _validate_mcp_remote
 
     problems = []
     for name, conf in servers.items():
         if not isinstance(conf, dict):
             problems.append(f"{name}: 配置必须是对象")
             continue
-        launch_ok, launch_error = _validate_mcp_launch(conf.get("command"), conf.get("env"))
-        if not launch_ok:
-            problems.append(f"{name}: {launch_error}")
+        url = conf.get("url")
+        if isinstance(url, str) and url.strip():
+            ok, error = _validate_mcp_remote(url, conf.get("headers"))
+        else:
+            ok, error = _validate_mcp_launch(conf.get("command"), conf.get("env"))
+        if not ok:
+            problems.append(f"{name}: {error}")
     if problems:
         preview = "；".join(problems[:3])
         return CheckResult(
             "MCP 服务",
             STATUS_FAIL,
             f"{len(problems)}/{len(servers)} 个 MCP 服务不符合启动安全规则：{preview}",
-            "启动命令仅允许 npx / node / python 系列；env 不得含危险变量；详见 /mcp",
+            "启动命令仅允许 npx / node / python 系列；远程服务仅允许 https（本机可 http）；"
+            "env/headers 不得含危险内容；详见 /mcp",
         )
     return CheckResult("MCP 服务", STATUS_OK, f"{len(servers)} 个 MCP 服务启动参数合法")
 

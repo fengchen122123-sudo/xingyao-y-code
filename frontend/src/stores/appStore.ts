@@ -16,6 +16,7 @@ import type {
   ArchiveBatchResult,
   SkillInfo,
   McpInfo,
+  McpBuiltinInfo,
   PluginInfo,
   HookInfo,
   FileNode,
@@ -1019,6 +1020,8 @@ export const useAppStore = defineStore('app', {
     // 显示"加载中"而不是"暂无可用技能"，避免误导用户
     skillsLoading: false,
     mcps: [] as McpInfo[],
+    // 内置 MCP 预设（Exa / Tavily / 腾讯元宝）：随版本内置，需 Key 的服务启用时提示注册获取
+    mcpBuiltins: [] as McpBuiltinInfo[],
     plugins: [] as PluginInfo[],
     // 斜杠命令清单（后端注册表只读投影）：输入框 "/" 补全的候选源之一。
     // 默认空数组：接口不可用/加载失败时补全面板退化为「技能 + MCP」两路，不报错
@@ -8024,11 +8027,19 @@ navItems: [] as Array<{ id: number; preview: string }>,
       }
     },
 
-    async addMcpServer(name: string, command: string, args: string[], env?: Record<string, string>, enabled = true) {
+    async addMcpServer(
+      name: string,
+      command: string,
+      args: string[],
+      env?: Record<string, string>,
+      enabled = true,
+      url?: string,
+      headers?: Record<string, string>,
+    ) {
       const api = this._api();
       if (!api) return;
       try {
-        const res = await api.add_mcp_server(name, command, args, env, enabled);
+        const res = await api.add_mcp_server(name, command, args, env, enabled, url, headers);
         if (res && res.ok) {
           this.mcps = res.mcps || this.mcps;
           this.notifyModal('MCP 服务', res.msg || '已提交添加');
@@ -8542,6 +8553,37 @@ navItems: [] as Array<{ id: number; preview: string }>,
         if (list) this.mcps = list;
       } catch (err) {
         console.error('刷新 MCP 列表失败:', err);
+      }
+    },
+
+    async refreshMcpBuiltins() {
+      const api = window.pywebview && window.pywebview.api;
+      if (!api || typeof api.get_mcp_builtins !== 'function') return;
+      try {
+        const list = await api.get_mcp_builtins();
+        if (Array.isArray(list)) this.mcpBuiltins = list;
+      } catch (err) {
+        console.error('刷新内置 MCP 列表失败:', err);
+      }
+    },
+
+    async enableMcpBuiltin(id: string, apiKey?: string) {
+      const api = this._api();
+      if (!api) return null;
+      try {
+        const res = await api.enable_mcp_builtin(id, apiKey);
+        if (res && res.ok) {
+          this.mcps = res.mcps || this.mcps;
+          this.notifyModal('MCP 服务', res.msg || '正在启用');
+        } else if (!(res && res.need_key)) {
+          // need_key 由星桥页内置服务区展开输入框提示，不弹全局弹窗
+          this.notifyModal('MCP 服务', res && res.msg ? res.msg : '启用失败');
+        }
+        return res;
+      } catch (err) {
+        this.connected = false;
+        this.notifyModal('MCP 服务', '启用内置 MCP 失败: ' + err);
+        return null;
       }
     },
 

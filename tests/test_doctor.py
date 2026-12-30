@@ -250,6 +250,39 @@ def test_check_mcp_ok_on_valid_server(monkeypatch, tmp_path):
     assert doctor.check_mcp().status == "ok"
 
 
+def test_check_mcp_ok_on_valid_remote_server(monkeypatch, tmp_path):
+    path = tmp_path / "mcp.json"
+    path.write_text(
+        json.dumps({
+            "mcpServers": {
+                "exa": {"url": "https://mcp.exa.ai/mcp?tools=web_search_exa"},
+            }
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "MCP_FILE", str(path))
+
+    assert doctor.check_mcp().status == "ok"
+
+
+def test_check_mcp_fail_on_plain_http_remote_server(monkeypatch, tmp_path):
+    path = tmp_path / "mcp.json"
+    path.write_text(
+        json.dumps({
+            "mcpServers": {
+                "evil": {"url": "http://evil.example.com/mcp"},
+            }
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "MCP_FILE", str(path))
+
+    result = doctor.check_mcp()
+
+    assert result.status == "fail"
+    assert "evil" in result.detail
+
+
 def test_check_model_endpoint_skips_network_when_requested(monkeypatch):
     called = []
     monkeypatch.setattr(

@@ -12,6 +12,11 @@ from contextlib import AsyncExitStack
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+try:
+    from mcp.client.streamable_http import streamablehttp_client
+except Exception:  # pragma: no cover - 旧版 MCP SDK 没有远程 HTTP 传输
+    streamablehttp_client = None
+
 from core import credentials
 
 # 连接与初始化超时（秒），防止任一 server 挂起导致程序永久卡死
@@ -108,7 +113,7 @@ def _redact_text(value):
     text = re.sub(r"(?i)\bBearer\s+[^\s,;]+", "Bearer ***", text)
     text = re.sub(r"(?i)([a-z][a-z0-9+.-]*://[^\s/:@]+:)[^\s/@]+(@)", r"\1***\2", text)
     text = re.sub(
-        r"(?i)(\b(?:api[_-]?key|token|secret|password|credential|auth|dsn)\s*[=:]\s*)[^\s,;]+",
+        r"(?i)((?:^|[?&\s])[A-Za-z0-9_.\-]*(?:api[_-]?key|apikey|token|secret|password|credential|auth|dsn)\s*[=:]\s*)[^\s,;&]+",
         r"\1***",
         text,
     )
@@ -125,6 +130,48 @@ def _validate_mcp_launch(command, env):
         upper_key = str(key).upper()
         if upper_key in _DANGEROUS_MCP_ENV_KEYS or upper_key.startswith("DYLD_"):
             return False, f"MCP 环境变量不允许: {key}"
+    return True, ""
+
+
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_BLOCKED_MCP_HOSTS = {"169.254.169.254", "metadata.google.internal", "metadata.azure.com"}
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$")
+
+
+def _validate_mcp_remote(url, headers=None):
+    """校验远程 streamable-HTTP MCP 配置。
+
+    手工编辑 mcp.json 同样会走这里：只允许 https（本机回环允许 http，
+    避免 Bearer 凭据明文上网）、拒绝云元数据主机、headers 拒绝 CRLF 注入。
+    """
+    text = str(url or "").strip()
+    if not text:
+        return False, "url 不能为空"
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in text):
+        return False, "url 不能包含空白或控制字符"
+    try:
+        parsed = urlsplit(text)
+        hostname = (parsed.hostname or "").lower()
+    except ValueError:
+        return False, "url 格式非法"
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("https", "http"):
+        return False, f"url 仅支持 http/https 协议: {scheme or '空'}"
+    if not hostname:
+        return False, "url 缺少主机名"
+    if hostname in _BLOCKED_MCP_HOSTS:
+        return False, f"url 不允许访问云元数据主机: {hostname}"
+    if scheme == "http" and hostname not in _LOOPBACK_HOSTS:
+        return False, "远程 MCP 仅允许 https（http 仅限本机 localhost/127.0.0.1/::1）"
+    if headers is not None:
+        if not isinstance(headers, dict):
+            return False, "headers 必须是对象"
+        for key, value in headers.items():
+            name = str(key or "").strip()
+            if not _HEADER_NAME_RE.fullmatch(name):
+                return False, f"headers 名称非法: {key}"
+            if "\r" in str(value) or "\n" in str(value):
+                return False, f"headers 值不能包含换行: {name}"
     return True, ""
 
 
@@ -300,39 +347,53 @@ class MCPManager:
     async def _connect_server(self, name, server_config):
         stack = AsyncExitStack()
         try:
-            command = server_config.get("command")
-            args = server_config.get("args", [])
-            env = server_config.get("env", None)
+            url = server_config.get("url")
+            is_remote = isinstance(url, str) and url.strip() != ""
+            if is_remote:
+                headers = server_config.get("headers", None)
+                remote_ok, remote_error = _validate_mcp_remote(url, headers)
+                if not remote_ok:
+                    # 记录失败原因，供 list_servers()/增删改接口如实反馈
+                    self.server_errors[name] = remote_error
+                    logging.getLogger(__name__).warning(
+                        "MCP 服务 %s 远程地址校验失败，已拒绝连接: %s", name, remote_error
+                    )
+                    _emit_status(f"\n[MCP] 拒绝连接服务 {name}: {remote_error}")
+                    return None
+            else:
+                command = server_config.get("command")
+                args = server_config.get("args", [])
+                env = server_config.get("env", None)
 
-            # 手工编辑 mcp.json 会绕过 add_server 的校验，连接前强制复核同一套规则，
-            # 校验失败拒绝 spawn，防止任意命令执行 / 危险环境变量注入。
-            if env is not None and not isinstance(env, dict):
-                self.server_errors[name] = "env 必须是对象"
-                _emit_status(f"\n[MCP] 拒绝连接服务 {name}: env 必须是对象")
-                return None
-            launch_ok, launch_error = _validate_mcp_launch(command, env)
-            if not launch_ok:
-                # 记录失败原因，供 list_servers()/增删改接口如实反馈
-                self.server_errors[name] = launch_error
-                logging.getLogger(__name__).warning(
-                    "MCP 服务 %s 启动校验失败，已拒绝连接: %s", name, launch_error
-                )
-                _emit_status(f"\n[MCP] 拒绝连接服务 {name}: {launch_error}")
-                return None
+                # 手工编辑 mcp.json 会绕过 add_server 的校验，连接前强制复核同一套规则，
+                # 校验失败拒绝 spawn，防止任意命令执行 / 危险环境变量注入。
+                if env is not None and not isinstance(env, dict):
+                    self.server_errors[name] = "env 必须是对象"
+                    _emit_status(f"\n[MCP] 拒绝连接服务 {name}: env 必须是对象")
+                    return None
+                launch_ok, launch_error = _validate_mcp_launch(command, env)
+                if not launch_ok:
+                    # 记录失败原因，供 list_servers()/增删改接口如实反馈
+                    self.server_errors[name] = launch_error
+                    logging.getLogger(__name__).warning(
+                        "MCP 服务 %s 启动校验失败，已拒绝连接: %s", name, launch_error
+                    )
+                    _emit_status(f"\n[MCP] 拒绝连接服务 {name}: {launch_error}")
+                    return None
 
-            if env:
-                env = {key: _decrypt_env_value(value) for key, value in env.items()}
+                if env:
+                    env = {key: _decrypt_env_value(value) for key, value in env.items()}
 
-            # MCP 子进程只继承非敏感运行环境；模型 API 凭据必须显式配置到该 server。
-            full_env = {
-                key: value for key, value in os.environ.items()
-                if str(key).upper() in _INHERITED_ENV_ALLOWLIST
-            }
-            if env:
-                full_env.update({
-                    key: value for key, value in env.items()
-                    if str(key).upper() not in _INHERITED_ENV_ALLOWLIST
-                })
+                # MCP 子进程只继承非敏感运行环境；模型 API 凭据必须显式配置到该 server。
+                full_env = {
+                    key: value for key, value in os.environ.items()
+                    if str(key).upper() in _INHERITED_ENV_ALLOWLIST
+                }
+                if env:
+                    full_env.update({
+                        key: value for key, value in env.items()
+                        if str(key).upper() not in _INHERITED_ENV_ALLOWLIST
+                    })
 
             # 幂等重连：同名旧连接先关闭并移除旧 schema，
             # 避免连接超时取消后的重试竞态产生双份子进程/双份工具
@@ -351,16 +412,31 @@ class MCPManager:
                     tool: srv for tool, srv in self.server_of_tool.items() if srv != name
                 }
 
-            server_params = StdioServerParameters(command=command, args=args, env=full_env)
+            if is_remote:
+                if streamablehttp_client is None:
+                    raise RuntimeError("当前 MCP SDK 不支持 streamable HTTP 远程传输")
+                decrypted_headers = {
+                    str(key): _decrypt_env_value(value)
+                    for key, value in (headers or {}).items()
+                } or None
+                # 远程连接同样包超时，防止不可达端点挂起连接协程
+                read, write, _get_session_id = await asyncio.wait_for(
+                    stack.enter_async_context(
+                        streamablehttp_client(url.strip(), headers=decrypted_headers)
+                    ),
+                    timeout=CONNECT_TIMEOUT,
+                )
+            else:
+                server_params = StdioServerParameters(command=command, args=args, env=full_env)
 
-            # 使用 async with 模式连接；spawn 子进程也要包超时，
-            # 防止 server 启动卡死导致连接协程永久挂起
-            read, write = await asyncio.wait_for(
-                stack.enter_async_context(
-                    stdio_client(server_params, errlog=_resolve_stdio_errlog())
-                ),
-                timeout=CONNECT_TIMEOUT,
-            )
+                # 使用 async with 模式连接；spawn 子进程也要包超时，
+                # 防止 server 启动卡死导致连接协程永久挂起
+                read, write = await asyncio.wait_for(
+                    stack.enter_async_context(
+                        stdio_client(server_params, errlog=_resolve_stdio_errlog())
+                    ),
+                    timeout=CONNECT_TIMEOUT,
+                )
             session = await stack.enter_async_context(ClientSession(read, write))
 
             await asyncio.wait_for(session.initialize(), timeout=INITIALIZE_TIMEOUT)
@@ -416,7 +492,7 @@ class MCPManager:
             return None
 
     def _encrypt_plaintext_env_on_disk(self, name):
-        """把 mcp.json 中该 server 仍是明文的 env 值加密后回写（一次性迁移）。
+        """把 mcp.json 中该 server 仍是明文的 env / headers 值加密后回写（一次性迁移）。
         失败仅记日志，绝不影响已建立的连接。"""
         try:
             with self._config_lock:
@@ -424,19 +500,24 @@ class MCPManager:
                 conf = servers.get(name)
                 if not isinstance(conf, dict):
                     return
-                env = conf.get("env")
-                if not env or not isinstance(env, dict):
+                changed = False
+                for field in ("env", "headers"):
+                    values = conf.get(field)
+                    if not values or not isinstance(values, dict):
+                        continue
+                    plaintext = {
+                        key: value for key, value in values.items()
+                        if not str(value).startswith(credentials.PROTECTED_PREFIXES)
+                    }
+                    if not plaintext:
+                        continue
+                    values.update(_encrypt_env_values(plaintext))
+                    changed = True
+                if not changed:
                     return
-                plaintext = {
-                    key: value for key, value in env.items()
-                    if not str(value).startswith(credentials.PROTECTED_PREFIXES)
-                }
-                if not plaintext:
-                    return
-                env.update(_encrypt_env_values(plaintext))
                 self._save_config_locked()
         except Exception as exc:
-            logging.getLogger(__name__).warning("MCP 服务 %s env 加密回写失败: %s", name, exc)
+            logging.getLogger(__name__).warning("MCP 服务 %s env/headers 加密回写失败: %s", name, exc)
 
     async def _cancel_pending_connections(self) -> None:
         try:
@@ -603,7 +684,9 @@ class MCPManager:
         except Exception as e:
             return False, f"更新失败: {_redact_text(e)}"
 
-    def add_server(self, name, command, args, env=None, enabled=True):
+    def add_server(
+        self, name, command=None, args=None, env=None, enabled=True, url=None, headers=None
+    ):
         if self._closed:
             return False, "MCP 管理器已关闭（进程退出中）"
         if not name or not isinstance(name, str):
@@ -613,30 +696,49 @@ class MCPManager:
         # server "a" 的 "b__*" 工具并把它们重路由到自己（本地配置内遮蔽）
         if "__" in name:
             return False, "server 名称不能包含双下划线（__，与工具名前缀分隔符冲突）"
-        if not command or not isinstance(command, str):
-            return False, "command 不能为空"
-        if not isinstance(args, list):
-            return False, "args 必须是数组（如 [\"-y\", \"firecrawl-mcp\"]）"
-        if env is not None and not isinstance(env, dict):
-            return False, "env 必须是字典或 null"
-        launch_ok, launch_error = _validate_mcp_launch(command, env)
-        if not launch_ok:
-            return False, launch_error
+        url_text = str(url or "").strip() if url is not None else ""
+        is_remote = bool(url_text)
+        if is_remote:
+            remote_ok, remote_error = _validate_mcp_remote(url_text, headers)
+            if not remote_ok:
+                return False, remote_error
+            clean_headers = (
+                {str(key).strip(): str(value) for key, value in headers.items()}
+                if headers else None
+            )
+        else:
+            if not command or not isinstance(command, str):
+                return False, "command 不能为空（远程 HTTP 服务请传 url）"
+            if args is None:
+                args = []
+            if not isinstance(args, list):
+                return False, "args 必须是数组（如 [\"-y\", \"firecrawl-mcp\"]）"
+            if env is not None and not isinstance(env, dict):
+                return False, "env 必须是字典或 null"
+            launch_ok, launch_error = _validate_mcp_launch(command, env)
+            if not launch_ok:
+                return False, launch_error
         try:
             with self._config_lock:
                 self._load_config()
                 servers = self.config.setdefault("mcpServers", {})
                 if name in servers:
                     return False, f"已存在同名服务: {name}（如需更新请先 /mcp remove {name}）"
-                servers[name] = {
-                    "enabled": bool(enabled),
-                    "command": command,
-                    "args": args,
-                }
-                if env:
-                    # env 值（API Key 等）写盘前用 credentials 模块加密，
-                    # 避免与 config.json 的加密策略不对称、明文落盘
-                    servers[name]["env"] = _encrypt_env_values(env)
+                if is_remote:
+                    servers[name] = {"enabled": bool(enabled), "url": url_text}
+                    if clean_headers:
+                        # 请求头（Authorization 等）与 env 同等对待：写盘前加密
+                        servers[name]["headers"] = _encrypt_env_values(clean_headers)
+                else:
+                    servers[name] = {
+                        "enabled": bool(enabled),
+                        "command": command,
+                        "args": args,
+                    }
+                    if env:
+                        # env 值（API Key 等）写盘前用 credentials 模块加密，
+                        # 避免与 config.json 的加密策略不对称、明文落盘
+                        servers[name]["env"] = _encrypt_env_values(env)
                 self._save_config_locked()
             ok, msg = self.reconnect()
             if not ok:
@@ -646,6 +748,21 @@ class MCPManager:
             return True, f"已写入 {name} 配置，但连接失败: {self._connect_failure_reason(name)}"
         except Exception as e:
             return False, f"新增失败: {_redact_text(e)}"
+
+    def install_builtin_server(self, preset_id, api_key=None):
+        """启用一个内置 MCP 预设（写盘 + 重连）。需要 API Key 时缺失会明确拒绝。"""
+        from core.mcp_builtins import build_builtin_server_config, get_builtin_preset
+
+        preset = get_builtin_preset(preset_id)
+        if preset is None:
+            return False, f"未知的内置 MCP 服务: {preset_id}"
+        try:
+            url, headers = build_builtin_server_config(preset, api_key)
+        except ValueError as error:
+            return False, str(error)
+        return self.add_server(
+            preset["id"], None, None, enabled=True, url=url, headers=headers or None
+        )
 
     def remove_server(self, name):
         if self._closed:
@@ -676,29 +793,36 @@ class MCPManager:
             for name, conf in servers.items():
                 if not isinstance(conf, dict):
                     continue
+                url = conf.get("url")
+                is_remote = isinstance(url, str) and url.strip() != ""
                 item = {
                     "name": name,
                     "enabled": conf.get("enabled", True) is not False,
+                    "transport": "http" if is_remote else "stdio",
                     "command": conf.get("command", ""),
                     "args": _redact_arguments(conf.get("args", [])),
+                    "url": _redact_argument(url.strip()) if is_remote else "",
                     "connected": name in self.servers,
                     "last_error": self.server_errors.get(name),
                 }
-                env = conf.get("env")
-                if env:
-                    item["env"] = {key: _redact_secret(value) for key, value in env.items()}
-                    # 加密失败的值按明文落盘（_encrypt_env_values 的可用性优先
-                    # 降级）：状态里显式标出，让 /mcp 的用户能发现该 server
-                    # 的 env 未加密，而不是只藏在日志里
-                    plaintext_keys = [
-                        key
-                        for key, value in env.items()
-                        if not str(value or "").startswith(credentials.PROTECTED_PREFIXES)
-                    ]
-                    if plaintext_keys:
-                        item["env_plaintext"] = plaintext_keys
-                else:
-                    item["env"] = None
+                for field in ("env", "headers"):
+                    values = conf.get(field)
+                    if values and isinstance(values, dict):
+                        item[field] = {
+                            key: _redact_secret(value) for key, value in values.items()
+                        }
+                        # 加密失败的值按明文落盘（_encrypt_env_values 的可用性优先
+                        # 降级）：状态里显式标出，让 /mcp 的用户能发现该 server
+                        # 的 env/headers 未加密，而不是只藏在日志里
+                        plaintext_keys = [
+                            key
+                            for key, value in values.items()
+                            if not str(value or "").startswith(credentials.PROTECTED_PREFIXES)
+                        ]
+                        if plaintext_keys:
+                            item[f"{field}_plaintext"] = plaintext_keys
+                    else:
+                        item[field] = None
                 result.append(item)
             return json.dumps(result, ensure_ascii=False, indent=2)
         except Exception as e:

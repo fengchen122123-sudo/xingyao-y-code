@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+from urllib.parse import quote
 
 from prompt_toolkit import Application
 from prompt_toolkit.key_binding import KeyBindings
@@ -18,12 +19,38 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition
 
-from core.mcp_client import mcp_manager
+from core.mcp_builtins import BUILTIN_MCP_PRESETS
+from core.mcp_client import _redact_argument, mcp_manager
 from core.themes import build_selector_style
 
 STYLE = build_selector_style()
 
-PRESET_MCPS = [
+
+def _builtin_preset_to_cli(preset):
+    """把内置 MCP 预设（core/mcp_builtins）转成 CLI 配置器的预设结构。"""
+    fields = []
+    if preset.get("api_key_required"):
+        fields.append({
+            "name": "api_key",
+            "hint": preset.get("api_key_hint", ""),
+            "secret": True,
+        })
+    return {
+        "name": preset["id"],
+        "command": "",
+        "args": [],
+        "url": preset.get("url", ""),
+        "url_with_key": preset.get("url_with_key", ""),
+        "headers": dict(preset.get("headers") or {}),
+        "fields": fields,
+        "desc": preset.get("description", ""),
+        "signup_url": preset.get("signup_url"),
+        "support_level": "official",
+        "builtin": True,
+    }
+
+
+PRESET_MCPS = [_builtin_preset_to_cli(preset) for preset in BUILTIN_MCP_PRESETS] + [
     {
         "name": "amap",
         "command": "npx",
@@ -176,6 +203,20 @@ def _build_server_config(preset, values):
     return args, env
 
 
+def _build_remote_preset_config(preset, values):
+    """展开远程预设的 ``url``/``headers`` 模板（``{api_key}`` 占位符），返回 (url, headers)。"""
+    url = str(preset.get("url") or "")
+    api_key = str((values or {}).get("api_key", "") or "").strip()
+    if api_key and "{api_key}" not in url and preset.get("url_with_key"):
+        url = str(preset.get("url_with_key") or "")
+    if "{api_key}" in url:
+        url = url.replace("{api_key}", quote(api_key, safe=""))
+    headers = {}
+    for name, template in (preset.get("headers") or {}).items():
+        headers[str(name)] = str(template).replace("{api_key}", api_key)
+    return url, headers
+
+
 def _t(style, text):
     return (style, text)
 
@@ -226,7 +267,7 @@ def _get_clipboard_text():
 
 def _preset_line_count(preset):
     lines = 1
-    if preset.get("command"):
+    if preset.get("command") or preset.get("url"):
         lines += 1
     if _get_preset_fields(preset):
         lines += 1
@@ -262,6 +303,7 @@ def open_mcp_selector(on_closed=None):
                 "enabled": conf.get("enabled", True) is not False,
                 "command": conf.get("command", ""),
                 "args": conf.get("args", []),
+                "url": conf.get("url", ""),
                 "env": conf.get("env", {}),
                 "connected": name in mcp_manager.servers,
             })
@@ -298,7 +340,10 @@ def open_mcp_selector(on_closed=None):
                 check = "[✓]" if srv["enabled"] else "[ ]"
                 conn = "已连接" if srv["connected"] else ("已禁用" if not srv["enabled"] else "未连接")
                 name = srv["name"]
-                cmd = srv["command"] + " " + " ".join(srv.get("args", []))
+                if srv.get("url"):
+                    cmd = _redact_argument(srv["url"])
+                else:
+                    cmd = srv["command"] + " " + " ".join(srv.get("args", []))
                 if len(cmd) > 50:
                     cmd = cmd[:47] + "..."
                 out += [_t(st, f"{prefix}{check} {name}  [{conn}]  {cmd}\n")]
@@ -324,6 +369,8 @@ def open_mcp_selector(on_closed=None):
             out += [_t(st, f" - {preset['desc']}\n")]
             if preset["command"]:
                 out += [_t("class:footer", f"       command: {preset['command']} {' '.join(preset['args'])}\n")]
+            elif preset.get("url"):
+                out += [_t("class:footer", f"       url: {preset['url']}\n")]
             fields = _get_preset_fields(preset)
             if fields:
                 field_names = [f["name"] + ("*" if f.get("secret") else "") for f in fields]
@@ -518,7 +565,9 @@ def open_mcp_selector(on_closed=None):
             set_message(msg)
         elif mode == "add":
             preset = PRESET_MCPS[state["add_idx"]]
-            if preset.get("support_level") == "custom" or not preset["command"]:
+            if preset.get("support_level") == "custom" or (
+                not preset.get("command") and not preset.get("url")
+            ):
                 state["mode"] = "custom_notice"
                 invalidate()
                 return
@@ -531,6 +580,18 @@ def open_mcp_selector(on_closed=None):
                 input_buf.reset()
                 event.app.layout.focus(input_win)
                 invalidate()
+            elif preset.get("url"):
+                # 免 Key 的远程预设（如 Exa）：直接展开 url/headers 添加
+                url, headers = _build_remote_preset_config(preset, {})
+                ok, msg = mcp_manager.add_server(
+                    name=preset["name"],
+                    url=url,
+                    headers=headers or None,
+                    enabled=True,
+                )
+                state["mode"] = "list"
+                reload_servers()
+                set_message(msg)
             else:
                 ok, msg = mcp_manager.add_server(
                     name=preset["name"],
@@ -557,6 +618,20 @@ def open_mcp_selector(on_closed=None):
             if state["input_idx"] < len(fields) - 1:
                 state["input_idx"] += 1
                 invalidate()
+            elif preset.get("url"):
+                url, headers = _build_remote_preset_config(preset, state["input_values"])
+                ok, msg = mcp_manager.add_server(
+                    name=preset["name"],
+                    url=url,
+                    headers=headers or None,
+                    enabled=True,
+                )
+                state["mode"] = "list"
+                state["input_idx"] = 0
+                state["input_values"] = {}
+                event.app.layout.focus(body_window)
+                reload_servers()
+                set_message(msg)
             else:
                 args, env = _build_server_config(preset, state["input_values"])
                 ok, msg = mcp_manager.add_server(

@@ -383,6 +383,9 @@ gui_hiddenimports = common_hiddenimports + [
     'core.feishu.commands',
     'core.feishu.config',
     'core.feishu._lark_ws',
+    # 内置 MCP 预设目录（星桥页内置服务区 / /mcp 预设）：gui_bridge 与 mcp_client
+    # 都在函数体内惰性 import，打包版漏收会在点「启用」时才 ModuleNotFoundError
+    'core.mcp_builtins',
     # 统一 HTTP+WS 网关、轻量独立前端壳与后台 Daemon/CLI 附着入口（函数内惰性 import）
     'core.gateway_server',
     'core.native_dialogs',

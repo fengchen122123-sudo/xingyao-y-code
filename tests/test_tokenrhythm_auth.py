@@ -2596,3 +2596,73 @@ def test_session_health_transient_http_error_keeps_session_and_not_cached(http, 
     second = auth.session_health()
     assert second == {"ok": True, "logged_in": True, "reason": ""}
     assert len(_requests(http)) == 2
+
+
+def test_api_key_status_ok_uses_free_models_probe(http):
+    http.queue(_FakeResponse(200, _ok({"data": []})))
+
+    assert auth.api_key_status("sk-ok") == "ok"
+
+    calls = _requests(http)
+    assert calls[0]["method"] == "GET"
+    assert calls[0]["url"] == "https://tokenrhythm.studio/v1/models"
+    assert calls[0]["headers"]["authorization"] == "Bearer sk-ok"
+    assert calls[0]["timeout"] == auth._KEY_PROBE_TIMEOUT
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_api_key_status_invalid_on_auth_failure(http, status_code):
+    http.queue(
+        _FakeResponse(status_code, {"code": "UNAUTHORIZED", "message": "bad", "data": None})
+    )
+
+    assert auth.api_key_status("sk-bad") == "invalid"
+
+
+@pytest.mark.parametrize(
+    "response", [_FakeResponse(500, {"code": "INTERNAL_ERROR"}), httpx.ConnectTimeout("timeout")]
+)
+def test_api_key_status_error_on_transient_failure(http, response):
+    http.queue(response)
+
+    assert auth.api_key_status("sk-any") == "error"
+
+
+def test_api_key_status_empty_key_is_invalid_without_request(http):
+    assert auth.api_key_status("   ") == "invalid"
+    assert http.holder["client"] is None, "空 Key 不应发起任何探测请求"
+
+
+def test_current_api_key_reads_tokenrhythm_provider(http, monkeypatch):
+    _patch_providers(
+        monkeypatch,
+        _provider(
+            "p0",
+            name="其他",
+            api_key=_fake_protect("sk-other"),
+            base_url="https://api.example.com/v1",
+        ),
+        _provider("p1", name="基元律动", api_key=_fake_protect("sk-tr-1")),
+    )
+
+    assert auth.current_api_key() == "sk-tr-1"
+
+
+def test_current_api_key_missing_without_tokenrhythm_provider(http, monkeypatch):
+    _patch_providers(
+        monkeypatch,
+        _provider(
+            "p0",
+            name="其他",
+            api_key=_fake_protect("sk-other"),
+            base_url="https://api.example.com/v1",
+        ),
+    )
+
+    assert auth.current_api_key() == ""
+
+
+def test_current_api_key_handles_empty_provider_list(http, monkeypatch):
+    _patch_providers(monkeypatch)
+
+    assert auth.current_api_key() == ""

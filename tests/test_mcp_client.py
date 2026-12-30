@@ -625,3 +625,167 @@ def test_set_enabled_and_remove_do_not_claim_connection_success(manager, tmp_pat
     assert "重新发起连接" not in message
     saved = json.loads((tmp_path / "mcp.json").read_text(encoding="utf-8"))
     assert "s1" not in saved["mcpServers"]
+
+
+def test_add_server_remote_http_stores_url_and_encrypts_headers(manager, tmp_path, monkeypatch):
+    _write_config(manager, tmp_path, {})
+    monkeypatch.setattr(manager, "reconnect", lambda: (True, "ok"))
+    monkeypatch.setattr(
+        mcp_client.credentials, "protect_secret", lambda v: "dpapi:enc(" + v + ")"
+    )
+
+    ok, _ = manager.add_server(
+        "exa",
+        None,
+        None,
+        url="https://mcp.exa.ai/mcp?tools=web_search_exa",
+        headers={"Authorization": "Bearer sk-123"},
+    )
+
+    assert ok is True
+    saved = json.loads((tmp_path / "mcp.json").read_text(encoding="utf-8"))
+    entry = saved["mcpServers"]["exa"]
+    assert entry["url"] == "https://mcp.exa.ai/mcp?tools=web_search_exa"
+    assert entry["headers"] == {"Authorization": "dpapi:enc(Bearer sk-123)"}
+    assert "command" not in entry
+
+
+def test_add_server_remote_rejects_plain_http_to_remote_host(manager, tmp_path, monkeypatch):
+    _write_config(manager, tmp_path, {})
+    monkeypatch.setattr(manager, "reconnect", lambda: (True, "ok"))
+
+    ok, message = manager.add_server("bad", None, None, url="http://example.com/mcp")
+
+    assert ok is False
+    assert "https" in message
+    assert json.loads((tmp_path / "mcp.json").read_text(encoding="utf-8")) == {
+        "mcpServers": {}
+    }
+
+
+def test_add_server_remote_allows_loopback_http(manager, tmp_path, monkeypatch):
+    _write_config(manager, tmp_path, {})
+    monkeypatch.setattr(manager, "reconnect", lambda: (True, "ok"))
+
+    ok, _ = manager.add_server("local", None, None, url="http://127.0.0.1:8765/mcp")
+
+    assert ok is True
+
+
+def test_add_server_remote_rejects_header_injection(manager, tmp_path, monkeypatch):
+    _write_config(manager, tmp_path, {})
+    monkeypatch.setattr(manager, "reconnect", lambda: (True, "ok"))
+
+    ok, message = manager.add_server(
+        "bad",
+        None,
+        None,
+        url="https://example.com/mcp",
+        headers={"X-Test": "a\r\nInjected: 1"},
+    )
+
+    assert ok is False
+    assert "换行" in message
+
+
+def test_connect_server_remote_uses_streamable_http_and_decrypts_headers(manager, monkeypatch):
+    captured = {}
+
+    class _FakeStreamableCM:
+        async def __aenter__(self):
+            return (object(), object(), lambda: None)
+
+        async def __aexit__(self, *exc):
+            return False
+
+    def _fake_http(url, headers=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        return _FakeStreamableCM()
+
+    monkeypatch.setattr(mcp_client, "streamablehttp_client", _fake_http)
+    monkeypatch.setattr(
+        mcp_client, "ClientSession", lambda r, w: _session_cm(_FakeSession(["SearchPro"]))
+    )
+    monkeypatch.setattr(mcp_client.credentials, "unprotect_secret", lambda v: "Bearer sk-123")
+
+    asyncio.run(manager._connect_server("yuanbao", {
+        "url": "https://api.wsa.cloud.tencent.com/Mcp",
+        "headers": {"Authorization": "dpapi:xyz"},
+    }))
+
+    assert "yuanbao" in manager.servers
+    assert captured["url"] == "https://api.wsa.cloud.tencent.com/Mcp"
+    assert captured["headers"] == {"Authorization": "Bearer sk-123"}
+    names = [s["function"]["name"] for s in manager.tool_schemas]
+    assert names == ["yuanbao__SearchPro"]
+
+
+def test_connect_server_remote_rejects_bad_url_from_disk(manager, monkeypatch):
+    called = []
+    monkeypatch.setattr(
+        mcp_client, "streamablehttp_client", lambda *a, **k: called.append(1)
+    )
+
+    result = asyncio.run(
+        manager._connect_server("bad", {"url": "http://evil.example.com/mcp"})
+    )
+
+    assert result is None
+    assert called == [], "校验失败不得发起远程连接"
+    assert "bad" not in manager.servers
+    assert "bad" in manager.server_errors
+
+
+def test_list_servers_redacts_remote_url_query_and_headers(manager, tmp_path):
+    _write_config(manager, tmp_path, {
+        "tavily": {
+            "url": "https://mcp.tavily.com/mcp/?tavilyApiKey=tvly-secret-key",
+            "headers": {"Authorization": "Bearer header-secret"},
+        }
+    })
+
+    rendered = manager.list_servers()
+
+    assert "tvly-secret-key" not in rendered
+    assert "header-secret" not in rendered
+    item = json.loads(rendered)[0]
+    assert item["transport"] == "http"
+    assert item["url"].startswith("https://mcp.tavily.com/mcp/")
+    assert item["headers"] == {"Authorization": "***"}
+
+
+def test_encrypt_plaintext_headers_on_disk_migrates_after_success(manager, tmp_path, monkeypatch):
+    _write_config(manager, tmp_path, {
+        "s1": {
+            "url": "https://example.com/mcp",
+            "headers": {"Authorization": "Bearer legacy"},
+        }
+    })
+    manager._load_config()
+    monkeypatch.setattr(
+        mcp_client.credentials, "protect_secret", lambda v: "dpapi:enc(" + v + ")"
+    )
+
+    manager._encrypt_plaintext_env_on_disk("s1")
+
+    saved = json.loads((tmp_path / "mcp.json").read_text(encoding="utf-8"))
+    assert saved["mcpServers"]["s1"]["headers"] == {
+        "Authorization": "dpapi:enc(Bearer legacy)"
+    }
+    manager._encrypt_plaintext_env_on_disk("s1")
+    saved = json.loads((tmp_path / "mcp.json").read_text(encoding="utf-8"))
+    assert saved["mcpServers"]["s1"]["headers"] == {
+        "Authorization": "dpapi:enc(Bearer legacy)"
+    }
+
+
+def test_mcp_add_server_schema_accepts_remote_url():
+    from core.tool_registry import build_default_registry
+
+    registry = build_default_registry()
+    schema = registry.get("mcp_add_server").input_schema
+
+    assert "url" in schema["properties"]
+    assert "headers" in schema["properties"]
+    assert schema.get("required") == ["name"]
