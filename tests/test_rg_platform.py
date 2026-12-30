@@ -113,8 +113,11 @@ def test_posix_skips_non_executable_vendored_rg(tmp_path, monkeypatch):
 
     monkeypatch.setattr(lsp.sys, "platform", "linux")
     monkeypatch.setattr(lsp.shutil, "which", lambda name: None)
+    # Windows 上 os.access(X_OK) 对任意存在的文件恒为 True，chmod 也改不了执行位；
+    # 这里显式模拟 POSIX 的无执行权限语义，保证用例在 Windows 开发机上同样验证该分支。
+    monkeypatch.setattr(lsp.os, "access", lambda path, mode, *args, **kwargs: False)
 
-    assert not os.access(not_exec, os.X_OK)
+    assert os.path.isfile(not_exec)
     assert lsp._get_rg_executable() is None
 
 
