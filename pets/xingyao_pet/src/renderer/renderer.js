@@ -417,6 +417,12 @@
     lastMoveAt = performance.now();
     if (!moved && Math.hypot(dx, dy) > DRAG_THRESHOLD) {
       moved = true;
+      // 拖动期间窗口必须保持可交互：拖动会切姿势帧，命中检测若跟着帧把窗口切成
+      // 鼠标穿透，mouseup 会丢失、mouseleave 还会提前结束拖动。
+      if (lastThrough === false) {
+        lastThrough = true;
+        window.petAPI.applyClickThrough(false);
+      }
       if (canInterrupt(state, "drag")) setState("drag");
       document.body.classList.add("dragging");
       stageEl.classList.remove("pressed");
@@ -432,6 +438,8 @@
     pressing = false;
     stageEl.classList.remove("pressed");
     document.body.classList.remove("dragging");
+    // 按住期间跳过了穿透命中检测，结束后交给下一次 mousemove 重新判定
+    lastThrough = null;
     if (moved) {
       setState("drop");
     } else {
@@ -472,6 +480,9 @@
     if (clickThroughHooked) return;
     clickThroughHooked = true;
     document.addEventListener("mousemove", (e) => {
+      // 按住鼠标（拖动/点击）期间不改穿透状态：拖动切帧后若把窗口切成穿透，
+      // mouseup 会丢失、mouseleave 还会提前结束拖动。
+      if (pressing) return;
       const onPet = hitPet(e);
       if (onPet !== lastThrough) {
         lastThrough = onPet;
