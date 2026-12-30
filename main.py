@@ -2,6 +2,7 @@ import os
 import shutil
 import sys
 import io
+import functools
 
 # 工具档位：必须写在 core.* 导入之前，core.llm 导入时就按它建表（coding 只留 24 个
 # 写代码工具，比全能档省约 77% 参数体积）。只在直接运行时设置，且不影响测试进程。
@@ -14,9 +15,9 @@ if __name__ == "__main__":
     if not _is_serve_arg:
         os.environ.setdefault("YCODE_TOOL_PROFILE", "coding")
     try:
-        from core.net_env import sanitize_dead_local_proxy
+        from core.net_env import sanitize_proxy_env
 
-        sanitize_dead_local_proxy()
+        sanitize_proxy_env()
     except Exception:
         pass
 
@@ -6677,6 +6678,120 @@ def run_headless(prompt, session_name=None) -> int:
     return 0
 
 
+def _build_cli_parser():
+    """构造控制台入口的命令行参数解析器（-p/--help 等均在此声明）。"""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        prog="xingyaocode",
+        description="星瑶Code 终端 AI 编程助手",
+        add_help=False,
+    )
+    parser.add_argument("-p", "--prompt", dest="prompt",
+                        help="Headless 模式：执行一次性任务后退出（- 读取 stdin）")
+    parser.add_argument("--session", dest="session", default=None,
+                        help="指定会话名（headless 模式下有效）")
+    parser.add_argument("--serve", action="store_true",
+                        help="启动独立后台 Daemon 服务（HTTP + WebSocket）")
+    parser.add_argument("--port", type=int, default=None,
+                        help="Daemon 监听端口（仅 --serve 有效）")
+    parser.add_argument("--lan", action="store_true",
+                        help="Daemon 同时开启局域网远程访问")
+    parser.add_argument("--lan-port", type=int, default=0,
+                        help="Daemon 局域网端口")
+    parser.add_argument("--attach", action="store_true",
+                        help="附着到正在运行的星瑶Code Daemon")
+    parser.add_argument("--stop-daemon", action="store_true",
+                        help="停止正在运行的星瑶Code Daemon")
+    parser.add_argument("-h", "--help", action="help",
+                        help="显示帮助信息")
+    return parser
+
+
+def _parse_cli_args(argv=None):
+    """解析控制台入口参数，返回 (args, serve_subcommand)。
+
+    支持 `xingyaocode serve ...` 这种子命令写法：首个位置参数为 serve 时消费掉它。
+    """
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    serve_subcommand = bool(raw_argv) and raw_argv[0] == "serve"
+    if serve_subcommand:
+        raw_argv.pop(0)
+    args, _ = _build_cli_parser().parse_known_args(raw_argv)
+    return args, serve_subcommand
+
+
+def _run_cli_entry(argv=None, interactive_func=None):
+    """控制台入口（console_scripts 的 xingyaocode / ycode）真正执行体。
+
+    管道安装后 `run_cli` 不再是裸函数而是被 `_cli_entry` 包装，所以参数解析、
+    config 审计与各模式分发必须放在这里，否则 `ycode -p ...` / `ycode --help` 不生效。
+    """
+    try:
+        from config import UnknownConfigKeysError, audit_config_keys
+
+        audit_config_keys()
+    except UnknownConfigKeysError as config_key_error:
+        print(f"\n🚨 配置校验失败：{config_key_error}", file=sys.stderr)
+        print("请修正 config.json 中的未知键（或删除拼错的键）后重试。", file=sys.stderr)
+        sys.exit(2)
+    except Exception:
+        # 自检属于 best-effort 诊断，自身故障绝不能反过来阻断启动
+        pass
+
+    try:
+        from core.net_env import sanitize_proxy_env
+
+        sanitize_proxy_env()
+    except Exception:
+        # 代理环境净化尚未落地/失败时不得阻断启动
+        pass
+
+    args, serve_subcommand = _parse_cli_args(argv)
+
+    if serve_subcommand or args.serve:
+        from core.serve.daemon import run_daemon
+
+        sys.exit(
+            run_daemon(
+                port=args.port,
+                with_lan=bool(args.lan),
+                lan_port=int(args.lan_port or 0),
+            )
+        )
+    if args.stop_daemon:
+        from core.serve.daemon import stop_running_daemon
+
+        stopped = stop_running_daemon()
+        print("已停止后台 Daemon" if stopped else "未检测到正在运行的后台 Daemon")
+        sys.exit(0 if stopped else 1)
+    if args.attach:
+        from core.serve.cli_client import run_attached_cli, run_attached_headless
+
+        if args.prompt is not None:
+            sys.exit(run_attached_headless(prompt=args.prompt, session_name=args.session))
+        sys.exit(run_attached_cli(session_name=args.session))
+
+    if args.prompt is not None:
+        exit_code = run_headless(prompt=args.prompt, session_name=args.session)
+        sys.exit(exit_code)
+
+    if interactive_func is None:
+        # 避免装饰后递归：取被包装的原始 run_cli
+        interactive_func = getattr(run_cli, "__wrapped__", run_cli)
+    return interactive_func()
+
+
+def _cli_entry(func):
+    """把 run_cli 变成可接收 argv 的控制台入口，同时保留原函数可被 `__wrapped__` 取用。"""
+    @functools.wraps(func)
+    def wrapper(argv=None):
+        return _run_cli_entry(argv, interactive_func=func)
+
+    return wrapper
+
+
+@_cli_entry
 def run_cli():
     """主入口 — 封装在 while 循环里，支持弹出全屏选择器后自动重启"""
     global app_instance, pending_action, current_session
@@ -7064,74 +7179,4 @@ def run_cli():
 
 
 if __name__ == "__main__":
-    try:
-        from config import UnknownConfigKeysError, audit_config_keys
-
-        audit_config_keys()
-    except UnknownConfigKeysError as config_key_error:
-        print(f"\n🚨 配置校验失败：{config_key_error}", file=sys.stderr)
-        print("请修正 config.json 中的未知键（或删除拼错的键）后重试。", file=sys.stderr)
-        sys.exit(2)
-    except Exception:
-        # 自检属于 best-effort 诊断，自身故障绝不能反过来阻断启动
-        pass
-
-    import argparse
-    serve_subcommand = len(sys.argv) > 1 and sys.argv[1] == "serve"
-    if serve_subcommand:
-        sys.argv.pop(1)
-
-    parser = argparse.ArgumentParser(
-        prog="xingyaocode",
-        description="星瑶Code 终端 AI 编程助手",
-        add_help=False,
-    )
-    parser.add_argument("-p", "--prompt", dest="prompt",
-                        help="Headless 模式：执行一次性任务后退出（- 读取 stdin）")
-    parser.add_argument("--session", dest="session", default=None,
-                        help="指定会话名（headless 模式下有效）")
-    parser.add_argument("--serve", action="store_true",
-                        help="启动独立后台 Daemon 服务（HTTP + WebSocket）")
-    parser.add_argument("--port", type=int, default=None,
-                        help="Daemon 监听端口（仅 --serve 有效）")
-    parser.add_argument("--lan", action="store_true",
-                        help="Daemon 同时开启局域网远程访问")
-    parser.add_argument("--lan-port", type=int, default=0,
-                        help="Daemon 局域网端口")
-    parser.add_argument("--attach", action="store_true",
-                        help="附着到正在运行的星瑶Code Daemon")
-    parser.add_argument("--stop-daemon", action="store_true",
-                        help="停止正在运行的星瑶Code Daemon")
-    parser.add_argument("-h", "--help", action="help",
-                        help="显示帮助信息")
-
-    args, _ = parser.parse_known_args()
-
-    if serve_subcommand or args.serve:
-        from core.serve.daemon import run_daemon
-
-        sys.exit(
-            run_daemon(
-                port=args.port,
-                with_lan=bool(args.lan),
-                lan_port=int(args.lan_port or 0),
-            )
-        )
-    if args.stop_daemon:
-        from core.serve.daemon import stop_running_daemon
-
-        stopped = stop_running_daemon()
-        print("已停止后台 Daemon" if stopped else "未检测到正在运行的后台 Daemon")
-        sys.exit(0 if stopped else 1)
-    if args.attach:
-        from core.serve.cli_client import run_attached_cli, run_attached_headless
-
-        if args.prompt is not None:
-            sys.exit(run_attached_headless(prompt=args.prompt, session_name=args.session))
-        sys.exit(run_attached_cli(session_name=args.session))
-
-    if args.prompt is not None:
-        exit_code = run_headless(prompt=args.prompt, session_name=args.session)
-        sys.exit(exit_code)
-    else:
-        run_cli()
+    _run_cli_entry()

@@ -24,7 +24,9 @@ setup(
         'bench', 'bench.*',
         'frontend', 'frontend.*',
     ]),
-    py_modules=['main'],
+    # main 是控制台入口（console_scripts 指向 main:run_cli），启动时会 `import config`；
+    # 此前漏打包 config，导致 pip install -e . 后 `ycode` 报 ModuleNotFoundError: No module named 'config'
+    py_modules=['main', 'config'],
     install_requires=[
         # 下限为已验证兼容版本，上限锁到下一个大版本，避免上游 breaking change 静默破坏安装
         'rich>=13.0.0,<16',
@@ -33,7 +35,9 @@ setup(
         'ddgs>=9.0.0,<10',
         'mcp>=1.0.0,<2',
         'psutil>=5.9.0,<8',
-        'pillow>=10.0.0,<13',
+        # reportlab 5.2.0 声明 requires pillow>=13；原先的 <13 只是“上限锁到下一个大版本”
+        # 的通用防破坏约束，并非已知不兼容，故放宽到 <14 以与 reportlab 兼容
+        'pillow>=10.0.0,<14',
         'pywebview>=6.0.0,<8',
         'pystray>=0.19.5,<1',
         'keyring>=25.0.0,<27; sys_platform != "win32"',

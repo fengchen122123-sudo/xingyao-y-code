@@ -658,6 +658,14 @@ def _get_shared_client() -> httpx.Client:
         return _client_instance
     with _client_lock:
         if _client_instance is None:
+            # NO_PROXY 里的 IPv6 方括号等非法条目会让 httpx 构造 URLPattern 时抛
+            # InvalidURL，建客户端前先按 httpx 规则清洗一遍代理环境变量。
+            try:
+                from core.net_env import sanitize_proxy_env
+
+                sanitize_proxy_env()
+            except Exception:
+                pass
             limits = httpx.Limits(
                 max_keepalive_connections=20,
                 max_connections=50,
@@ -667,11 +675,33 @@ def _get_shared_client() -> httpx.Client:
             # （流式 read 有界 600s，见 native_completion），此默认仅覆盖
             # 未指定 timeout 的边缘调用。
             timeout = httpx.Timeout(connect=15.0, read=None, write=30.0, pool=10.0)
-            _client_instance = httpx.Client(
-                limits=limits,
-                timeout=timeout,
-                http2=_http2_enabled(),
-            )
+            try:
+                _client_instance = httpx.Client(
+                    limits=limits,
+                    timeout=timeout,
+                    http2=_http2_enabled(),
+                )
+            except (httpx.InvalidURL, ValueError):
+                try:
+                    from core.net_env import sanitize_proxy_env
+
+                    sanitize_proxy_env()
+                except Exception:
+                    pass
+                try:
+                    _client_instance = httpx.Client(
+                        limits=limits,
+                        timeout=timeout,
+                        http2=_http2_enabled(),
+                    )
+                except (httpx.InvalidURL, ValueError) as retry_exc:
+                    # 不把原始条目值写进报错，避免泄露环境变量内容
+                    raise APIConnectionError(
+                        "代理环境变量配置异常，无法初始化模型请求客户端："
+                        "请检查 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY"
+                        "（IPv6 地址不要带方括号，例如 ::1 而非 [::1]）："
+                        f"{retry_exc}"
+                    ) from retry_exc
             _install_would_block_retry(_client_instance)
         return _client_instance
 
@@ -928,6 +958,12 @@ def _gemini_openai_messages(messages):
 
 
 def native_completion(**kwargs) -> NativeStreamResponse:
+    try:
+        from core.net_env import sanitize_proxy_env
+
+        sanitize_proxy_env()
+    except Exception:
+        pass
     model = kwargs.get("model") or ""
     if model.startswith("mmsp/"):
         from core.llm_mmsp import mmsp_completion

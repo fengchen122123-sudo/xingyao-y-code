@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -9,18 +10,46 @@ from core import tool_cache as _tool_cache
 
 
 def _get_rg_executable():
-    candidates = []
-    # 1. PyInstaller 打包后的临时目录
+    """定位 ripgrep 可执行文件。
+
+    Windows：保持原有候选顺序（_MEIPASS / 仓库根 / cwd 下的
+    vendor/ripgrep/rg.exe），都找不到时回退 `shutil.which('rg')` 或 'rg'。
+    非 Windows（Linux/macOS）：优先系统 PATH 上的 rg，其次仓库根 /
+    _MEIPASS / cwd 下的 vendor/ripgrep/rg（无 .exe 后缀，须可执行）；
+    都没有则返回 None，让调用方走各自的 Python 兜底。
+    """
     meipass = getattr(sys, '_MEIPASS', None)
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cwd = os.getcwd()
+
+    if sys.platform == 'win32':
+        candidates = []
+        # 1. PyInstaller 打包后的临时目录
+        if meipass:
+            candidates.append(os.path.join(meipass, 'vendor', 'ripgrep', 'rg.exe'))
+        candidates.append(os.path.join(repo_root, 'vendor', 'ripgrep', 'rg.exe'))
+        candidates.append(os.path.join(cwd, 'vendor', 'ripgrep', 'rg.exe'))
+
+        for path in candidates:
+            if path and os.path.isfile(path):
+                return path
+        return shutil.which('rg') or 'rg'
+
+    # 非 Windows：.exe 是不可执行的 Windows 二进制，绝不作为候选
+    system_rg = shutil.which('rg')
+    if system_rg:
+        return system_rg
+
+    candidates = []
+    candidates.append(os.path.join(repo_root, 'vendor', 'ripgrep', 'rg'))
     if meipass:
-        candidates.append(os.path.join(meipass, 'vendor', 'ripgrep', 'rg.exe'))
-    candidates.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'vendor', 'ripgrep', 'rg.exe'))
-    candidates.append(os.path.join(os.getcwd(), 'vendor', 'ripgrep', 'rg.exe'))
+        candidates.append(os.path.join(meipass, 'vendor', 'ripgrep', 'rg'))
+    candidates.append(os.path.join(cwd, 'vendor', 'ripgrep', 'rg'))
 
     for path in candidates:
-        if path and os.path.isfile(path):
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
             return path
-    return 'rg'
+    return None
 
 
 _DEFINITION_PATTERNS = [
@@ -86,27 +115,35 @@ def find_definition(symbol, dir_path='.', file_extensions=None):
 
     try:
         rg_bin = _get_rg_executable()
-        cmd = [
-            rg_bin, '-n', '--no-heading', '--max-columns', '200',
-            '-e', combined,
-            dir_path,
-        ] + glob_args
-        result = subprocess.run(
-            cmd, capture_output=True, text=True,
-            encoding='utf-8', errors='replace', timeout=15,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-        )
-        if result.returncode not in (0, 1):
-            return f"🚨 ripgrep 执行失败（退出码 {result.returncode}）"
-        output = result.stdout.strip()
-        if not output:
-            return f"未找到符号 {symbol!r} 的定义。可尝试用 search_code 搜索所有出现位置。"
-        # 限制返回行数避免过长
-        lines = output.split('\n')
-        if len(lines) > 30:
-            result_text = '\n'.join(lines[:30]) + f"\n... (共 {len(lines)} 处匹配，已显示前 30 处)"
-        else:
-            result_text = output
+        if rg_bin:
+            cmd = [
+                rg_bin, '-n', '--no-heading', '--max-columns', '200',
+                '-e', combined,
+                dir_path,
+            ] + glob_args
+            result = subprocess.run(
+                cmd, capture_output=True, text=True,
+                encoding='utf-8', errors='replace', timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+            )
+            if result.returncode not in (0, 1):
+                return f"🚨 ripgrep 执行失败（退出码 {result.returncode}）"
+            output = result.stdout.strip()
+            if not output:
+                return f"未找到符号 {symbol!r} 的定义。可尝试用 search_code 搜索所有出现位置。"
+            # 限制返回行数避免过长
+            lines = output.split('\n')
+            if len(lines) > 30:
+                result_text = '\n'.join(lines[:30]) + f"\n... (共 {len(lines)} 处匹配，已显示前 30 处)"
+            else:
+                result_text = output
+            _tool_cache.search_put(cache_key, result_text)
+            if session_id:
+                _tool_cache.shared_put(session_id, ("find_definition", cache_key), result_text)
+            return result_text
+
+        # 无 ripgrep：直接落到 Python 回退
+        result_text = _find_definition_fallback(symbol, dir_path, patterns, file_extensions=file_extensions)
         _tool_cache.search_put(cache_key, result_text)
         if session_id:
             _tool_cache.shared_put(session_id, ("find_definition", cache_key), result_text)
@@ -363,40 +400,44 @@ def find_references(symbol, dir_path='.', file_extensions=None):
     max_refs = 60
     try:
         rg_bin = _get_rg_executable()
-        cmd = [
-            rg_bin, '-n', '--no-heading', '-w', '--max-columns', '200',
-            '-F', symbol, dir_path,
-        ] + glob_args
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding='utf-8',
-            errors='replace',
-            timeout=15,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-        )
-        if result.returncode not in (0, 1):
-            return f"🚨 查找引用失败（ripgrep 退出码 {result.returncode}）"
-        raw_out = result.stdout.strip()
-        if not raw_out:
-            result_text = f"未找到符号 {symbol!r} 的引用。"
-        else:
-            lines = raw_out.split('\n')
-            if len(lines) > max_refs:
-                result_text = '\n'.join(lines[:max_refs]) + f"\n... (共 {len(lines)} 处引用，已显示前 {max_refs} 处)"
+    except Exception:
+        rg_bin = None
+    if rg_bin:
+        try:
+            cmd = [
+                rg_bin, '-n', '--no-heading', '-w', '--max-columns', '200',
+                '-F', symbol, dir_path,
+            ] + glob_args
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+                timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+            )
+            if result.returncode not in (0, 1):
+                return f"🚨 查找引用失败（ripgrep 退出码 {result.returncode}）"
+            raw_out = result.stdout.strip()
+            if not raw_out:
+                result_text = f"未找到符号 {symbol!r} 的引用。"
             else:
-                result_text = raw_out
-        _tool_cache.search_put(cache_key, result_text)
-        if session_id:
-            _tool_cache.shared_put(session_id, ("find_references", cache_key), result_text)
-        return result_text
-    except FileNotFoundError:
-        pass
-    except subprocess.TimeoutExpired:
-        return "🚨 查找引用超时（15 秒），请缩小 dir_path 范围或指定 file_extensions 重试。"
-    except Exception as e:
-        return f"🚨 查找引用异常: {e}"
+                lines = raw_out.split('\n')
+                if len(lines) > max_refs:
+                    result_text = '\n'.join(lines[:max_refs]) + f"\n... (共 {len(lines)} 处引用，已显示前 {max_refs} 处)"
+                else:
+                    result_text = raw_out
+            _tool_cache.search_put(cache_key, result_text)
+            if session_id:
+                _tool_cache.shared_put(session_id, ("find_references", cache_key), result_text)
+            return result_text
+        except FileNotFoundError:
+            pass
+        except subprocess.TimeoutExpired:
+            return "🚨 查找引用超时（15 秒），请缩小 dir_path 范围或指定 file_extensions 重试。"
+        except Exception as e:
+            return f"🚨 查找引用异常: {e}"
 
     # Python 回退扫描（按整词边界匹配）
     word_re = re.compile(rf'\b{re.escape(symbol)}\b')

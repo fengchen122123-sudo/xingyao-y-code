@@ -177,7 +177,23 @@ def map_llm_error(exc: Any) -> LLMErrorInfo:
     text_lower = f"{exc_type} {raw_str}".lower()
     status_code = _extract_status_code(exc, raw_str)
 
-    # 网关内容过滤必须先于 500 判定：它是确定性的拒绝，不是服务商临时故障。
+    # 代理环境变量里的非法条目（典型是 NO_PROXY 中的 [::1]）会让 httpx 在建
+    # 客户端时抛 InvalidURL；不归到本分类只会显示笼统的“模型请求异常”。
+    if "invalidurl" in exc_type or "invalid port" in text_lower:
+        return LLMErrorInfo(
+            category="proxy_config",
+            title="代理配置异常 (InvalidURL)",
+            reason=(
+                "模型请求初始化时解析代理环境变量失败，通常是 NO_PROXY/no_proxy 中的 "
+                "IPv6 字面量带了方括号（如 [::1]）或条目格式非法。"
+            ),
+            suggestion=(
+                "请检查 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY 环境变量："
+                "IPv6 地址去掉方括号写成 ::1；或临时清空 NO_PROXY 后重试。"
+            ),
+            raw_message=raw_str,
+        )
+
     if looks_like_gateway_content_filter(raw_str):
         hit_words = gateway_filter_hit_words(raw_str)
         hit_hint = ""

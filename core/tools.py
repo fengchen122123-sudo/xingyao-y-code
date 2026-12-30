@@ -6175,43 +6175,49 @@ def glob_files(pattern, dir_path=".", cancel_event=None):
 
     try:
         rg = _get_rg_executable()
-        cmd = [rg, "--files", "--glob", pattern]
-        for _d in sorted(_get_search_exclude_dirs()):
-            cmd += ["--glob", f"!**/{_d}/"]
-        cmd.append(str(base))
-        result = _run_process_polled(cmd, SEARCH_CODE_TIMEOUT_SECONDS, cancel_event)
-        if result is None:
-            return "🛑 操作已被用户取消。"
-        if result.returncode in (0, 1):
-            output = result.stdout.strip()
-            if output:
-                lines = output.split("\n")
-                rel_matches = []
-                for line in lines:
-                    try:
-                        rel_matches.append(str(Path(line).relative_to(base)))
-                    except ValueError:
-                        rel_matches.append(line)
-                max_results = 100
-                truncated = len(rel_matches) > max_results
-                res = "\n".join(rel_matches[:max_results])
-                if truncated:
-                    res += f"\n\n... (匹配结果过多，已截断，共 {len(rel_matches)} 个匹配文件)"
+    except Exception:
+        rg = None
+    # rg 为 None（非 Windows 上既无系统 rg 也无 vendor/ripgrep/rg）时
+    # 直接跳过 ripgrep，走下面的 Python glob 兜底，避免构造 [None, ...] 抛 TypeError
+    if rg:
+        try:
+            cmd = [rg, "--files", "--glob", pattern]
+            for _d in sorted(_get_search_exclude_dirs()):
+                cmd += ["--glob", f"!**/{_d}/"]
+            cmd.append(str(base))
+            result = _run_process_polled(cmd, SEARCH_CODE_TIMEOUT_SECONDS, cancel_event)
+            if result is None:
+                return "🛑 操作已被用户取消。"
+            if result.returncode in (0, 1):
+                output = result.stdout.strip()
+                if output:
+                    lines = output.split("\n")
+                    rel_matches = []
+                    for line in lines:
+                        try:
+                            rel_matches.append(str(Path(line).relative_to(base)))
+                        except ValueError:
+                            rel_matches.append(line)
+                    max_results = 100
+                    truncated = len(rel_matches) > max_results
+                    res = "\n".join(rel_matches[:max_results])
+                    if truncated:
+                        res += f"\n\n... (匹配结果过多，已截断，共 {len(rel_matches)} 个匹配文件)"
+                    _tool_cache.glob_put(cache_key, res)
+                    if session_id:
+                        _tool_cache.shared_put(session_id, ("glob_files", cache_key), res)
+                    return res
+                res = f"未找到匹配 `{pattern}` 的文件。"
                 _tool_cache.glob_put(cache_key, res)
                 if session_id:
                     _tool_cache.shared_put(session_id, ("glob_files", cache_key), res)
                 return res
-            res = f"未找到匹配 `{pattern}` 的文件。"
-            _tool_cache.glob_put(cache_key, res)
-            if session_id:
-                _tool_cache.shared_put(session_id, ("glob_files", cache_key), res)
-            return res
-        elif result.returncode != 0:
-            _logger.warning("glob_files rg 错误 (rc=%s): %s", result.returncode, result.stderr.strip())
-    except FileNotFoundError:
-        _logger.debug("glob_files 未找到 ripgrep，回退到 Python glob")
-    except Exception as e:
-        _logger.warning("glob_files rg 调用异常: %s", e)
+            elif result.returncode != 0:
+                _logger.warning("glob_files rg 错误 (rc=%s): %s", result.returncode, result.stderr.strip())
+        except FileNotFoundError:
+            _logger.debug("glob_files 未找到 ripgrep，回退到 Python glob")
+        except Exception as e:
+            _logger.warning("glob_files rg 调用异常: %s", e)
 
     try:
         matches = glob.glob(pattern, root_dir=str(base), recursive=True)
