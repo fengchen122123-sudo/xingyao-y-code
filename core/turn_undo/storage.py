@@ -41,6 +41,14 @@ BOOT_ID = secrets.token_hex(16)
 
 _BLOB_GC_LOCK = threading.Lock()
 
+_FSYNC_ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def _undo_fsync_enabled() -> bool:
+    """blob 写入是否强制 fsync（默认关；YCODE_UNDO_FSYNC=1 打开强持久化）。"""
+    raw = (os.environ.get("YCODE_UNDO_FSYNC") or "").strip().lower()
+    return raw in _FSYNC_ENABLED_VALUES
+
 
 def now_ms() -> int:
     return time.time_ns() // 1_000_000
@@ -269,7 +277,14 @@ class BlobStore:
         return self.put_stream(io.BytesIO(data))
 
     def put_stream(self, reader) -> str:
-        """流式写入并返回内容哈希；不将大文件整体读入内存。"""
+        """流式写入并返回内容哈希；不将大文件整体读入内存。
+
+        默认不做 fsync：Windows 上每次 fsync 约 2~5ms，而每次 write/edit 都要写
+        2 个 blob（改前 + 改后），是写文件固定开销里最重的一项。进程崩溃不会丢数据
+        （页缓存在内核），只有掉电可能让最新 blob 缺失——那时 close_turn 的
+        blob_store.exists 检查会把该文件降级为不可撤销（不会写坏数据）。
+        需要强持久化可设 YCODE_UNDO_FSYNC=1。
+        """
         digest = hashlib.sha256()
         staging_path = self.staging / uuid.uuid4().hex
         try:
@@ -281,7 +296,8 @@ class BlobStore:
                     digest.update(chunk)
                     handle.write(chunk)
                 handle.flush()
-                os.fsync(handle.fileno())
+                if _undo_fsync_enabled():
+                    os.fsync(handle.fileno())
             sha256 = digest.hexdigest()
             final_path = self.blob_path(sha256)
             if final_path.exists():

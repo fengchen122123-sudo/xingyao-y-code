@@ -724,12 +724,13 @@ def _check_post_edit_diagnostics(resolved_path: Path, text: str) -> str:
     return ""
 
 
-def _on_file_mutated(resolved_path) -> None:
+def _on_file_mutated(resolved_path, *, sha256: str | None = None) -> None:
     session_id = _tool_cache.get_current_session() or ""
     try:
         from core.fresh_read_guard import record_write
 
-        record_write(session_id, str(resolved_path))
+        # sha256 来自 verify_after_mutation 的写入后校验结果，免掉一次整文件重读哈希
+        record_write(session_id, str(resolved_path), sha256=sha256)
     except Exception:
         pass
     try:
@@ -791,6 +792,7 @@ def write_file(file_path, content):
 
 def _write_file_locked(resolved, file_path, content, _tu_recorder, coordinator, NodeKind, TurnUndoError):
 
+    verified_state = None
     with _edit_file_lock(resolved):
         expected_mtime_ns = None
         if resolved.exists() and resolved.is_file():
@@ -908,13 +910,13 @@ def _write_file_locked(resolved, file_path, content, _tu_recorder, coordinator, 
             raise
         if handle is not None:
             try:
-                _tu_recorder.verify_after_mutation(handle)
+                verified_state = _tu_recorder.verify_after_mutation(handle)
             except TurnUndoError as error:
                 return (
                     f"🚨 文件已写入但未能通过可撤销性验证，本轮撤销保证失效"
                     f"（{file_path}）：\n{error.message}"
                 )
-    _on_file_mutated(resolved)
+    _on_file_mutated(resolved, sha256=getattr(verified_state, "sha256", None))
     diag = _check_post_edit_diagnostics(resolved, content)
     return f"✔ 文件 {file_path} 写入成功！{diag}"
 
@@ -2882,6 +2884,7 @@ def _recorded_atomic_write(resolved, encoding, new_content, *, file_path=None,
         )
     new_bytes = new_content.encode(encoding)
 
+    verified_state = None
     with coordinator.workspace_lock(_tu_coordinator.thread_workspace_root()):
         handle = None
         try:
@@ -2918,13 +2921,13 @@ def _recorded_atomic_write(resolved, encoding, new_content, *, file_path=None,
             if write_err:
                 _tu_recorder.rollback_prepared_mutation(handle)
                 return write_err
-            _tu_recorder.verify_after_mutation(handle)
+            verified_state = _tu_recorder.verify_after_mutation(handle)
         except TurnUndoError as error:
             return (
                 f"🚨 本次修改未能通过可撤销性验证，请重读文件后重试"
                 f"（{file_path or resolved}）：\n{error.message}"
             )
-    _on_file_mutated(resolved)
+    _on_file_mutated(resolved, sha256=getattr(verified_state, "sha256", None))
     return None
 
 

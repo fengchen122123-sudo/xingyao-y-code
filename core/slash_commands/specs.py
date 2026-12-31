@@ -1,4 +1,5 @@
 from core.slash_commands.goal_command import handle_goal
+from core.slash_commands.guidance_command import handle_guidance
 from core.slash_commands.local import handle_compact, handle_remember
 from core.slash_commands.prompts import build_prompt
 from core.slash_commands.tooling import (
@@ -77,6 +78,14 @@ _LOCAL_COMMANDS = (
         usage="/compact [保留指令]",
         kind="local",
         handler=handle_compact,
+    ),
+    CommandSpec(
+        name="/引导",
+        aliases=("/steer",),
+        summary="任务执行中补充引导：不打断执行，下一步生效；要求停止则立即中止",
+        usage="/引导 <引导内容>",
+        kind="local",
+        handler=handle_guidance,
     ),
 )
 

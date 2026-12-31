@@ -528,6 +528,25 @@ def _ordinary_tools_schema(excluded_names) -> list[dict]:
     return schemas + filter_reserved_tool_schemas(_get_mcp_manager().get_schemas())
 
 
+def warm_mcp_connection() -> bool:
+    """启动后台线程预热 MCP 连接（GUI/CLI 启动时调用）。
+
+    首次 get_tools_schema() 会同步等 _ensure_connected()（最长 CONNECT_TIMEOUT=10s）；
+    npx 型 MCP 实测首连 6~11s，不预热的话这段等待全落在用户的第一条消息上。
+    无论成功还是超时，这里都把「首次等待」标记为已完成——否则预热超时后
+    get_tools_schema() 会重置 future 再等一遍，等于白预热。
+    """
+    global _mcp_first_wait_done
+    ok = False
+    try:
+        ok = bool(_get_mcp_manager()._ensure_connected())
+    except Exception:
+        ok = False
+    finally:
+        _mcp_first_wait_done = True
+    return ok
+
+
 def get_tools_schema():
     global _mcp_first_wait_done
     if not _mcp_first_wait_done:
@@ -1431,6 +1450,14 @@ def _should_nudge_orchestration(*, allow_subagents, count, session_id, turn_id, 
 _ORIGINAL_EXECUTE_SINGLE_TOOL_CALL = _execute_single_tool_call
 
 
+def _guidance_pending(session) -> bool:
+    try:
+        from core.guidance import guidance_inbox
+        return guidance_inbox.has_pending(session)
+    except Exception:
+        return False
+
+
 def _chat_with_model_generator(
     model_name,
     api_key,
@@ -2192,6 +2219,30 @@ def _chat_with_model_generator(
                     pending_persistence.append(("user", _stop_notice_msg))
                 drained_stop_notices.extend(_drained_stop_notices)
                 flush_persistence()
+            if parent_session:
+                try:
+                    from core import guidance as _guidance_mod
+
+                    _guidance_items = _guidance_mod.guidance_inbox.take_for_step(parent_session)
+                except Exception:
+                    _guidance_items = []
+                if _guidance_items:
+                    for _guidance_item in _guidance_items:
+                        _guidance_msg = {
+                            "role": "user",
+                            "content": _guidance_mod.render_guidance_block(_guidance_item),
+                        }
+                        messages.append(_guidance_msg)
+                        pending_persistence.append(("user", _guidance_msg))
+                    flush_persistence()
+                    try:
+                        _notify_event(event_callback, "guidance_applied", {
+                            "seqs": [int(_it.seq) for _it in _guidance_items],
+                            "round": turn + 1,
+                            "session_name": parent_session,
+                        })
+                    except Exception:
+                        pass
             if budget_notice_provider is not None:
                 try:
                     _budget_notice_text = budget_notice_provider()
@@ -3396,6 +3447,16 @@ def _chat_with_model_generator(
                         _notify_event(event_callback, "notice", {"message": fallback_msg})
                 if promoted_reasoning and public_content:
                     yield from _yield_content(public_content)
+                if (
+                    parent_session
+                    and turn + 1 < max_turns
+                    and _guidance_pending(parent_session)
+                ):
+                    # 最终回答期间到达的引导：不结束回合，回到循环顶部注入后继续
+                    flush_persistence()
+                    if current_step is not None:
+                        current_step.complete()
+                    continue
                 flush_persistence()
                 if current_step is not None:
                     current_step.complete()

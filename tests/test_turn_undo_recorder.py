@@ -467,14 +467,14 @@ def test_prepare_rejects_via_capture_poisoned_symlink(env, monkeypatch):
 
     original = recorder.capture_node_state
 
-    def poisoned(path):
+    def poisoned(path, **kwargs):
         from core.turn_undo.models import NodeState
 
         if recorder.canonicalize_path(str(path)) == recorder.canonicalize_path(str(target)):
             return NodeState(
                 kind=NodeKind.SYMLINK, exists=True, symlink_target="C:/elsewhere",
             )
-        return original(path)
+        return original(path, **kwargs)
 
     cp, ctx = _begin_turn(env, turn="turn-symlink-poison")
     monkeypatch.setattr(recorder, "capture_node_state", poisoned)
@@ -510,3 +510,25 @@ def test_checkpoint_closed_message_includes_reason(env):
         assert exc.value.detail.get("status") == "unavailable"
     finally:
         recorder.release_context(cp.checkpoint_id)
+
+
+def test_compute_net_diff_small_text_uses_difflib(env):
+    store = env["storage"].blob_store
+    before = store.put_bytes(b"a\nb\n")
+    after = store.put_bytes(b"a\nc\n")
+
+    added, removed, kind = recorder.compute_net_diff(env["storage"], before, after)
+
+    assert kind == "text"
+    assert (added, removed) == (1, 1)
+
+
+def test_compute_net_diff_large_text_skips_difflib(env):
+    store = env["storage"].blob_store
+    before = store.put_bytes(b"a\n" * 12000)
+    after = store.put_bytes(b"a\n" * 11999 + b"b\n")
+
+    added, removed, kind = recorder.compute_net_diff(env["storage"], before, after)
+
+    assert kind == "text"
+    assert (added, removed) == (1, 1)

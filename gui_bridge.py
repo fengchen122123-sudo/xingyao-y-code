@@ -8788,6 +8788,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         if isinstance(action.get("action"), dict):
             action = action["action"]
         kind = str(action.get("action") or "")
+        if kind == "guidance":
+            return self.send_guidance(str(action.get("text") or ""), session_name)
         if kind == "commit":
             # 两阶段提交的落地在 _slash_commit：这里不再只弹一句"即将提交"，
             # 而是真的暂存 / 提交（细节与原因见该方法注释）。
@@ -10850,7 +10852,106 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.exception("清空工作流运行历史失败")
             return {"ok": False, "msg": str(e)}
 
-    def stop_current_turn(self, session_name: str = "") -> Dict[str, Any]:
+    def send_guidance(self, text: str, session_name: Optional[str] = None) -> Dict[str, Any]:
+        """任务执行中提交一条实时引导（GUI /引导、/steer 的落地实现）。
+
+        - steer：写入引导收件箱，下一个 step 顶部注入当前回合（不打断执行）。
+        - stop：规则命中停止意图 → 原文插到排队队首 + 走既有两段式取消
+          （stop_current_turn 的 reason="guidance_stop" 变体，不清空计划），
+          回合 finally 的 _drain_message_queue 会立刻把它作为新回合输入。
+        """
+        try:
+            target = session_name or self._current_session
+            clean = str(text or "").strip()
+            if not clean:
+                return {"ok": False, "msg": "用法：/引导 <引导内容>", "slash": True}
+            from core.guidance import guidance_inbox
+
+            turn_id = str(getattr(self, "_active_turn_ids", {}).get(target, "") or "")
+            with self._turn_start_lock:
+                if not self._is_turn_active(target):
+                    return {
+                        "ok": False,
+                        "msg": "当前没有正在执行的任务，直接发送消息即可",
+                        "slash": True,
+                    }
+                item = guidance_inbox.submit(target, clean, source="gui", turn_id=turn_id)
+                if item.kind == "stop":
+                    queue = self._message_queues.setdefault(target, [])
+                    queue.insert(0, {
+                        "id": f"q_{uuid.uuid4().hex[:8]}",
+                        "text": clean,
+                        "display_text": clean,
+                        "attachments": [],
+                        "queued_at": time.time(),
+                        "turn_source": "local",
+                    })
+                    self._emit_message_queue_snapshot(target)
+            if item.kind == "stop":
+                self.stop_current_turn(target, reason="guidance_stop")
+                # 运行中前端走 willQueue 分支不展示 res.notice，统一用 notice 事件回环提示
+                self.post_notice("引导判定为停止指令，正在中止当前回合…", target)
+                try:
+                    self.emit_event("guidance_stopped", {
+                        "session_name": target,
+                        "seq": item.seq,
+                        "text": clean,
+                    })
+                except Exception:
+                    logger.debug("推送 guidance_stopped 失败", exc_info=True)
+                return {
+                    "ok": True,
+                    "slash": True,
+                    "kind": "stop",
+                    "seq": item.seq,
+                }
+            self.post_notice(f"引导 #{item.seq} 已提交，将在下一步生效", target)
+            try:
+                self.emit_event("guidance_received", {
+                    "session_name": target,
+                    "seq": item.seq,
+                    "kind": item.kind,
+                    "text": clean,
+                })
+            except Exception:
+                logger.debug("推送 guidance_received 失败", exc_info=True)
+            return {
+                "ok": True,
+                "slash": True,
+                "kind": "steer",
+                "seq": item.seq,
+            }
+        except Exception as e:
+            logger.exception("send_guidance 失败")
+            return {"ok": False, "msg": str(e), "slash": True}
+
+    def _flush_leftover_guidance(self, session_name: str) -> None:
+        """回合结束兜底：未被消费的引导转成队首排队消息，避免丢失。"""
+        try:
+            from core.guidance import guidance_inbox
+
+            leftovers = guidance_inbox.pop_leftover(session_name)
+        except Exception:
+            return
+        if not leftovers:
+            return
+        try:
+            with self._turn_start_lock:
+                queue = self._message_queues.setdefault(session_name, [])
+                for item in reversed(leftovers):
+                    queue.insert(0, {
+                        "id": f"q_{uuid.uuid4().hex[:8]}",
+                        "text": item.text,
+                        "display_text": item.text,
+                        "attachments": [],
+                        "queued_at": time.time(),
+                        "turn_source": "local",
+                    })
+                self._emit_message_queue_snapshot(session_name)
+        except Exception:
+            logger.debug("回合结束兜底引导转排队失败", exc_info=True)
+
+    def stop_current_turn(self, session_name: str = "", *, reason: str = "user_stop") -> Dict[str, Any]:
         try:
             target = session_name or self._current_session
             self._invalidate_followup_suggestions(target)
@@ -10889,11 +10990,12 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     sec_pending.discard(target)
             except Exception:
                 pass
-            try:
-                from core.plan import suppress_plan_auto_continue
-                suppress_plan_auto_continue(target)
-            except Exception:
-                pass
+            if reason != "guidance_stop":
+                try:
+                    from core.plan import suppress_plan_auto_continue
+                    suppress_plan_auto_continue(target)
+                except Exception:
+                    pass
             turn_id = getattr(self, "_active_turn_ids", {}).get(target, "")
             if turn_id:
                 try:
@@ -11826,6 +11928,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     )
                 except Exception:
                     pass
+            self._flush_leftover_guidance(drain_session_name)
             self._drain_message_queue(drain_session_name)
             if (
                 not self._shutting_down

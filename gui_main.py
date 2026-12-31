@@ -792,11 +792,38 @@ def _start_preload_thread():
                     _supports_vision(model)
             except Exception:
                 pass
+            try:
+                import core.llm as _llm_module
+                _llm_module.tool_registry.all()
+            except Exception:
+                pass
         except Exception:
             # 预热失败绝不能影响启动：首个回合会按原有惰性路径加载
             pass
 
+    def _preload_mcp():
+        # 首次 get_tools_schema() 会同步等 mcp_manager._ensure_connected()（CONNECT_TIMEOUT=10s），
+        # npx 型 MCP 实测首连 6~11s——不预热的话这段等待全落在用户的第一条消息上。
+        # 界面（WebView2 独立进程）不受 Python GIL 影响；线程降到低优先级避免拖慢主线程。
+        import time as _time
+
+        try:
+            _time.sleep(1.5)
+            if sys.platform == "win32":
+                try:
+                    import ctypes
+                    ctypes.windll.kernel32.SetThreadPriority(
+                        ctypes.windll.kernel32.GetCurrentThread(), -2
+                    )
+                except Exception:
+                    pass
+            from core.llm import warm_mcp_connection
+            warm_mcp_connection()
+        except Exception:
+            pass
+
     threading.Thread(target=_preload, daemon=True, name="gui-preload").start()
+    threading.Thread(target=_preload_mcp, daemon=True, name="gui-preload-mcp").start()
 
 
 def _acquire_single_instance() -> bool:

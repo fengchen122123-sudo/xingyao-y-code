@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 
 _CAPTURE_CHUNK = 1024 * 1024
 
+# compute_net_diff 走 difflib 的行数上限（前后合计）；超过改用 O(n) 的行计数差近似
+_NET_DIFF_LINE_LIMIT = 20000
+
 
 def canonicalize_path(path: str | os.PathLike) -> str:
     """规范化绝对路径：解析中间目录符号链接；最终组件不跟随符号链接。
@@ -53,8 +56,12 @@ def display_path_for(workspace_root: str, canonical_path: str) -> str:
     return rel.replace(os.sep, "/")
 
 
-def capture_node_state(path: str) -> NodeState:
-    """lstat 捕获结点种类与身份；不跟随最终符号链接。"""
+def capture_node_state(path: str, *, hash_content: bool = True) -> NodeState:
+    """lstat 捕获结点种类与身份；不跟随最终符号链接。
+
+    hash_content=False 时普通文件不读内容算 sha256（sha256 置 None）：调用方已自行
+    读取内容并得到哈希（如 _capture_before_with_blob 的 blob 写入）时省掉一次整文件读。
+    """
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -84,17 +91,19 @@ def capture_node_state(path: str) -> NodeState:
             link_count=st.st_nlink,
         )
     if stat.S_ISREG(st.st_mode):
-        digest = hashlib.sha256()
-        try:
-            with open(path, "rb") as handle:
-                while True:
-                    chunk = handle.read(_CAPTURE_CHUNK)
-                    if not chunk:
-                        break
-                    digest.update(chunk)
-            content_sha = digest.hexdigest()
-        except OSError:
-            content_sha = None
+        content_sha = None
+        if hash_content:
+            digest = hashlib.sha256()
+            try:
+                with open(path, "rb") as handle:
+                    while True:
+                        chunk = handle.read(_CAPTURE_CHUNK)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                content_sha = digest.hexdigest()
+            except OSError:
+                content_sha = None
         return NodeState(
             kind=NodeKind.REGULAR_FILE,
             exists=True,
@@ -277,23 +286,13 @@ def release_context(checkpoint_id: str) -> None:
 
 
 def _capture_before_with_blob(storage: TurnUndoStorage, canonical_path: str) -> tuple[NodeState, Optional[str]]:
-    node = capture_node_state(canonical_path)
+    # 只为取 kind/size/mode 等元数据：内容哈希由 put_stream 流式写入时一并算出，
+    # 不再先读一遍整文件算 digest（旧实现是 3 次整文件读：capture + digest + put_stream）。
+    node = capture_node_state(canonical_path, hash_content=False)
     if node.kind is not NodeKind.REGULAR_FILE:
         return node, None
-    digest = hashlib.sha256()
     with open(canonical_path, "rb") as handle:
-        while True:
-            chunk = handle.read(_CAPTURE_CHUNK)
-            if not chunk:
-                break
-            digest.update(chunk)
-        handle.seek(0)
         blob_sha = storage.blob_store.put_stream(handle)
-    if digest.hexdigest() != blob_sha:
-        raise TurnUndoError(
-            UndoErrorCode.SNAPSHOT_CORRUPT,
-            f"修改前快照哈希不一致: {canonical_path}",
-        )
     return NodeState(
         kind=node.kind,
         exists=True,
@@ -715,7 +714,9 @@ def verify_after_mutation(handle: MutationHandle) -> NodeState:
             _fail(f"写入后出现 {actual.link_count} 个硬链接")
         if actual.size != planned.size:
             _fail(f"大小不一致: 计划 {planned.size} 实际 {actual.size}")
-        actual_sha = _sha256_file(canonical_path)
+        # capture_node_state 已对内容做过 sha256，直接复用；只有它读不出内容
+        # （sha256 为 None）时才回退到单独再读一遍（旧实现无条件读第二遍）。
+        actual_sha = actual.sha256 if actual.sha256 is not None else _sha256_file(canonical_path)
         if actual_sha != planned.sha256:
             _fail("内容哈希不一致（可能被外部并发修改）")
 
@@ -858,6 +859,17 @@ def compute_net_diff(
     after_lines = _load_text(after_blob)
     if before_lines is None or after_lines is None:
         return 0, 0, "binary"
+
+    # 超大文本跳过 difflib（最坏 O(n²)，几万行的文件会在回合关闭时卡住）：
+    # 用行多重集合差近似「净增删」，O(n) 且对增删行数语义等价（移动行不再重复计数）。
+    if len(before_lines) + len(after_lines) > _NET_DIFF_LINE_LIMIT:
+        from collections import Counter
+
+        before_counter = Counter(before_lines)
+        after_counter = Counter(after_lines)
+        added = sum((after_counter - before_counter).values())
+        removed = sum((before_counter - after_counter).values())
+        return added, removed, "text"
 
     import difflib
 

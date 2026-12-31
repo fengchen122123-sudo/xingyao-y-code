@@ -1158,7 +1158,7 @@ def _command_shell_options_for_completion(ttl: float = 5.0):
         return ()
 
 
-def _cancel_active_turn() -> None:
+def _cancel_active_turn(clear_plan: bool = True) -> None:
     from core.tools import subagent_manager
     from core.plan import plan_cancel_all
 
@@ -1174,7 +1174,50 @@ def _cancel_active_turn() -> None:
     # cancelled 同样满足 → 取消后仍会被要求带 plan_item_id、写类工具全被拒、
     # plan_write 重建也被挡。plan_cancel_all 会清空计划并抑制续推 nudge，
     # 否则下一回合收尾时「计划尚未执行完毕」还会把刚取消的任务复活。
-    plan_cancel_all("用户取消了计划")
+    # 引导停止是改方向不是放弃任务，clear_plan=False 时不取消计划。
+    if clear_plan:
+        plan_cancel_all("用户取消了计划")
+
+
+def _enqueue_msg_front(task: dict) -> None:
+    """把一条任务插到 msg_queue 队首（供引导停止后立刻以原文开启新回合）。"""
+    pending = []
+    while True:
+        try:
+            pending.append(msg_queue.get_nowait())
+        except queue.Empty:
+            break
+    msg_queue.put(task)
+    for item in pending:
+        msg_queue.put(item)
+
+
+def _submit_cli_steer(text: str) -> None:
+    """CLI /steer：任务执行中提交实时引导（不打断执行，下一步生效；停止类立即中止）。"""
+    args_text = str(text or "").strip()
+    if not args_text:
+        print_formatted_text(HTML("<ansired>❌ 用法: /steer &lt;引导内容&gt;</ansired>"))
+        return
+    from core.guidance import guidance_inbox
+
+    if not (is_thinking or active_cancel_event is not None or active_turn_id is not None):
+        print_formatted_text(HTML(
+            "<ansiyellow>ℹ 当前没有正在执行的任务，直接发送消息即可。</ansiyellow>"
+        ))
+        return
+    item = guidance_inbox.submit(
+        current_session, args_text, source="cli", turn_id=str(active_turn_id or "")
+    )
+    if item.kind == "stop":
+        _cancel_active_turn(clear_plan=False)
+        _enqueue_msg_front({"text": args_text, "was_queued": True, "session": current_session})
+        print_formatted_text(HTML(
+            "<ansired>🛑 引导判定为停止指令，正在中止当前回合…</ansired>"
+        ))
+        return
+    print_formatted_text(HTML(
+        f"<ansicyan>◈ 引导 #{item.seq} 已提交 · 将在下一步生效</ansicyan>"
+    ))
 
 
 def post_ui_event(event):
@@ -1831,6 +1874,15 @@ def _render_ui_event(event):
         _active_tool_status = None
         is_thinking = False
         task_status = "idle"
+
+    if event.kind == "guidance_applied":
+        seqs = event.payload.get("seqs") or []
+        t = _get_theme(current_theme)
+        seq_text = "、".join(f"#{s}" for s in seqs)
+        _print_ui_html(
+            f"  <style fg='{t['accent']}'>◈ 引导 {_esc(seq_text)} 已生效（第 {event.payload.get('round', '?')} 步）</style>\n"
+        )
+        return
 
 
 def drain_ui_events():
@@ -3561,6 +3613,7 @@ def handle_slash_command(command_text):
         _help_row("/open [path]", "在系统中打开文件/目录（无参=当前工作区）")
         _help_row("/clear-history [y]", "清空当前会话全部历史消息（不影响任务计划与长期记忆）")
         _help_row("/queue [list|cancel 序号|clear]", "管理排队中的消息（AI 忙碌时新消息会排队）")
+        _help_row("/steer <引导内容>", f"任务执行中给{agent}补充引导（不打断执行，下一步生效；要求停止会立即中止）")
         _help_row("/paste-image [说明]", "发送剪贴板图片给模型（可附说明文字）")
         _help_row("/update [check|download|cancel|install]", "检查/下载/安装新版本（安装会退出 星瑶Code）")
         _help_row("/changes [N]", "查看最近 N 个回合的文件变更汇总（默认 3）")
@@ -4043,6 +4096,9 @@ def handle_slash_command(command_text):
             for item in queued:
                 msg_queue.put(item)
             print_formatted_text(HTML("<ansired>❌ 用法: /queue [list|cancel &lt;序号&gt;|clear]</ansired>"))
+
+    elif cmd == "/steer":
+        _submit_cli_steer(command_text.strip()[len(parts[0]):].strip())
 
     elif cmd == "/paste-image":
         note = command_text[len("/paste-image"):].strip() or "（剪贴板图片）"
@@ -6946,9 +7002,10 @@ def run_cli():
         except Exception:
             pass
         try:
-            from core.mcp_client import mcp_manager, set_status_logger as _set_mcp_status_logger
+            from core.mcp_client import set_status_logger as _set_mcp_status_logger
+            from core.llm import warm_mcp_connection
             _set_mcp_status_logger(_mcp_status_to_ui)
-            mcp_manager._ensure_connected()
+            warm_mcp_connection()
         except Exception as e:
             logging.getLogger("py.warnings").warning("MCP 后台连接失败: %s", e)
 
@@ -6994,9 +7051,16 @@ def run_cli():
             _llm_module.tool_registry.all()
         except Exception:
             pass
-        # 刻意不在这里连 MCP：amap 实测要 6~7s（npx 拉起 + mcp 全家桶 import），
-        # 全程 CPU 密集，会持续抢 GIL 让键盘回显一顿一顿。MCP 交给首次请求时
-        # 的惰性连接（get_tools_schema 的有界等待，只等一次），界面先保持流畅。
+        # MCP 预热：首次 get_tools_schema() 会同步等 _ensure_connected()（最长 10s），
+        # npx 型 MCP 首连实测 6~11s。不预热的话这段等待全落在用户第一条消息上。
+        # 放到工具表预热之后再等 2s（此时首帧与键盘回显已稳定），仍在低优先级线程里跑。
+        # 若仍嫌启动期卡顿，可设 YCODE_MCP_WARMUP=0 关掉（回退为首次请求时惰性连接）。
+        try:
+            if (os.environ.get("YCODE_MCP_WARMUP") or "").strip().lower() not in {"0", "off", "false"}:
+                time.sleep(2.0)
+                _preload_mcp()
+        except Exception:
+            pass
         # 同理也不在后台预热 @文件清单：该缓存只在 UI 线程读写，跨线程会引入
         # 竞态，而它只有 0.17s，留给第一次输入 @ 时现扫更划算。
 
