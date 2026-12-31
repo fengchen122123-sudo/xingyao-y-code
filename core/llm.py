@@ -2146,7 +2146,12 @@ def _chat_with_model_generator(
     except Exception:
         _tool_cache_bound = False
     try:
-        from core.harness.turn_limits import load_turn_step_limit
+        from core.harness.turn_limits import (
+            build_turn_limit_final_warning,
+            build_turn_limit_warning,
+            load_turn_step_limit,
+            turn_limit_warning_remaining,
+        )
 
         max_turns = load_turn_step_limit()
         if harness_runtime is not None:
@@ -2205,6 +2210,37 @@ def _chat_with_model_generator(
                         "budget_notice",
                         {"message": str(_budget_notice_text)},
                     )
+            _remaining_turns = max_turns - turn
+            _limit_warning_text = None
+            if _remaining_turns == turn_limit_warning_remaining(max_turns):
+                # 接近轮次上限：提前让模型收敛，把已有结论/改动落盘或输出阶段总结，
+                # 而不是一路调用工具直到硬上限被强制判败、前面的工作全部白做。
+                _limit_warning_text = build_turn_limit_warning(turn, max_turns)
+            elif (
+                _remaining_turns == 1
+                and max_turns > 1
+                and turn_limit_warning_remaining(max_turns) > 1
+            ):
+                # 最后一轮兜底：禁止再调工具，直接输出阶段性结论，保证有产出可接续。
+                _limit_warning_text = build_turn_limit_final_warning(turn, max_turns)
+            if _limit_warning_text is not None:
+                _limit_warning_msg = {
+                    "role": "user",
+                    "content": _limit_warning_text,
+                }
+                messages.append(_limit_warning_msg)
+                pending_persistence.append(("user", _limit_warning_msg))
+                flush_persistence()
+                _notify_event(
+                    event_callback,
+                    "notice",
+                    {
+                        "message": (
+                            f"已接近单任务轮次上限（剩余 {_remaining_turns} 轮），"
+                            "已提示模型收敛并把结论/改动落盘。"
+                        )
+                    },
+                )
             if turn > 0:
                 _notify_event(event_callback, "round_started", {"round": turn + 1})
 
@@ -3887,10 +3923,11 @@ def _chat_with_model_generator(
         # 达到轮次上限但模型尚未正常文本收尾：提示消息写入历史并在当前 Step 上
         # 原子提交，最后一个已完整提交的 Step 保持 completed，Turn 显式失败为
         # StepLimitExceeded——不回滚副作用、不自动续跑、不发 turn_finished
+        _limit_session_hint = f"（会话：{parent_session}）" if parent_session else ""
         msg = (
             f"{TOOL_ERROR_PREFIX} 单任务已达到模型轮次上限（{max_turns} 轮），任务未完成。"
-            "已保留本轮代码、工具结果和测试记录；请发送“继续”开启新回合，"
-            "或在系统设置中调整上限。"
+            f"已保留本轮代码、工具结果和测试记录{_limit_session_hint}；"
+            "请发送“继续”开启新回合，或在系统设置中调整上限。"
         )
         limit_message = {"role": "assistant", "content": msg}
         messages.append(limit_message)
