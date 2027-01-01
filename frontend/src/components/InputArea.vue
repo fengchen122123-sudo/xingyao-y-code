@@ -86,7 +86,7 @@
             :height="textareaHeight"
             :skill-ids="skillIds"
             :command-ids="commandIds"
-            :placeholder="`向${store.agentName}提问… / 调用技能与 MCP，@ 引用文件`"
+            :placeholder="`给${store.agentName}发消息，输入 / 调用技能与 MCP，@ 引用文件`"
             @keydown="onKeydown"
             @input="detectToken"
             @click="detectToken"
@@ -102,7 +102,7 @@
             class="chip-btn plus-btn"
             title="附加文件"
             @click.stop="onAttachClick"
-          ><AppIcon name="paperclip" :size="14.5" :stroke-width="1.8" /></button>
+          ><AppIcon name="plus" :size="17" :stroke-width="1.8" /></button>
           <button
             data-test="screen-snip-button"
             class="chip-btn snip-btn"
@@ -118,7 +118,7 @@
             :class="`perm-${store.permissionMode}`"
             title="切换权限模式"
             @click.stop="togglePermDropdown"
-          ><span class="perm-dot" aria-hidden="true"></span><AppIcon class="perm-icon" name="shield" :size="13" :stroke-width="2" /><span class="perm-label">{{ formatPermMode(store.permissionMode) }}</span></button>
+          ><AppIcon class="perm-icon" name="shield" :size="13" :stroke-width="2" /><span class="perm-label">{{ formatPermMode(store.permissionMode) }}</span><AppIcon class="permission-chevron" name="chevron-down" :size="11" /></button>
           <span
             ref="ctxRingRef"
             class="ctx-ring"
@@ -569,8 +569,8 @@ async function undoQueue(item: QueuedMessage) {
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 #input-box:focus-within {
-  border-color: var(--xy-accent, var(--accent));
-  box-shadow: 0 0 0 3px var(--xy-accent-soft, var(--accent-soft)), var(--xy-shadow-composer, none);
+  border-color: var(--xy-focus, var(--xy-accent, var(--accent)));
+  box-shadow: var(--xy-shadow-composer, none);
 }
 #input-box.drop-hover {
   border-color: var(--xy-accent, var(--accent));
@@ -623,13 +623,6 @@ async function undoQueue(item: QueuedMessage) {
   flex-shrink: 0;
   padding: 0 10px;
   font-weight: 500;
-}
-.perm-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  flex-shrink: 0;
 }
 #input-bar .chip-btn {
   height: 28px;
@@ -723,7 +716,6 @@ async function undoQueue(item: QueuedMessage) {
   flex-shrink: 0;
   transition: background 0.15s, color 0.15s;
 }
-#input-box:focus-within #send-btn,
 #send-btn.active {
   background: var(--xy-accent, var(--accent));
   color: var(--xy-accent-fg, #fff);
@@ -784,7 +776,6 @@ async function undoQueue(item: QueuedMessage) {
   color: var(--red);
 }
 
-.perm-icon,
 .model-icon {
   display: none;
 }
@@ -796,7 +787,6 @@ async function undoQueue(item: QueuedMessage) {
 }
 
 @container composer (max-width: 660px) {
-  .permission-mode-btn .perm-dot,
   .permission-mode-btn .perm-label,
   .permission-mode-btn .permission-chevron {
     display: none;
@@ -876,7 +866,6 @@ async function undoQueue(item: QueuedMessage) {
   .ctx-percent {
     display: inline;
   }
-  .permission-mode-btn .perm-dot,
   .permission-mode-btn .perm-label,
   .permission-mode-btn .permission-chevron,
   .model-chip .model-label,

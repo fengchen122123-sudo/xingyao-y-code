@@ -23,7 +23,7 @@ import config
 SCHEMA_VERSION = 1
 THEME_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 BUILTIN_IDS = (
-    "builtin.dark", "builtin.light", "builtin.qq2009", "builtin.field-notes",
+    "builtin.dark", "builtin.light", "builtin.classic", "builtin.qq2009",
 )
 REGION_IDS = (
     "app_header", "sidebar", "conversation_toolbar", "workspace",
@@ -156,6 +156,25 @@ BUILTIN_THEMES = {
         "builtin.light",
         "light",
         {
+            "background_app": "#f7f8fa", "background_panel": "#ffffff", "background_card": "#f3f4f8",
+            "background_elevated": "#eaecf4", "border": "#e5e8f0",
+            "text_primary": "#242631", "text_bright": "#1c1e29", "text_secondary": "#505669",
+            "text_faint": "#747b90", "accent": "#5159cc", "accent_secondary": "#5159cc",
+            "accent_soft": "#5159cc1a", "success": "#2c8a4c", "warning": "#96700f",
+            "danger": "#cf3d36", "orange": "#b85e1f", "info": "#1a7f92", "purple": "#7b5fc0",
+            "code_background": "#f5f6fa", "float_background": "#fffffff7",
+            "font_sans": "'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif",
+            "font_mono": "'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace",
+            "radius_small": 4, "radius_medium": 8, "radius_large": 14,
+            "shadow_color": "#000000", "shadow_strength": 0.16,
+        },
+        {"background": "#ffffff", "text": "#242631", "border": "#e5e8f0", "mode": "light"},
+        name="星瑶白",
+    ),
+    "builtin.classic": _builtin_theme(
+        "builtin.classic",
+        "light",
+        {
             "background_app": "#f4f4f1", "background_panel": "#ffffff", "background_card": "#efefec",
             "background_elevated": "#e4e4e0", "border": "#e3e3de",
             "text_primary": "#2c2c2a", "text_bright": "#171716", "text_secondary": "#5c5c56",
@@ -169,6 +188,7 @@ BUILTIN_THEMES = {
             "shadow_color": "#000000", "shadow_strength": 0.16,
         },
         {"background": "#ffffff", "text": "#2c2c2a", "border": "#e3e3de", "mode": "light"},
+        name="星瑶经典",
     ),
     "builtin.qq2009": _builtin_theme(
         "builtin.qq2009",
@@ -196,34 +216,6 @@ BUILTIN_THEMES = {
             "composer": _region("#F2F8FE", "#123A5C", "#A9C8E4", "#3A8FD0"),
             "right_panel": _region("#E9F3FC", "#123A5C", "#A9C8E4", "#3A8FD0"),
             "statusbar": _region("#D5E5F4", "#2B5A7A", "#A9C8E4", "#3A8FD0"),
-        },
-    ),
-    "builtin.field-notes": _builtin_theme(
-        "builtin.field-notes",
-        "light",
-        {
-            "background_app": "#EFEADB", "background_panel": "#E5DFCB", "background_card": "#FBF8EF",
-            "background_elevated": "#FDFBF5", "border": "#D8D2BE",
-            "text_primary": "#29271F", "text_bright": "#1B1913", "text_secondary": "#6F6A59",
-            "text_faint": "#9A9480", "accent": "#E04E10", "accent_secondary": "#B83E0B",
-            "accent_soft": "#E04E1026", "success": "#2F9E5F", "warning": "#B08A1E",
-            "danger": "#C4442A", "orange": "#C97A10", "info": "#3A7D8C", "purple": "#7D64A8",
-            "code_background": "#E7E1CE", "float_background": "#FBF8EFF7",
-            "font_sans": "'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif",
-            "font_mono": "'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace",
-            "radius_small": 0, "radius_medium": 2, "radius_large": 5,
-            "shadow_color": "#29271F", "shadow_strength": 0.20,
-        },
-        {"background": "#1D3A2F", "text": "#E8E2D4", "border": "#122A21", "mode": "dark"},
-        name="内置 田野笔记",
-        regions={
-            "app_header": _region("#1D3A2F", "#E8E2D4", "#122A21", "#E04E10"),
-            "sidebar": _region("#1D3A2F", "#DCE5D8", "#163026", "#E04E10"),
-            "conversation_toolbar": _region("#E5DFCB", "#29271F", "#D8D2BE", "#E04E10"),
-            "workspace": _region("#EFEADB", "#29271F", "#D8D2BE", "#E04E10"),
-            "composer": _region("#E5DFCB", "#29271F", "#D8D2BE", "#E04E10"),
-            "right_panel": _region("#E5DFCB", "#29271F", "#D8D2BE", "#E04E10"),
-            "statusbar": _region("#1D3A2F", "#8FA493", "#163026", "#E04E10"),
         },
     ),
 }

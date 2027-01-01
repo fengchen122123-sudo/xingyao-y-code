@@ -272,6 +272,103 @@ class DispatchStore:
         except Exception as exc:
             logger.debug("secretary dispatch mark_status failed: %s", exc)
 
+    def append_prompt(
+        self, dispatch_id, text: str, *, only_waiting_blocked: bool = False
+    ) -> bool:
+        """给尚未开跑的任务追加要求；写入成功返回 True。
+
+        ``only_waiting_blocked=True`` 时仅在任务仍处于无错 ``blocked``（等待上游）
+        状态下写入，避免并发推进后误改已启动或已结束任务的台账正文。
+        """
+        try:
+            parsed_id = _to_int(dispatch_id)
+            if parsed_id is None:
+                return False
+            with self._manager.acquire_lock():
+                cursor = self._cursor()
+                if only_waiting_blocked:
+                    cursor.execute(
+                        """
+                        UPDATE secretary_dispatches
+                           SET prompt = prompt || ?
+                         WHERE id = ?
+                           AND status = ?
+                           AND COALESCE(error, '') = ''
+                        """,
+                        (_text(text), parsed_id, STATUS_BLOCKED),
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE secretary_dispatches SET prompt = prompt || ? WHERE id = ?",
+                        (_text(text), parsed_id),
+                    )
+                self._manager.conn.commit()
+                return cursor.rowcount > 0
+        except Exception as exc:
+            logger.debug("secretary dispatch append_prompt failed: %s", exc)
+            return False
+
+    def cancel_if_waiting_blocked(self, dispatch_id) -> bool:
+        """仅当任务仍处于无错 ``blocked``（等待上游）时原子置为 ``cancelled``。"""
+        try:
+            parsed_id = _to_int(dispatch_id)
+            if parsed_id is None:
+                return False
+            finished_at = _now()
+            with self._manager.acquire_lock():
+                cursor = self._cursor()
+                cursor.execute(
+                    """
+                    UPDATE secretary_dispatches
+                       SET status = ?, result_excerpt = '', error = '', finished_at = ?
+                     WHERE id = ?
+                       AND status = ?
+                       AND COALESCE(error, '') = ''
+                    """,
+                    (STATUS_CANCELLED, finished_at, parsed_id, STATUS_BLOCKED),
+                )
+                self._manager.conn.commit()
+                return cursor.rowcount > 0
+        except Exception as exc:
+            logger.debug("secretary dispatch cancel_if_waiting_blocked failed: %s", exc)
+            return False
+
+    def rename_target_session(self, old_name: str, new_name: str) -> int:
+        """会话改名后同步未完结派活的 ``target_session``（与同名 ``target_display``）。"""
+        old_clean = _text(old_name).strip()
+        new_clean = _text(new_name).strip()
+        if not old_clean or not new_clean or old_clean == new_clean:
+            return 0
+        try:
+            with self._manager.acquire_lock():
+                cursor = self._cursor()
+                cursor.execute(
+                    """
+                    UPDATE secretary_dispatches
+                       SET target_session = ?,
+                           target_display = CASE
+                               WHEN target_display = ? THEN ?
+                               ELSE target_display
+                           END
+                     WHERE target_session = ?
+                       AND status IN (?, ?, ?)
+                    """,
+                    (
+                        new_clean,
+                        old_clean,
+                        new_clean,
+                        old_clean,
+                        STATUS_QUEUED,
+                        STATUS_BLOCKED,
+                        STATUS_RUNNING,
+                    ),
+                )
+                self._manager.conn.commit()
+                return int(cursor.rowcount or 0)
+        except Exception as exc:
+            logger.debug("secretary dispatch rename_target_session failed: %s", exc)
+            return 0
+
     def set_depends_on(self, dispatch_id, depends_on: List[int]) -> None:
         try:
             parsed_id = _to_int(dispatch_id)

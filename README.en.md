@@ -1,6 +1,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![Version 1.4.12](https://img.shields.io/badge/Version-1.4.12-green.svg)](core/version.py)
+[![Version 1.4.13](https://img.shields.io/badge/Version-1.4.13-green.svg)](core/version.py)
 
 # 星瑶Code (XingYaoCode)
 
@@ -455,6 +455,9 @@ The `tokenrhythm_image` and `tokenrhythm_video` plugins supply these tools. Call
 | `manage_task` | Inspect / wait on / kill background tasks and background subagents |
 | `dispatch_task` / `dispatch_batch` | Secretary dispatch (single / batch, with intra-batch dependencies) |
 | `list_dispatches` / `get_dispatch_result` | Review the dispatch ledger and results |
+| `list_running_tasks` | Show live progress of tasks across sessions |
+| `guide_task` / `stop_task` | Steer / stop a dispatched task mid-run |
+| `organize_session` | Rename, archive or move a session (no deletion) |
 | `list_projects` / `list_sessions` / `read_session` | Secretary cross-project session listing and paginated history reading |
 | `manage_memory` | Secretary personal long-term memory management (`~/.xingyaocode/memory/` only) |
 | `open_session` | Open (switch to) a session |

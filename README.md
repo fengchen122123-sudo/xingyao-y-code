@@ -1,7 +1,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![Version 1.4.12](https://img.shields.io/badge/Version-1.4.12-green.svg)](core/version.py)
+[![Version 1.4.13](https://img.shields.io/badge/Version-1.4.13-green.svg)](core/version.py)
 
 # 星瑶Code (XingYaoCode)
 
@@ -470,6 +470,9 @@ venv\Scripts\python build_release.py --setup-only
 | `manage_task` | 查看 / 等待 / 终止后台任务与后台子代理 |
 | `dispatch_task` / `dispatch_batch` | 秘书派活（单条 / 批量，支持批次内依赖） |
 | `list_dispatches` / `get_dispatch_result` | 查看派活台账与结果 |
+| `list_running_tasks` | 查看各会话任务的实时进展 |
+| `guide_task` / `stop_task` | 中途引导 / 停止已派出的任务 |
+| `organize_session` | 重命名、归档、移动会话（不含删除） |
 | `list_projects` / `list_sessions` / `read_session` | 秘书跨项目浏览历史会话与分页回读对话 |
 | `manage_memory` | 秘书跨项目个人长期记忆读写（仅限 `~/.xingyaocode/memory/`） |
 | `open_session` | 打开（切换）指定会话 |

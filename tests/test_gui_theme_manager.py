@@ -102,6 +102,18 @@ def test_builtin_dark_is_complete(tmp_path):
         "font_sans": "'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif",
     }),
     ("builtin.light", {
+        "background_app": "#f7f8fa", "background_panel": "#ffffff",
+        "background_card": "#f3f4f8", "background_elevated": "#eaecf4",
+        "border": "#e5e8f0", "text_primary": "#242631", "text_bright": "#1c1e29",
+        "text_secondary": "#505669", "text_faint": "#747b90", "accent": "#5159cc",
+        "accent_secondary": "#5159cc", "accent_soft": "#5159cc1a",
+        "success": "#2c8a4c", "warning": "#96700f", "danger": "#cf3d36",
+        "orange": "#b85e1f", "info": "#1a7f92", "purple": "#7b5fc0",
+        "code_background": "#f5f6fa", "float_background": "#fffffff7",
+        "font_mono": "'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace",
+        "font_sans": "'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif",
+    }),
+    ("builtin.classic", {
         "background_app": "#f4f4f1", "background_panel": "#ffffff",
         "background_card": "#efefec", "background_elevated": "#e4e4e0",
         "border": "#e3e3de", "text_primary": "#2c2c2a", "text_bright": "#171716",
@@ -160,9 +172,9 @@ def test_list_themes_includes_builtin_and_user_summaries(tmp_path):
     repo.save_theme(minimal_theme("rose"))
     assert repo.list_themes() == [
         {"id": "builtin.dark", "name": "内置深色", "appearance": "dark", "extends": "builtin.dark", "builtin": True},
-        {"id": "builtin.light", "name": "内置浅色", "appearance": "light", "extends": "builtin.light", "builtin": True},
+        {"id": "builtin.light", "name": "星瑶白", "appearance": "light", "extends": "builtin.light", "builtin": True},
+        {"id": "builtin.classic", "name": "星瑶经典", "appearance": "light", "extends": "builtin.classic", "builtin": True},
         {"id": "builtin.qq2009", "name": "内置 QQ2009", "appearance": "light", "extends": "builtin.qq2009", "builtin": True},
-        {"id": "builtin.field-notes", "name": "内置 田野笔记", "appearance": "light", "extends": "builtin.field-notes", "builtin": True},
         {"id": "rose", "name": "rose", "appearance": "light", "extends": "builtin.light", "builtin": False},
     ]
 
@@ -185,36 +197,17 @@ def test_builtin_qq2009_theme_is_available_and_valid(tmp_path):
     assert copy["regions"]["statusbar"]["background"] == "#D5E5F4"
     assert copy["tokens"]["radius_medium"] == 5
     assert [item["id"] for item in repo.list_themes()] == [
-        "builtin.dark", "builtin.light", "builtin.qq2009", "builtin.field-notes",
+        "builtin.dark", "builtin.light", "builtin.classic", "builtin.qq2009",
         "qq2009-copy",
     ]
-
-
-def test_builtin_field_notes_theme_is_available_and_valid(tmp_path):
-    repo = make_repo(tmp_path)
-    theme = repo.get_theme("builtin.field-notes")
-    assert theme["builtin"] is True
-    assert theme["name"] == "内置 田野笔记"
-    assert theme["appearance"] == "light"
-    assert set(theme["regions"]) == set(REGION_IDS)
-    assert theme["tokens"]["accent"] == "#E04E10"
-    assert theme["tokens"]["background_app"] == "#EFEADB"
-    assert theme["native_titlebar"]["mode"] == "dark"
-    copy = repo.copy_theme("builtin.field-notes", "field-notes-copy", "田野笔记副本")
-    assert copy["builtin"] is False
-    assert copy["extends"] == "builtin.field-notes"
-    assert copy["regions"]["sidebar"]["background"] == "#1D3A2F"
-    assert copy["regions"]["workspace"]["background"] == "#EFEADB"
-    assert copy["regions"]["statusbar"]["background"] == "#1D3A2F"
-    assert copy["tokens"]["radius_medium"] == 2
 
 
 def test_removed_builtin_themes_are_gone(tmp_path):
     repo = make_repo(tmp_path)
     assert [item["id"] for item in repo.list_themes()] == [
-        "builtin.dark", "builtin.light", "builtin.qq2009", "builtin.field-notes",
+        "builtin.dark", "builtin.light", "builtin.classic", "builtin.qq2009",
     ]
-    for theme_id in ("builtin.lamp", "builtin.daybreak"):
+    for theme_id in ("builtin.lamp", "builtin.daybreak", "builtin.field-notes"):
         with pytest.raises(ThemeError):
             repo.get_theme(theme_id)
 

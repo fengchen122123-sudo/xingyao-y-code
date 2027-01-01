@@ -53,6 +53,24 @@ class SecretaryDispatchService:
         """切换到目标会话；返回 {ok, session_name, display_name, workdir}。"""
         raise NotImplementedError
 
+    def list_running_tasks(self) -> dict:
+        """实时进展；返回 {running, waiting, interrupted}。"""
+        raise NotImplementedError
+
+    def guide_task(self, text: str = "", dispatch_id: int = 0, target: str = "") -> dict:
+        """引导执行中的任务，或给未开跑的派活追加要求。"""
+        raise NotImplementedError
+
+    def stop_task(self, dispatch_id: int = 0, target: str = "") -> dict:
+        """停止执行中的任务，或撤下未开跑的派活。"""
+        raise NotImplementedError
+
+    def organize_session(
+        self, action: str = "", target: str = "", new_name: str = "", workdir: str = ""
+    ) -> dict:
+        """整理会话：rename / archive / unarchive / move（不提供删除）。"""
+        raise NotImplementedError
+
     def list_dispatches(
         self,
         status: str = "",

@@ -1304,3 +1304,88 @@ def test_keepalive_rename_and_remove_prevent_orphan_keepalive():
     finally:
         keepalive_mod.cache_keepalive_service.remove_session("hook-old")
         keepalive_mod.cache_keepalive_service.remove_session("hook-new")
+
+
+@pytest.mark.parametrize(
+    "api_base",
+    [
+        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        "https://workspace-123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    ],
+)
+def test_dashscope_deepseek_keepalive_preserves_tool_choice_and_thinking(api_base):
+    from core.cache_keepalive import build_keepalive_request
+
+    original = {
+        "model": "openai/deepseek-v4.1-flash-1214",
+        "api_key": "secret",
+        "api_base": api_base,
+        "messages": [
+            {"role": "system", "content": "stable"},
+            {"role": "user", "content": "inspect"},
+        ],
+        "tools": [{"type": "function", "function": {"name": "read_file"}}],
+        "tool_choice": "auto",
+        "extra_body": {
+            "thinking": {"type": "enabled"},
+            "enable_thinking": True,
+            "reasoning_effort": "high",
+        },
+        "stream": True,
+        "max_tokens": 128000,
+    }
+
+    keepalive = build_keepalive_request(original)
+
+    assert keepalive["tool_choice"] == "auto"
+    assert keepalive["extra_body"]["thinking"] == {"type": "enabled"}
+    assert keepalive["extra_body"]["enable_thinking"] is True
+    assert "reasoning_effort" not in keepalive["extra_body"]
+    assert keepalive["max_tokens"] == 1
+    assert keepalive["stream"] is False
+
+
+def test_dashscope_deepseek_resolve_keepalive_interval_defaults_to_60s(monkeypatch):
+    from core.cache_keepalive import (
+        DASHSCOPE_DEEPSEEK_DEFAULT_KEEPALIVE_SECONDS,
+        resolve_keepalive_interval,
+    )
+
+    token_plan_base = (
+        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    )
+    monkeypatch.setattr("core.model_manager.load_config", lambda: {})
+
+    assert (
+        resolve_keepalive_interval("openai/deepseek-v4.1-flash-1214", token_plan_base)
+        == DASHSCOPE_DEEPSEEK_DEFAULT_KEEPALIVE_SECONDS
+        == 60
+    )
+    assert (
+        resolve_keepalive_interval("openai/deepseek-v4-pro", "https://api.deepseek.com")
+        == 120
+    )
+    assert (
+        resolve_keepalive_interval("openai/qwen3.8-max", token_plan_base)
+        == 120
+    )
+
+    # 用户显式配置（含 0 关闭或自定义间隔）始终优先
+    monkeypatch.setattr(
+        "core.model_manager.load_config",
+        lambda: {"prompt_cache_keepalive_seconds": 0},
+    )
+    assert (
+        resolve_keepalive_interval("openai/deepseek-v4.1-flash-1214", token_plan_base)
+        == 0
+    )
+
+    monkeypatch.setattr(
+        "core.model_manager.load_config",
+        lambda: {"prompt_cache_keepalive_seconds": 180},
+    )
+    assert (
+        resolve_keepalive_interval("openai/deepseek-v4.1-flash-1214", token_plan_base)
+        == 180
+    )

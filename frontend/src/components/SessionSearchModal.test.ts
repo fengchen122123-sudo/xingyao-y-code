@@ -2,14 +2,14 @@ import { mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
-import Sidebar from './Sidebar.vue';
+import Topbar from './Topbar.vue';
 import SessionSearchModal from './SessionSearchModal.vue';
 import { useAppStore } from '../stores/appStore';
 
-it('点击侧边栏搜索按钮打开会话搜索弹窗', async () => {
+it('点击顶栏搜索按钮打开会话搜索弹窗', async () => {
   const pinia = createPinia();
   setActivePinia(pinia);
-  const wrapper = mount(Sidebar, { global: { plugins: [pinia] } });
+  const wrapper = mount(Topbar, { global: { plugins: [pinia] } });
   const store = useAppStore();
 
   expect(store.sessionSearchModal.show).toBe(false);

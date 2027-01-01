@@ -174,20 +174,28 @@ describe('applyGuiTheme', () => {
   it('global image also makes region background colors transparent', async () => {
     const value = themeWithWorkspaceImage();
     value.app_image.image = 'assets/global.png';
-    // 分区背景设为不透明——全局图模式下仍必须强制透明，否则实底盖住全局图
+    // 分区背景设为不透明、image_opacity 设为 0.1——全局图模式下背景与分区遮罩都必须归零，否则盖住全局图
     value.regions.workspace.background_opacity = 1;
+    value.regions.workspace.image_opacity = 0.1;
     const api = fakeApiWithAsset();
 
     const applied = await applyGuiTheme(value, api);
 
     expect(document.documentElement.style.getPropertyValue('--theme-workspace-bg-opacity-pct')).toBe('0%');
+    expect(document.documentElement.style.getPropertyValue('--theme-workspace-image-mask-pct')).toBe('0%');
     expect(document.documentElement.style.getPropertyValue('--theme-workspace-bg-opacity')).toBe('1');
     applied.dispose();
 
     value.app_image.image = null;
     const restored = await applyGuiTheme(value, api);
     expect(document.documentElement.style.getPropertyValue('--theme-workspace-bg-opacity-pct')).toBe('100%');
+    expect(document.documentElement.style.getPropertyValue('--theme-workspace-image-mask-pct')).toBe('90%');
     restored.dispose();
+
+    value.regions.workspace.image = null;
+    const noImage = await applyGuiTheme(value, api);
+    expect(document.documentElement.style.getPropertyValue('--theme-workspace-image-mask-pct')).toBe('0%');
+    noImage.dispose();
   });
 
   it('reuses a blob URL when multiple regions reference the same asset', async () => {

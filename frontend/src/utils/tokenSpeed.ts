@@ -98,3 +98,10 @@ export function formatDuration(seconds: number | undefined | null): string {
   if (v < 10) return `${v.toFixed(1)}s`;
   return `${Math.round(v)}s`;
 }
+
+export function formatWorkTime(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  if (whole < 60) return `${whole}秒`;
+  const minutes = Math.floor(whole / 60);
+  return whole % 60 ? `${minutes}分钟 ${whole % 60}秒` : `${minutes}分钟`;
+}

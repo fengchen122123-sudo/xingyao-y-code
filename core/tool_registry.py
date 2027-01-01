@@ -1661,6 +1661,80 @@ def build_default_registry(profile: str | None = None) -> ToolRegistry:
             side_effect_scope="system",
         ),
         ToolSpec(
+            name="list_running_tasks",
+            description=(
+                "看所有工作会话此刻的实时进展（秘书专用）：running 含每个执行中任务的"
+                "耗时、最近几步、计划完成数、是否卡在等用户授权（waiting_permission）、"
+                "多久没动静（idle_seconds）；waiting 是排队或等上游的派活；interrupted "
+                "是台账未收尾但已不在执行的派活。用户问「现在做到哪了」、或引导 / 停止"
+                "任务之前先用它。不要在同一回合里反复轮询。返回 JSON 字符串。"
+            ),
+            input_schema=_schema({}),
+            execute=tools.list_running_tasks,
+            read_only=True,
+            requires_permission=False,
+            parallel_safe=True,
+            activity_description="查看任务实时进展",
+            side_effect_scope="none",
+        ),
+        ToolSpec(
+            name="guide_task",
+            description=(
+                "中途引导一个已派出的任务（秘书专用）：执行中的任务会在下一步按新要求"
+                "调整方向，不打断、不重来；还在排队或等上游的派活则把要求并入任务正文。"
+                "用于纠偏、补充约束、改优先级。优先传 dispatch_id；用户自己开的会话没有"
+                "编号，传 target 会话名。任务已结束时会报错，此时改用 dispatch_task 派给"
+                "同一会话。要整个停掉请用 stop_task。返回 JSON 字符串。"
+            ),
+            input_schema=_schema({
+                "text": {"type": "string", "description": "引导内容（必填）：写清要改什么、保留什么，让没看过本对话的执行者也能照做"},
+                "dispatch_id": {"type": "integer", "default": 0, "description": "任务编号，优先使用"},
+                "target": {"type": "string", "default": "", "description": "会话名或显示名；没有任务编号时使用"},
+            }, ["text"]),
+            execute=tools.guide_task,
+            requires_permission=False,
+            parallel_safe=False,
+            activity_description="引导执行中的任务",
+            side_effect_scope="system",
+        ),
+        ToolSpec(
+            name="stop_task",
+            description=(
+                "停止一个执行中的任务，或撤下还没开跑的派活（秘书专用）。已完成的改动"
+                "保持原样、不会回滚；依赖它的下游任务不再启动。仅在用户明确要求停止时"
+                "使用，只是调整方向请用 guide_task。返回的 queued_remaining 大于 0 表示"
+                "该会话还有排队消息会接着执行。返回 JSON 字符串。"
+            ),
+            input_schema=_schema({
+                "dispatch_id": {"type": "integer", "default": 0, "description": "任务编号，优先使用"},
+                "target": {"type": "string", "default": "", "description": "会话名或显示名；没有任务编号时使用"},
+            }),
+            execute=tools.stop_task,
+            requires_permission=False,
+            parallel_safe=False,
+            activity_description="停止任务",
+            side_effect_scope="system",
+        ),
+        ToolSpec(
+            name="organize_session",
+            description=(
+                "整理工作会话（秘书专用）：rename 重命名、archive 归档、unarchive 取消"
+                "归档、move 移到另一个已存在的项目目录。都可以撤回；不支持删除会话。"
+                "执行中的会话不能重命名、移动或归档。返回 JSON 字符串。"
+            ),
+            input_schema=_schema({
+                "action": {"type": "string", "enum": ["rename", "archive", "unarchive", "move"], "description": "操作类型"},
+                "target": {"type": "string", "description": "会话名或显示名（必填）"},
+                "new_name": {"type": "string", "default": "", "description": "rename 时必填：新会话名"},
+                "workdir": {"type": "string", "default": "", "description": "move 时必填：目标项目目录，GLOBAL 表示自由对话分组"},
+            }, ["action", "target"]),
+            execute=tools.organize_session,
+            requires_permission=False,
+            parallel_safe=False,
+            activity_description="整理会话",
+            side_effect_scope="system",
+        ),
+        ToolSpec(
             name="open_session",
             description=(
                 "把用户带到某个历史会话（秘书专用）：纯系统层切换，界面直接切过去，"

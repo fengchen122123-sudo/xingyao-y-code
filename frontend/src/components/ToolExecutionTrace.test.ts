@@ -136,7 +136,7 @@ describe('ToolExecutionTrace', () => {
     const rows = wrapper.findAll('.trace-row');
     expect(rows).toHaveLength(2);
     expect(rows[0].get('.trace-kind').text()).toBe('读取');
-    expect(rows[0].get('.trace-target').text()).toBe('2 个文件');
+    expect(rows[0].get('.trace-target').text()).toBe('2 个文件 · a.ts、b.ts');
     await rows[0].get('[data-row-toggle]').trigger('click');
     const files = rows[0].findAll('.trace-files li');
     expect(files).toHaveLength(2);

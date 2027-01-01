@@ -165,7 +165,7 @@ html[data-gui-theme-id="builtin.dark"] {
 }
 
 :root.light:not([data-gui-theme-id]),
-html[data-gui-theme-id="builtin.light"] {
+html:is([data-gui-theme-id="builtin.light"], [data-gui-theme-id="builtin.classic"]) {
   --xy-bg: #f4f4f1;
   --xy-sidebar: #f4f4f1;
   --xy-canvas: #ffffff;
@@ -211,21 +211,44 @@ html[data-gui-theme-id="builtin.light"] {
   --mono: "JetBrains Mono", "Cascadia Code", "Consolas", ui-monospace, SFMono-Regular, monospace;
 }
 
-html[data-gui-theme-id="builtin.light"] [data-theme-region="app_header"],
+html[data-gui-theme-id="builtin.light"] {
+  --xy-bg: #f7f8fa;
+  --xy-sidebar: #f7f8fa;
+  --xy-surface: #f5f6fa;
+  --xy-hover: #eef0f5;
+  --xy-active: #e9ebff;
+  --xy-selection-text: #414bc4;
+  --xy-border: #e5e8f0;
+  --xy-border-strong: #d8ddec;
+  --xy-text: #242631;
+  --xy-text-2: #505669;
+  --xy-text-3: #747b90;
+  --xy-accent: #5159cc;
+  --xy-focus: #b7bfe9;
+  --xy-accent-soft: #e9ebff;
+  --xy-user-bubble: #f2f3f7;
+  --xy-shadow-composer: 0 6px 24px rgba(55, 67, 108, 0.06);
+}
+
+html:is([data-gui-theme-id="builtin.light"], [data-gui-theme-id="builtin.classic"], [data-gui-theme-id="builtin.dark"], :not([data-gui-theme-id])) .xy-main-card {
+  background: var(--xy-canvas);
+}
+
+html:is([data-gui-theme-id="builtin.light"], [data-gui-theme-id="builtin.classic"]) [data-theme-region="app_header"],
 html[data-gui-theme-id="builtin.dark"] [data-theme-region="app_header"] {
   --theme-region-bg: var(--xy-bg);
   --theme-region-text: var(--xy-text);
   --theme-region-border: var(--xy-border);
   --theme-region-accent: var(--xy-accent);
 }
-html[data-gui-theme-id="builtin.light"] [data-theme-region="sidebar"],
+html:is([data-gui-theme-id="builtin.light"], [data-gui-theme-id="builtin.classic"]) [data-theme-region="sidebar"],
 html[data-gui-theme-id="builtin.dark"] [data-theme-region="sidebar"] {
   --theme-region-bg: var(--xy-sidebar);
   --theme-region-text: var(--xy-text);
   --theme-region-border: var(--xy-border);
   --theme-region-accent: var(--xy-accent);
 }
-html[data-gui-theme-id="builtin.light"] [data-theme-region="composer"],
+html:is([data-gui-theme-id="builtin.light"], [data-gui-theme-id="builtin.classic"]) [data-theme-region="composer"],
 html[data-gui-theme-id="builtin.dark"] [data-theme-region="composer"] {
   --theme-region-bg: var(--xy-canvas);
   --theme-region-text: var(--xy-text);
@@ -233,7 +256,7 @@ html[data-gui-theme-id="builtin.dark"] [data-theme-region="composer"] {
   --theme-region-accent: var(--xy-accent);
   --theme-region-surface: var(--xy-card);
 }
-html[data-gui-theme-id="builtin.light"] [data-theme-region="workspace"],
+html:is([data-gui-theme-id="builtin.light"], [data-gui-theme-id="builtin.classic"]) [data-theme-region="workspace"],
 html[data-gui-theme-id="builtin.dark"] [data-theme-region="workspace"] {
   --theme-region-bg: var(--xy-canvas);
   --theme-region-text: var(--xy-text);
@@ -242,20 +265,20 @@ html[data-gui-theme-id="builtin.dark"] [data-theme-region="workspace"] {
   --theme-region-surface: var(--xy-card);
   --theme-region-surface-panel: var(--xy-surface);
 }
-html[data-gui-theme-id="builtin.light"] [data-theme-region="workspace"] .msg-user .bubble[class],
+html:is([data-gui-theme-id="builtin.light"], [data-gui-theme-id="builtin.classic"]) [data-theme-region="workspace"] .msg-user .bubble[class],
 html[data-gui-theme-id="builtin.dark"] [data-theme-region="workspace"] .msg-user .bubble[class] {
   background: var(--xy-user-bubble) !important;
 }
-html[data-gui-theme-id="builtin.light"] [data-theme-region="conversation_toolbar"],
+html:is([data-gui-theme-id="builtin.light"], [data-gui-theme-id="builtin.classic"]) [data-theme-region="conversation_toolbar"],
 html[data-gui-theme-id="builtin.dark"] [data-theme-region="conversation_toolbar"],
-html[data-gui-theme-id="builtin.light"] [data-theme-region="statusbar"],
+html:is([data-gui-theme-id="builtin.light"], [data-gui-theme-id="builtin.classic"]) [data-theme-region="statusbar"],
 html[data-gui-theme-id="builtin.dark"] [data-theme-region="statusbar"] {
   --theme-region-bg: var(--xy-canvas);
   --theme-region-text: var(--xy-text);
   --theme-region-border: var(--xy-border);
   --theme-region-accent: var(--xy-accent);
 }
-html[data-gui-theme-id="builtin.light"] [data-theme-region="right_panel"],
+html:is([data-gui-theme-id="builtin.light"], [data-gui-theme-id="builtin.classic"]) [data-theme-region="right_panel"],
 html[data-gui-theme-id="builtin.dark"] [data-theme-region="right_panel"] {
   --theme-region-bg: var(--xy-surface);
   --theme-region-text: var(--xy-text);
@@ -573,7 +596,7 @@ button {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-height: calc(100vh - 160px);
+  min-height: calc(100vh - 150px);
   padding: 32px 24px;
   animation: fadein 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   user-select: none;
@@ -617,15 +640,15 @@ button {
   max-width: var(--empty-col-width, 660px);
   background: var(--theme-region-surface, var(--bg1));
   border: 1px solid var(--xy-border-strong, var(--border));
-  border-radius: 16px;
-  padding: 14px;
+  border-radius: 20px;
+  padding: 16px;
   box-shadow: var(--xy-shadow-composer, none);
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .kimi-card:focus-within {
-  border-color: var(--xy-accent, var(--accent));
-  box-shadow: 0 0 0 3px var(--xy-accent-soft, var(--accent-soft)), var(--xy-shadow-composer, none);
+  border-color: var(--xy-focus, var(--xy-accent, var(--accent)));
+  box-shadow: var(--xy-shadow-composer, none);
 }
 
 .kimi-card.drop-hover {
@@ -728,10 +751,13 @@ button {
   --permission-soft: var(--xy-rose-soft, color-mix(in srgb, var(--red) 12%, transparent));
 }
 
+html[data-gui-theme-id="builtin.light"] .permission-mode-btn.perm-full {
+  --permission-color: #b9470c;
+}
 .permission-mode-btn.permission-mode-btn.permission-mode-btn {
   border: none;
   color: var(--permission-color);
-  background: var(--permission-soft);
+  background: transparent;
   font-weight: 500;
 }
 
@@ -763,7 +789,6 @@ button {
   transition: background 0.15s, color 0.15s;
 }
 
-.kimi-card:focus-within .kimi-send-btn,
 .kimi-send-btn.active {
   background: var(--xy-accent, var(--accent));
   color: var(--xy-accent-fg, #fff);
@@ -774,8 +799,8 @@ button {
 }
 
 .kimi-footer-workdir {
-  margin-top: 16px;
-  max-width: 100%;
+  max-width: 150px;
+  min-width: 50px;
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
@@ -784,14 +809,14 @@ button {
   border: none;
   border-radius: 999px;
   height: 28px;
-  padding: 0 12px;
-  font-size: 12px;
-  color: var(--xy-text-3, var(--text-faint));
+  padding: 0 6px;
+  font-size: 13px;
+  color: var(--xy-text-2, var(--text-dim));
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
 
-html[data-gui-theme-id="builtin.light"] .kimi-footer-workdir,
+html:is([data-gui-theme-id="builtin.light"], [data-gui-theme-id="builtin.classic"]) .kimi-footer-workdir,
 html[data-gui-theme-id="builtin.dark"] .kimi-footer-workdir,
 html:not([data-gui-theme-id]) .kimi-footer-workdir {
   background: transparent;
@@ -822,7 +847,7 @@ html:not([data-gui-theme-id]) .kimi-footer-workdir {
   background: transparent;
   color: var(--xy-text-3, var(--text-faint));
   font-family: inherit;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 26px;
   display: inline-flex;
   align-items: center;
@@ -837,12 +862,6 @@ html:not([data-gui-theme-id]) .kimi-footer-workdir {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.kimi-prompt-sparkle {
-  color: var(--accent, var(--xy-accent, currentColor));
-  opacity: 0.72;
-  flex-shrink: 0;
 }
 
 .kimi-prompt-chip.is-ai {
@@ -1169,7 +1188,6 @@ body.light .fp-pre .hljs-deletion { color: #82071e; }
   }
 
   #topbar .window-controls,
-  #topbar .titlebar-drag,
   #topbar .update-topbar-btn,
   #topbar #btn-toggle-right {
     display: none;

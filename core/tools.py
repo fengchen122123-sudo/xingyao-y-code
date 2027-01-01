@@ -6640,6 +6640,42 @@ def create_project(path="", cancel_event=None):
     return _secretary_json(payload)
 
 
+def _call_secretary_service(label, method, cancel_event, **kwargs):
+    service, error = _secretary_dispatch_service()
+    if service is None:
+        return error
+    _raise_if_cancelled(cancel_event)
+    try:
+        result = getattr(service, method)(**kwargs)
+    except Exception as exc:
+        return f"🚨 {label}失败：{exc}"
+    return _secretary_json(result)
+
+
+def list_running_tasks(cancel_event=None):
+    return _call_secretary_service("查询实时进展", "list_running_tasks", cancel_event)
+
+
+def guide_task(text="", dispatch_id=0, target="", cancel_event=None):
+    return _call_secretary_service(
+        "引导任务", "guide_task", cancel_event,
+        text=text, dispatch_id=dispatch_id, target=target,
+    )
+
+
+def stop_task(dispatch_id=0, target="", cancel_event=None):
+    return _call_secretary_service(
+        "停止任务", "stop_task", cancel_event, dispatch_id=dispatch_id, target=target
+    )
+
+
+def organize_session(action="", target="", new_name="", workdir="", cancel_event=None):
+    return _call_secretary_service(
+        "整理会话", "organize_session", cancel_event,
+        action=action, target=target, new_name=new_name, workdir=workdir,
+    )
+
+
 _SECRETARY_LIST_EXCERPT_CHARS = 200
 
 _SECRETARY_DISPATCH_DETAIL_FIELDS = (

@@ -402,6 +402,7 @@ _KNOWN_QUERY_TOOLS = frozenset({
     "novel_audit",
     "list_dispatches",
     "get_dispatch_result",
+    "list_running_tasks",
 })
 _SENSITIVE_TOOL_NAMES = frozenset({
     "delete_file",
@@ -415,6 +416,9 @@ _SENSITIVE_TOOL_NAMES = frozenset({
 _STATE_MUTATING_TOOL_NAMES = frozenset({
     "dispatch_task",
     "dispatch_batch",
+    "guide_task",
+    "stop_task",
+    "organize_session",
     "create_project",
     "manage_memory",
     "remember_decision",

@@ -1907,22 +1907,288 @@ html[data-gui-theme-id="builtin.qq2009"] #statusbar .s-dot.off {
 }
 
 html[data-gui-theme-id="builtin.qq2009"] ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 html[data-gui-theme-id="builtin.qq2009"] ::-webkit-scrollbar-thumb {
-  border: 1px solid #1F5C96;
-  border-radius: 3px;
-  background: linear-gradient(180deg, #A5D2F2, #6FB3E5);
+  border: none;
+  border-radius: 999px;
+  background: rgba(78, 148, 209, 0.32);
 }
 html[data-gui-theme-id="builtin.qq2009"] ::-webkit-scrollbar-thumb:hover {
-  border-color: var(--qq09-orange-deep);
-  background: linear-gradient(180deg, #FFD98A, var(--qq09-orange));
+  border: none;
+  background: rgba(58, 143, 208, 0.62);
 }
 html[data-gui-theme-id="builtin.qq2009"] ::-webkit-scrollbar-track {
-  background: linear-gradient(180deg, #F7FBFF, #E9F3FC);
+  background: transparent;
 }
 
 html[data-gui-theme-id="builtin.qq2009"] #right-content .tab-picker { padding-top: 10px; }
 html[data-gui-theme-id="builtin.qq2009"] #right-content .tab-picker .tp-title,
 html[data-gui-theme-id="builtin.qq2009"] #right-content .tab-picker .tp-sub { display: none; }
+
+/* ==========================================================================
+   QQ2009 柔化精修层（Aero 水晶通透感 + 圆润卡片 + 修复生硬边框/双色输入栏/横向滚动条）
+   ========================================================================== */
+
+html[data-gui-theme-id="builtin.qq2009"] {
+  background: #E6F2FC;
+  --xy-bg: #E6F2FC;
+  --xy-sidebar: #EDF6FE;
+  --xy-canvas: #FFFFFF;
+  --xy-border: rgba(132, 177, 219, 0.42);
+  --xy-border-strong: rgba(114, 165, 214, 0.60);
+  --xy-shadow-sm: 0 4px 18px rgba(24, 82, 138, 0.08);
+  --qq09-title-gradient: linear-gradient(
+    180deg,
+    #8CC7F0 0%,
+    #5FA9E2 48%,
+    #3F93D3 100%
+  );
+  --qq09-btn-gradient: linear-gradient(180deg, #FFFFFF, #EAF4FE);
+  --qq09-primary-gradient: linear-gradient(180deg, #6AB5EB, #3A8FD0);
+  --qq09-hover-gradient: linear-gradient(180deg, #FFF9EB, #FDECC4);
+  --qq09-selected-gradient: linear-gradient(180deg, #FFF0CC, #FDE2A6);
+  --qq09-glow: 0 0 0 2px rgba(243, 156, 0, 0.18);
+}
+
+/* 顶栏：更舒展的 38px Aero 冰蓝标题栏 + 柔和按钮 + 主题下拉浮层 */
+html[data-gui-theme-id="builtin.qq2009"] #topbar {
+  height: 38px;
+  border-bottom: 1px solid rgba(31, 108, 181, 0.35);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.45) inset;
+}
+html[data-gui-theme-id="builtin.qq2009"] #topbar .icon-btn,
+html[data-gui-theme-id="builtin.qq2009"] #topbar .win-btn {
+  border-radius: 6px;
+}
+html[data-gui-theme-id="builtin.qq2009"] #topbar .icon-btn:hover,
+html[data-gui-theme-id="builtin.qq2009"] #topbar .icon-btn.active,
+html[data-gui-theme-id="builtin.qq2009"] #topbar .win-btn:hover {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.3) inset;
+  color: #fff;
+}
+html[data-gui-theme-id="builtin.qq2009"] #topbar .win-close:hover {
+  background: rgba(217, 67, 54, 0.9);
+  box-shadow: none;
+}
+html[data-gui-theme-id="builtin.qq2009"] #topbar .theme-picker-menu {
+  background: linear-gradient(180deg, #FFFFFF, #F3F9FF);
+  border: 1px solid rgba(132, 177, 219, 0.65);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(18, 68, 118, 0.20);
+  color: #173F5F;
+}
+html[data-gui-theme-id="builtin.qq2009"] #topbar .theme-picker-item {
+  color: #173F5F;
+  border-radius: 6px;
+}
+html[data-gui-theme-id="builtin.qq2009"] #topbar .theme-picker-item:hover {
+  background: var(--qq09-hover-gradient);
+}
+
+/* 外壳与主卡片：柔和天空雾蓝包裹 12px 圆角白卡，消除直角硬切 */
+html[data-gui-theme-id="builtin.qq2009"] #main {
+  padding: 6px 8px 8px;
+}
+html[data-gui-theme-id="builtin.qq2009"] .xy-main-card {
+  border-radius: 12px;
+  border: 1px solid rgba(132, 177, 219, 0.55);
+  background: #FFFFFF;
+  box-shadow: 0 4px 18px rgba(24, 82, 138, 0.09);
+}
+
+/* 侧栏：去掉生硬边框、柔化圆角与内边距，卡片与列表更透气 */
+html[data-gui-theme-id="builtin.qq2009"] #sidebar {
+  border-right: none;
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar::after {
+  background: linear-gradient(180deg, #F6FBFF 0%, #EAF4FD 45%, #E3F0FC 100%);
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .qq09-user-card {
+  margin: 2px 8px 6px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(143, 185, 224, 0.45);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(236, 246, 255, 0.85));
+  box-shadow: 0 2px 8px rgba(30, 80, 140, 0.06);
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .qq09-user-card .qq09-avatar {
+  border-radius: 8px;
+  border-color: rgba(114, 165, 214, 0.7);
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .qq09-search {
+  margin: 0 8px 6px;
+  border-radius: 8px;
+  border-color: rgba(143, 185, 224, 0.55);
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 1px 2px rgba(30, 80, 140, 0.05) inset;
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .side-menu {
+  padding: 2px 8px 4px;
+  border-bottom: none;
+  background: transparent;
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .side-menu .menu-item:first-child {
+  border-radius: 8px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.35) inset, 0 2px 6px rgba(46, 124, 196, 0.22);
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .side-menu .menu-item,
+html[data-gui-theme-id="builtin.qq2009"] #sidebar #sidebar-tools button {
+  border-radius: 7px;
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .side-menu .menu-item:hover {
+  box-shadow: inset 0 0 0 1px rgba(243, 156, 0, 0.45);
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar #session-list {
+  padding: 6px 8px 8px;
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .group-header {
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.58);
+  box-shadow: inset 0 0 0 1px rgba(159, 194, 226, 0.38);
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .group-header:hover {
+  box-shadow: inset 0 0 0 1px rgba(243, 156, 0, 0.5);
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .is-recent .group-header {
+  background: transparent;
+  box-shadow: none;
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .session-item {
+  border-radius: 7px;
+  border: 1px solid transparent;
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .session-item:hover {
+  border-color: rgba(243, 156, 0, 0.45);
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .session-item.active {
+  border-color: rgba(232, 139, 0, 0.55);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset;
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .side-footer {
+  border-top-color: rgba(159, 194, 226, 0.45);
+  background: linear-gradient(180deg, rgba(244, 250, 255, 0.7), rgba(220, 236, 252, 0.85));
+}
+html[data-gui-theme-id="builtin.qq2009"] #sidebar .side-footer button {
+  border-radius: 7px;
+}
+
+/* 对话页眉与内容区：更清透的冰白层次 + 禁止多余横向滚动条 */
+html[data-gui-theme-id="builtin.qq2009"] #chat-header::after {
+  background: linear-gradient(180deg, #FAFDFF, #EEF6FE);
+}
+html[data-gui-theme-id="builtin.qq2009"] #chat-header {
+  border-bottom-color: rgba(159, 194, 226, 0.48);
+}
+html[data-gui-theme-id="builtin.qq2009"] #chat-header .chip-btn {
+  border-radius: 7px;
+  border-color: rgba(143, 179, 217, 0.65);
+  box-shadow: 0 1px 0 #fff inset;
+}
+html[data-gui-theme-id="builtin.qq2009"] #chat-scroll {
+  overflow-x: hidden;
+  border: none;
+  border-radius: 0;
+  background-image: linear-gradient(180deg, rgba(210, 233, 252, 0.22), rgba(255, 255, 255, 0) 64px);
+}
+html[data-gui-theme-id="builtin.qq2009"] #chat-scroll .md-body pre,
+html[data-gui-theme-id="builtin.qq2009"] #chat-scroll .think-block,
+html[data-gui-theme-id="builtin.qq2009"] #chat-scroll .turn-fold .fold,
+html[data-gui-theme-id="builtin.qq2009"] #chat-scroll .cfp {
+  border-radius: 8px;
+  border-color: rgba(159, 194, 226, 0.55);
+}
+
+/* 输入区：一体化 Aero 玻璃输入卡，去掉刺眼橙框与双色错位感 */
+html[data-gui-theme-id="builtin.qq2009"] #input-area::after {
+  background: linear-gradient(180deg, #FAFDFF, #F1F8FE);
+}
+html[data-gui-theme-id="builtin.qq2009"] #input-area {
+  border-top: 1px solid rgba(159, 194, 226, 0.42);
+}
+html[data-gui-theme-id="builtin.qq2009"] #input-area .qq09-toolbar {
+  height: 26px;
+  margin-bottom: 4px;
+  padding: 0 2px;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+}
+html[data-gui-theme-id="builtin.qq2009"] #input-area .qq09-toolbar .qq09-tb-btn {
+  border-radius: 6px;
+}
+html[data-gui-theme-id="builtin.qq2009"] [data-theme-region="composer"] #input-box[id] {
+  background: #FFFFFF !important;
+  border: 1px solid rgba(132, 177, 219, 0.65);
+  border-radius: 10px;
+  box-shadow: 0 3px 12px rgba(31, 92, 150, 0.07);
+}
+html[data-gui-theme-id="builtin.qq2009"] [data-theme-region="composer"] #input-box[id]:focus-within {
+  border-color: #5BA5DE;
+  box-shadow: 0 0 0 3px rgba(91, 165, 222, 0.16), 0 3px 12px rgba(31, 92, 150, 0.08);
+}
+html[data-gui-theme-id="builtin.qq2009"] #input-bar {
+  margin: 8px -12px -12px;
+  padding: 7px 12px;
+  border-top: 1px solid rgba(182, 211, 238, 0.55);
+  background: linear-gradient(180deg, #F8FCFF, #EEF6FE);
+  border-radius: 0 0 9px 9px;
+}
+html[data-gui-theme-id="builtin.qq2009"] #input-area .chip-btn,
+html[data-gui-theme-id="builtin.qq2009"] .reasoning-button {
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 6px;
+  box-shadow: none;
+}
+html[data-gui-theme-id="builtin.qq2009"] #input-area .chip-btn:hover,
+html[data-gui-theme-id="builtin.qq2009"] .reasoning-button:hover:not(:disabled) {
+  border-color: rgba(243, 156, 0, 0.45);
+  background: linear-gradient(180deg, #FFF8E8, #FDE8B8);
+  box-shadow: none;
+}
+html[data-gui-theme-id="builtin.qq2009"] #input-box #send-btn {
+  height: 28px;
+  padding: 0 16px;
+  border: 1px solid #3583C4;
+  border-radius: 7px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.35) inset, 0 2px 6px rgba(46, 124, 196, 0.25);
+}
+html[data-gui-theme-id="builtin.qq2009"] #input-box #send-btn:hover {
+  border-color: #2B73B3;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.4) inset, 0 2px 8px rgba(46, 124, 196, 0.35);
+}
+
+/* 右侧 QQ秀 & 工具面板 + 底栏：轻盈通透 */
+html[data-gui-theme-id="builtin.qq2009"] #rightbar {
+  border-left-color: rgba(159, 194, 226, 0.48);
+}
+html[data-gui-theme-id="builtin.qq2009"] .qq09-show-stage {
+  border-radius: 8px;
+  overflow: hidden;
+  border-color: rgba(143, 179, 217, 0.55);
+  box-shadow: 0 2px 10px rgba(24, 82, 138, 0.10);
+}
+html[data-gui-theme-id="builtin.qq2009"] .tab-picker .tp-card {
+  border-radius: 8px;
+  border-color: rgba(159, 194, 226, 0.55);
+  background: linear-gradient(180deg, #FFFFFF, #F4F9FF);
+  box-shadow: 0 1px 3px rgba(30, 80, 140, 0.05);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+html[data-gui-theme-id="builtin.qq2009"] .tab-picker .tp-card:hover {
+  border-color: rgba(243, 156, 0, 0.65);
+  transform: translateY(-1px);
+}
+html[data-gui-theme-id="builtin.qq2009"] #statusbar::after {
+  background: linear-gradient(180deg, #F7FBFF, #EBF4FD);
+}
+html[data-gui-theme-id="builtin.qq2009"] #statusbar {
+  border-top-color: rgba(159, 194, 226, 0.48);
+}
+html[data-gui-theme-id="builtin.qq2009"] #statusbar .si {
+  box-shadow: inset -1px 0 0 rgba(168, 200, 229, 0.45);
+}

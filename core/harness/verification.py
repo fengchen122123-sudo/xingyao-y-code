@@ -1037,6 +1037,25 @@ class TurnVerificationTracker:
                 for ev in self.checks.values()
             )
 
+    def feedback_outcome(self) -> str:
+        """供 RSI 归因的客观终态：success / failed / neutral。
+
+        只有改动过工作区的回合才有资格计成败：纯问答，或用户只是让跑一遍测试，
+        都不能说明注入的规则与经验有没有用。语法检查通过证据太弱，按 neutral 处理。
+        """
+        with self._lock:
+            if not self.has_mutations:
+                return "neutral"
+            states = {
+                cid: check_state(ev, current=self.revision)
+                for cid, ev in self.checks.items()
+            }
+        if "failed" in states.values():
+            return "failed"
+        if "passed" in (states.get("test"), states.get("build")):
+            return "success"
+        return "neutral"
+
     def has_sufficient_evidence(self, final_text: str) -> bool:
         """Whether current revision check evidence justifies a verification claim."""
         text = str(final_text or "")

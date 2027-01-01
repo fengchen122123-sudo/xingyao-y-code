@@ -20,6 +20,7 @@ import re
 import sqlite3
 import time
 import uuid
+from collections.abc import Iterable
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -70,11 +71,45 @@ CREATE TABLE IF NOT EXISTS harness_rule(
     source_sessions TEXT,
     last_seen_at REAL,
     last_hit_at REAL,
-    retire_reason TEXT
+    retire_reason TEXT,
+    neutral_count INTEGER DEFAULT 0
 )
 """
 
+#: 回合归因表：只存 ID / slug / 终态，绝不存对话正文、工具参数或结果。
+_ATTRIBUTION_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS turn_attribution(
+    turn_id TEXT PRIMARY KEY,
+    rule_ids TEXT NOT NULL,
+    lesson_slugs TEXT NOT NULL,
+    outcome TEXT,
+    undone INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+)
+"""
+
+_LESSON_FEEDBACK_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS lesson_feedback(
+    slug TEXT PRIMARY KEY,
+    helped INTEGER NOT NULL DEFAULT 0,
+    hurt INTEGER NOT NULL DEFAULT 0,
+    neutral INTEGER NOT NULL DEFAULT 0
+)
+"""
+
+#: 回合终态 -> (规则计数列, 经验计数列)。
+#: success 仅指「改动后检查通过」；没有验证证据的正常结束记 neutral，不算功劳。
+_OUTCOME_COLUMNS: dict[str, tuple[str, str]] = {
+    "success": ("hit_count", "helped"),
+    "failed": ("fp_count", "hurt"),
+    "neutral": ("neutral_count", "neutral"),
+}
+
+#: 归因表最多保留的回合数（更早的回合不再接受撤销反馈）。
+MAX_ATTRIBUTED_TURNS: int = 2000
+
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("neutral_count", "INTEGER DEFAULT 0"),
     ("fingerprint", "TEXT"),
     ("evidence_count", "INTEGER DEFAULT 1"),
     ("source_sessions", "TEXT"),
@@ -103,6 +138,7 @@ _COLUMNS: tuple[str, ...] = (
     "last_seen_at",
     "last_hit_at",
     "retire_reason",
+    "neutral_count",
 )
 
 _PUNCT_WS_RE = re.compile(r"[\s，。；：、！？,.!?;:\"'`“”‘’()（）\[\]【】{}]+")
@@ -142,6 +178,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_harness_rule_fingerprint "
         "ON harness_rule(fingerprint)"
     )
+    conn.execute(_ATTRIBUTION_SCHEMA_SQL)
+    conn.execute(_LESSON_FEEDBACK_SCHEMA_SQL)
 
 
 def _connect() -> sqlite3.Connection:
@@ -242,6 +280,7 @@ def _row_to_dict(row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
     data["distinct_sessions"] = len(sessions)
     data["hit_count"] = int(data.get("hit_count") or 0)
     data["fp_count"] = int(data.get("fp_count") or 0)
+    data["neutral_count"] = int(data.get("neutral_count") or 0)
     data["recommended"] = bool(
         data.get("state") == "shadow"
         and evidence_count >= RECOMMEND_MIN_EVIDENCE
@@ -545,6 +584,170 @@ def bump_hit(rule_id: str, false_positive: bool = False) -> None:
                 pass
 
 
+def _is_harmful(helped: int, hurt: int, neutral: int) -> bool:
+    """负反馈是否达到退役门槛；中性回合计入分母，避免少量撤销误杀常驻规则。"""
+    total = max(helped + hurt + neutral, 1)
+    return hurt >= AUTO_RETIRE_MIN_FP and (hurt / total) > AUTO_RETIRE_FP_RATIO
+
+
+def _bump_attributed(
+    conn: sqlite3.Connection,
+    rule_ids: list[str],
+    lesson_slugs: list[str],
+    outcome: str,
+    delta: int,
+) -> None:
+    """在调用方事务内，把一个回合的终态加到（或撤出）规则与经验计数。"""
+    rule_column, lesson_column = _OUTCOME_COLUMNS[outcome]
+    for rule_id in rule_ids:
+        conn.execute(
+            f"UPDATE harness_rule SET {rule_column} = "
+            f"MAX(COALESCE({rule_column}, 0) + ?, 0) WHERE id = ?",
+            (delta, rule_id),
+        )
+        if outcome == "success" and delta > 0:
+            conn.execute(
+                "UPDATE harness_rule SET last_hit_at = ? WHERE id = ?",
+                (time.time(), rule_id),
+            )
+    for slug in lesson_slugs:
+        conn.execute("INSERT OR IGNORE INTO lesson_feedback(slug) VALUES (?)", (slug,))
+        conn.execute(
+            f"UPDATE lesson_feedback SET {lesson_column} = "
+            f"MAX({lesson_column} + ?, 0) WHERE slug = ?",
+            (delta, slug),
+        )
+
+
+def record_attribution(
+    turn_id: str, rule_ids: Iterable[str] = (), lesson_slugs: Iterable[str] = ()
+) -> bool:
+    """落盘登记某回合实际注入的规则与经验；两者皆空时零副作用。"""
+    target = _text(turn_id)
+    rules = list(dict.fromkeys(_text(x) for x in (rule_ids or ()) if _text(x)))
+    slugs = list(dict.fromkeys(_text(x) for x in (lesson_slugs or ()) if _text(x)))
+    if not target or not (rules or slugs):
+        return False
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = _connect()
+        # 同一回合续跑会重复登记：保留首次记录，避免已结算的终态被清掉后重复计数
+        conn.execute(
+            "INSERT OR IGNORE INTO turn_attribution"
+            "(turn_id, rule_ids, lesson_slugs, created_at) VALUES (?, ?, ?, ?)",
+            (target, json.dumps(rules), json.dumps(slugs), time.time()),
+        )
+        conn.execute(
+            "DELETE FROM turn_attribution WHERE rowid NOT IN "
+            "(SELECT rowid FROM turn_attribution ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+            (MAX_ATTRIBUTED_TURNS,),
+        )
+        conn.commit()
+        return True
+    except Exception as exc:  # noqa: BLE001 - 契约要求永不上浮
+        logger.warning("RSI 回合归因写库失败：%s", exc)
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def settle_attribution(turn_id: str, outcome: str | None = None, *, undone: bool = False) -> list[str]:
+    """结算一个回合，返回本次受到负反馈的规则 ID。
+
+    - 终态结算每回合只生效一次；
+    - 撤销会把已记的 success / neutral 改判为 failed，而不是两头都计；
+    - 已是 failed 的回合再撤销不重复扣分；撤销后到达的终态不再计数。
+    """
+    target = _text(turn_id)
+    if not target or (not undone and outcome not in _OUTCOME_COLUMNS):
+        return []
+    conn: sqlite3.Connection | None = None
+    try:
+        if not os.path.exists(db_path()):
+            return []
+        conn = _connect()
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT rule_ids, lesson_slugs, outcome, undone FROM turn_attribution WHERE turn_id = ?",
+            (target,),
+        ).fetchone()
+        if row is None:
+            return []
+        rules, slugs = json.loads(row[0]), json.loads(row[1])
+        previous, already_undone = row[2], bool(row[3])
+        if already_undone or (not undone and previous):
+            return []
+        final = "failed" if undone else str(outcome)
+        if previous != final:
+            if previous:
+                _bump_attributed(conn, rules, slugs, previous, -1)
+            _bump_attributed(conn, rules, slugs, final, 1)
+        conn.execute(
+            "UPDATE turn_attribution SET outcome = ?, undone = ? WHERE turn_id = ?",
+            (final, int(undone), target),
+        )
+        conn.commit()
+        return rules if final == "failed" and previous != final else []
+    except Exception as exc:  # noqa: BLE001 - 契约要求永不上浮
+        logger.warning("RSI 回合结算写库失败：%s", exc)
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def lesson_feedback() -> dict[str, dict[str, int]]:
+    """返回 ``slug -> {helped, hurt, neutral, harmful}``；库不存在时为空（零副作用）。"""
+    conn: sqlite3.Connection | None = None
+    try:
+        if not os.path.exists(db_path()):
+            return {}
+        conn = _connect()
+        return {
+            str(slug): {
+                "helped": helped,
+                "hurt": hurt,
+                "neutral": neutral,
+                "harmful": _is_harmful(helped, hurt, neutral),
+            }
+            for slug, helped, hurt, neutral in conn.execute(
+                "SELECT slug, helped, hurt, neutral FROM lesson_feedback"
+            )
+        }
+    except Exception as exc:  # noqa: BLE001 - 契约要求永不上浮
+        logger.warning("读取经验效果计数失败：%s", exc)
+        return {}
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _delete_all(table: str) -> None:
+    conn: sqlite3.Connection | None = None
+    try:
+        if not os.path.exists(db_path()):
+            return
+        conn = _connect()
+        conn.execute(f"DELETE FROM {table}")
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001 - 契约要求永不上浮
+        logger.debug("clear %s failed: %s", table, exc)
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def clear_lesson_feedback() -> None:
+    """清空经验效果计数（随 lessons 重置一起调用）。"""
+    _delete_all("lesson_feedback")
+
+
+def clear_attribution() -> None:
+    """清空回合归因记录（规则与经验的累计计数不受影响）。"""
+    _delete_all("turn_attribution")
+
+
 def evaluate_auto_retire(rule_id: str | None = None) -> list[dict]:
     """检查 active 规则误报率，达标则自动退役并返回被退役规则列表。
 
@@ -574,8 +777,7 @@ def evaluate_auto_retire(rule_id: str | None = None) -> list[dict]:
         for row in rows:
             hits = int(row["hit_count"] or 0)
             fps = int(row["fp_count"] or 0)
-            total = max(hits + fps, 1)
-            if fps >= AUTO_RETIRE_MIN_FP and (fps / total) > AUTO_RETIRE_FP_RATIO:
+            if _is_harmful(hits, fps, int(row["neutral_count"] or 0)):
                 conn.execute(
                     """
                     UPDATE harness_rule

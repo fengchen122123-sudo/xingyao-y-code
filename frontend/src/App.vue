@@ -170,8 +170,8 @@
                 :key="groupKey(group)"
                 :group="group"
                 :is-last="gIdx === messageGroups.length - 1"
-                :running-elapsed-text="group.running && workElapsed >= 1 ? fmtWorkTime(workElapsed) : ''"
-                :final-work-time-text="gIdx === messageGroups.length - 1 && !group.running && finalWorkTime !== null ? fmtWorkTime(finalWorkTime) : ''"
+                :running-elapsed-text="group.running && workElapsed >= 1 ? formatWorkTime(workElapsed) : ''"
+                :final-work-time-text="gIdx === messageGroups.length - 1 && !group.running && finalWorkTime !== null ? formatWorkTime(finalWorkTime) : ''"
               />
             </template>
 
@@ -329,6 +329,7 @@ import { ref, onMounted, onUnmounted, nextTick, computed, watch } from 'vue';
 import { useAppStore } from './stores/appStore';
 import { useGitStore } from './stores/gitStore';
 import { formatPermMode } from './utils/markdown';
+import { formatWorkTime } from './utils/tokenSpeed';
 import { buildMessageGroups, msgKey, type TurnGroupInfo } from './utils/turnGroups';
 import { useChatScroll } from './composables/useChatScroll';
 import { useIsMobile } from './composables/useViewport';
@@ -880,13 +881,9 @@ const finalWorkTime = ref<number | null>(null);
 let workTimer: number | undefined;
 let turnStartTs = 0;
 
-function fmtWorkTime(s: number): string {
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
-}
-
 const statusRunningText = computed(() => {
   if (!store.running) return '空闲';
-  return workElapsed.value >= 1 ? `执行中 · ${fmtWorkTime(workElapsed.value)}` : '执行中';
+  return workElapsed.value >= 1 ? `执行中 · ${formatWorkTime(workElapsed.value)}` : '执行中';
 });
 
 watch(() => store.running, (running) => {
@@ -974,7 +971,7 @@ function onPywebviewReady() {
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+  if ((e.ctrlKey || e.metaKey) && ['f', 'k'].includes(e.key.toLowerCase())) {
     e.preventDefault();
     if (store.sessionSearchModal.show) {
       store.closeSessionSearchModal();
@@ -1384,7 +1381,8 @@ onUnmounted(() => {
   display: flex;
   border-radius: 16px;
   border: 1px solid var(--xy-border, var(--border));
-  background: var(--xy-canvas, var(--bg1));
+  /* 必须保持透明：内部各分区自绘背景，否则会盖住自定义主题的全局壁纸与半透明分区 */
+  background: transparent;
   box-shadow: var(--xy-shadow-sm, none);
   overflow: hidden;
 }

@@ -2,7 +2,7 @@
   <div class="kimi-empty-container">
     <div class="kimi-hero">
       <div class="kimi-title-row">
-        <span class="kimi-title" data-test="empty-greeting-title">{{ heroTitle }}</span>
+        <span class="kimi-title" data-test="empty-greeting-title" :title="heroTitle">{{ welcomeTitle }}</span>
       </div>
     </div>
 
@@ -51,7 +51,7 @@
           :min-height="75"
           :skill-ids="skillIds"
           :command-ids="commandIds"
-          placeholder="尽管问，或做个任务… / 技能 @ 文件"
+          :placeholder="`给${store.agentName}发消息，输入 / 调用技能，@ 引用文件`"
           @keydown="handleKeydown"
           @input="detectToken"
           @click="detectToken"
@@ -68,7 +68,7 @@
             class="kimi-pill-btn kimi-icon-btn"
             title="添加附件"
             @click.stop="onAttachClick"
-          ><AppIcon name="paperclip" :size="14.5" :stroke-width="1.8" /></button>
+          ><AppIcon name="plus" :size="17" :stroke-width="1.8" /></button>
           <button
             data-test="screen-snip-button"
             class="kimi-pill-btn kimi-icon-btn snip-pill"
@@ -76,6 +76,13 @@
             @click.stop="onScreenSnipClick"
           ><AppIcon name="scissors" :size="14.5" :stroke-width="1.8" /></button>
           <input ref="touchFileInputRef" type="file" multiple style="display:none" @change="onPickInputChange">
+          <button v-if="!isSecretarySession" ref="workdirBtnRef" type="button"
+            class="kimi-footer-workdir" :title="isGlobalWorkdir ? '选择项目' : store.workdir"
+            :aria-expanded="showWorkdirDropdown" @click.stop="toggleWorkdirDropdown">
+            <AppIcon name="folder" :size="15" />
+            <span class="workdir-label">{{ isGlobalWorkdir ? '选择项目' : store.currentWorkdirLabel }}</span>
+            <AppIcon name="chevron-down" :size="11" />
+          </button>
           <span class="composer-sep" aria-hidden="true"></span>
           <button
             ref="permBtnRef"
@@ -84,7 +91,7 @@
             :class="`perm-${store.permissionMode}`"
             title="切换权限模式"
             @click.stop="togglePermDropdown"
-          ><span class="perm-dot" aria-hidden="true"></span><AppIcon class="perm-icon" name="shield" :size="13" :stroke-width="2" /><span class="perm-label">{{ formatPermMode(store.permissionMode) }}</span></button>
+          ><AppIcon class="perm-icon" name="shield" :size="13" :stroke-width="2" /><span class="perm-label">{{ formatPermMode(store.permissionMode) }}</span><AppIcon class="permission-chevron" name="chevron-down" :size="11" /></button>
         </div>
 
         <div ref="barRightRef" class="kimi-bar-right">
@@ -115,17 +122,6 @@
     </div>
 
     <div
-      v-if="!isSecretarySession"
-      ref="workdirBtnRef"
-      class="kimi-footer-workdir"
-      @click.stop="toggleWorkdirDropdown"
-    >
-      <AppIcon name="folder" :size="13" :stroke-width="1.8" />
-      <span class="workdir-label">{{ store.currentWorkdirLabel === 'GLOBAL' || store.currentWorkdirLabel === '对话' ? '进入项目工作区' : '当前工作区：' + store.currentWorkdirLabel }}</span>
-      <span class="model-chevron" aria-hidden="true">▾</span>
-    </div>
-
-    <div
       v-if="isSecretarySession"
       class="kimi-project-prompts"
       data-test="secretary-prompt-suggestions"
@@ -147,7 +143,7 @@
       data-test="project-prompt-suggestions"
     >
       <button
-        v-for="item in projectPromptSuggestions"
+        v-for="(item, index) in projectPromptSuggestions"
         :key="item.id"
         type="button"
         class="kimi-prompt-chip"
@@ -156,11 +152,8 @@
         :title="item.prompt"
         @click="applyProjectPrompt(item)"
       ><AppIcon
-          v-if="store.workspacePromptSource === 'ai'"
-          name="sparkle"
-          :size="10.5"
-          :stroke-width="1.9"
-          class="kimi-prompt-sparkle"
+          :name="['file-code', 'search', 'file-text'][index % 3]!"
+          :size="14"
         /><span class="kimi-prompt-chip-text">{{ item.label }}</span></button>
       <button
         type="button"
@@ -177,45 +170,13 @@
         /></button>
     </div>
 
-    <button
-      v-if="!isSecretarySession"
-      type="button"
-      class="annual-report-banner"
-      data-test="annual-report-button"
-      :title="annualReportPrompt"
-      @click="applyAnnualReportPrompt"
-    >
-      <span class="ar-orbit-bg" aria-hidden="true">
-        <svg viewBox="0 0 320 96" fill="none">
-          <circle cx="268" cy="48" r="66" stroke="currentColor" stroke-opacity="0.13" stroke-width="1" stroke-dasharray="3 5" />
-          <circle cx="268" cy="48" r="44" stroke="currentColor" stroke-opacity="0.16" stroke-width="1" />
-          <circle cx="214" cy="24" r="2.2" fill="currentColor" fill-opacity="0.34" />
-          <path d="M188 64 L190 69 L195 71 L190 73 L188 78 L186 73 L181 71 L186 69 Z" fill="currentColor" fill-opacity="0.28" />
-        </svg>
-      </span>
-      <span class="ar-avatar-ring">
-        <img :src="'/icon.png'" alt="星瑶" class="ar-avatar-img">
-      </span>
-      <span class="ar-copy">
-        <span class="ar-title-row">
-          <span class="ar-title">{{ annualReportYear }} AI 年度报告</span>
-          <span class="ar-tag">星瑶年鉴</span>
-        </span>
-        <span class="ar-desc">盘点今年星瑶与本机 AI Agent 的 Token、项目与深夜足迹</span>
-      </span>
-      <span class="ar-cta">
-        <span>一键生成</span>
-        <span class="ar-cta-arrow" aria-hidden="true">→</span>
-      </span>
-    </button>
-
     <div v-if="showWorkdirDropdown" class="workdir-dropdown" :style="workdirDropdownStyle" @click.stop>
       <div
         v-if="!isGlobalWorkdir"
         class="workdir-item"
         @click="chooseGlobal"
       >
-        <span class="wd-label">💬 自由对话（退出工作区）</span>
+        <span class="wd-label"><AppIcon name="message-square" :size="13" /> 普通对话</span>
       </div>
       <div
         v-for="g in projectGroups"
@@ -344,9 +305,25 @@ const secretaryPromptSuggestions = [
     prompt: '查看你当前记下的跨项目个人偏好记忆，看看有哪些信息需要补充或更新。',
   },
 ];
-const projectPromptSuggestions = computed(() =>
-  isSecretarySession.value ? [] : store.workspacePromptSuggestions,
-);
+const welcomeTitle = computed(() => {
+  if (isSecretarySession.value) return heroTitle.value;
+  return isGlobalWorkdir.value ? '今天想做点什么？' : `想在 ${store.currentWorkdirLabel} 里做什么？`;
+});
+
+const globalShortcuts = [
+  { id: 'code', label: '写代码', prompt: '帮我编写代码，实现以下需求：' },
+  { id: 'debug', label: '排查报错', prompt: '帮我分析以下报错，定位原因并给出修复建议：' },
+  { id: 'docs', label: '整理文档', prompt: '帮我整理以下内容，提炼要点并编写文档：' },
+];
+const projectShortcuts = [
+  { id: 'overview', label: '了解项目', prompt: '介绍这个项目的目录结构、核心模块和启动方式。' },
+  { id: 'review', label: '审查改动', prompt: '请审查工作区的改动，优先检查潜在错误和缺失的测试。' },
+  { id: 'test', label: '运行测试', prompt: '请运行项目相关测试并汇总结果。' },
+];
+const projectPromptSuggestions = computed(() => {
+  if (store.workspacePromptSuggestions.length) return store.workspacePromptSuggestions;
+  return isGlobalWorkdir.value ? globalShortcuts : projectShortcuts;
+});
 
 function normalizeDirKey(path: string): string {
   return String(path || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
@@ -391,17 +368,6 @@ watch(
   { immediate: true },
 );
 
-const annualReportYear = new Date().getFullYear();
-const annualReportPrompt = `生成我的年度报告：帮我统计 ${annualReportYear} 年使用星瑶Code及本机其他 AI Agent 的 Token 消耗、协作项目、发送次数与执行情况，并生成星瑶风格的离线 HTML 年度报告。`;
-
-function applyAnnualReportPrompt() {
-  applyProjectPrompt({
-    id: 'builtin-annual-report',
-    label: `${annualReportYear} AI 年度报告`,
-    prompt: annualReportPrompt,
-  });
-}
-
 function applyProjectPrompt(item: WorkspacePromptSuggestion) {
   inputVal.value = item.prompt;
   void nextTick(() => {
@@ -421,20 +387,21 @@ function toggleWorkdirDropdown() {
     workdirDropdownStyle.value = {
       position: 'fixed',
       bottom: `${window.innerHeight - r.top + 6}px`,
-      left: `${r.left}px`,
+      left: `${Math.max(8, Math.min(r.left, window.innerWidth - 248))}px`,
+      maxHeight: `${r.top - 14}px`,
     };
   }
 }
 
 function chooseGlobal() {
   showWorkdirDropdown.value = false;
-  store.exitWorkspaceToGlobal();
+  void store.createGlobalSession();
 }
 
 function chooseProject(folderPath: string) {
   showWorkdirDropdown.value = false;
   if (folderPath !== store.workdir) {
-    store.switchToWorkspaceGroup(folderPath);
+    void store.createSessionInGroup(folderPath);
   }
 }
 
@@ -520,6 +487,11 @@ async function handlePickFiles() {
 }
 
 const isTouch = useIsTouch();
+function focusComposer() {
+  if (!isTouch.value && !store.subpage.show && !store.sessionSearchModal.show) composerControl.value?.focus();
+}
+onMounted(focusComposer);
+watch(() => store.pendingWorkdir, focusComposer, { flush: 'post' });
 const touchFileInputRef = ref<HTMLInputElement | null>(null);
 
 function onAttachClick() {
@@ -647,11 +619,12 @@ function handleKeydown(e: KeyboardEvent) {
 }
 .workdir-dropdown {
   z-index: 999;
-  min-width: 220px;
+  width: min(240px, calc(100vw - 16px));
+  overflow-y: auto;
   background: var(--float-bg);
   border: 1px solid var(--border);
   border-radius: 12px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--xy-shadow-pop);
   padding: 6px;
   backdrop-filter: blur(14px);
   animation: fadein 0.15s cubic-bezier(0.16, 1, 0.3, 1);
@@ -661,148 +634,6 @@ function handleKeydown(e: KeyboardEvent) {
   height: 14px;
   margin: 0 2px;
   background: var(--xy-border, var(--border));
-  flex-shrink: 0;
-}
-.annual-report-banner {
-  position: relative;
-  margin-top: 20px;
-  width: 100%;
-  max-width: var(--empty-col-width, 660px);
-  padding: 12px 16px;
-  border-radius: 16px;
-  border: 1px solid color-mix(in srgb, var(--xy-accent, var(--accent)) 24%, var(--xy-border, var(--border)));
-  background: linear-gradient(
-    115deg,
-    var(--xy-card, var(--bg1)) 0%,
-    color-mix(in srgb, var(--xy-card, var(--bg1)) 93%, var(--xy-accent, var(--accent))) 100%
-  );
-  color: var(--xy-text, var(--text));
-  font-family: inherit;
-  text-align: left;
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  cursor: pointer;
-  overflow: hidden;
-  box-shadow: var(--xy-shadow-sm);
-  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease, border-color 0.18s ease, background 0.18s ease;
-}
-.annual-report-banner:hover {
-  transform: translateY(-1px);
-  border-color: color-mix(in srgb, var(--xy-accent, var(--accent)) 48%, var(--xy-border, var(--border)));
-  box-shadow: var(--xy-shadow-composer);
-}
-.annual-report-banner:active {
-  transform: translateY(0);
-}
-.ar-orbit-bg {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  display: flex;
-  justify-content: flex-end;
-  color: var(--xy-accent, var(--accent));
-}
-.ar-orbit-bg svg {
-  height: 100%;
-  width: auto;
-}
-.ar-avatar-ring {
-  position: relative;
-  z-index: 1;
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  padding: 2px;
-  background: var(--xy-surface, var(--bg2));
-  border: 1px solid color-mix(in srgb, var(--xy-accent, var(--accent)) 22%, var(--xy-border, var(--border)));
-  flex-shrink: 0;
-}
-.ar-avatar-img {
-  width: 100%;
-  height: 100%;
-  border-radius: 8px;
-  object-fit: cover;
-  display: block;
-}
-.ar-copy {
-  position: relative;
-  z-index: 1;
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.ar-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.ar-title {
-  font-size: 14px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  color: var(--xy-text, var(--text-bright));
-}
-.ar-tag {
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  padding: 3px 7px;
-  border-radius: 999px;
-  background: var(--xy-accent-soft, var(--accent-soft));
-  color: var(--xy-accent, var(--accent));
-  letter-spacing: 0.03em;
-}
-.ar-desc {
-  font-size: 12.5px;
-  color: var(--xy-text-2, var(--text-dim));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ar-cta {
-  position: relative;
-  z-index: 1;
-  flex-shrink: 0;
-  height: 30px;
-  padding: 0 13px;
-  border-radius: 999px;
-  background: var(--xy-accent, var(--accent));
-  color: var(--xy-accent-fg, #ffffff);
-  font-size: 12.5px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  transition: opacity 0.16s ease, transform 0.16s ease;
-}
-.ar-cta-arrow {
-  display: inline-block;
-  transition: transform 0.18s ease;
-}
-.annual-report-banner:hover .ar-cta {
-  opacity: 0.92;
-}
-.annual-report-banner:hover .ar-cta-arrow {
-  transform: translateX(3px);
-}
-@container empty-page (max-width: 520px) {
-  .annual-report-banner {
-    padding: 11px 13px;
-    gap: 10px;
-  }
-  .ar-desc {
-    display: none;
-  }
-}
-.perm-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
   flex-shrink: 0;
 }
 .kimi-icon-btn {
@@ -848,7 +679,6 @@ function handleKeydown(e: KeyboardEvent) {
   background: var(--border);
   margin: 5px 6px;
 }
-.perm-icon,
 .model-icon {
   display: none;
 }
@@ -866,7 +696,9 @@ function handleKeydown(e: KeyboardEvent) {
   padding-right: 10px;
 }
 .kimi-empty-container .kimi-title {
-  line-height: 1.25;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  font-size: 26px;
   text-align: center;
 }
 @container empty-page (max-width: 460px) {
@@ -908,7 +740,12 @@ function handleKeydown(e: KeyboardEvent) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kimi-card-bar .kimi-bar-left.is-tight .permission-mode-btn .perm-dot,
+.kimi-footer-workdir :deep(svg) { flex-shrink: 0; }
+@container composer (max-width: 470px) {
+  .kimi-footer-workdir .workdir-label,
+  .kimi-footer-workdir :deep(svg:last-child) { display: none; }
+  .kimi-footer-workdir { min-width: 28px; padding: 0 6px; }
+}
 .kimi-card-bar .kimi-bar-left.is-tight .permission-mode-btn .perm-label,
 .kimi-card-bar .kimi-bar-left.is-tight .permission-mode-btn .permission-chevron {
   display: none;
@@ -950,7 +787,6 @@ function handleKeydown(e: KeyboardEvent) {
 }
 
 @media (max-width: 768px) {
-  .permission-mode-btn .perm-dot,
   .permission-mode-btn .perm-label,
   .permission-mode-btn .permission-chevron,
   .model-chip .model-label,

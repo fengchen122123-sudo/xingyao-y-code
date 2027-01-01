@@ -1521,8 +1521,11 @@ def _chat_with_model_generator(
             break
     keepalive_interval = 0
     if cache_scope == "main":
-        from core.cache_keepalive import cache_keepalive_service, load_keepalive_interval
-        configured_keepalive = load_keepalive_interval()
+        from core.cache_keepalive import (
+            cache_keepalive_service,
+            resolve_keepalive_interval,
+        )
+        configured_keepalive = resolve_keepalive_interval(model_name, api_base)
         # 主模型请求开始只停掉"本会话"的旧快照，防止切换 provider 后仍保活旧模型；
         # 其他会话（后台/多窗口切换）的快照继续保活，切回时不再全量 miss。
         cache_keepalive_service.register_request(
@@ -1602,22 +1605,30 @@ def _chat_with_model_generator(
 
     repeat_call_guard = RepeatCallGuard()
     verification_tracker = TurnVerificationTracker()
-    try:
-        from core.harness_rules.feedback import (
-            collect_active_rule_ids_for_turn,
-            record_turn_active_rules,
-        )
-        from core.secretary import is_secretary_session as _is_sec_for_rules
 
-        _rule_session_id = _resolve_cache_session_identity(cache_session_id)
-        if not _is_sec_for_rules(_rule_session_id):
-            from core.workspace_context import get_workdir as _get_wd_for_rules
+    # RSI 归因只覆盖主会话回合；parent_turn_id 与撤销检查点使用同一个回合 ID。
+    # 失败必须留日志：此处曾因引用未定义变量被静默吞掉，反馈链路长期失效无人察觉。
+    def _settle_rsi_feedback(outcome):
+        if cache_scope != "main" or not parent_turn_id:
+            return
+        try:
+            from core.harness_rules.feedback import record_turn_outcome
 
-            _active_rule_ids = collect_active_rule_ids_for_turn(str(_get_wd_for_rules() or ""))
-            if _active_rule_ids:
-                record_turn_active_rules(resolved_turn_id, _active_rule_ids)
-    except Exception:
-        pass
+            record_turn_outcome(parent_turn_id, outcome)
+        except Exception:
+            logger.warning("RSI 回合反馈结算失败（已忽略）", exc_info=True)
+
+    if cache_scope == "main" and parent_turn_id:
+        try:
+            from core.harness_rules.feedback import register_turn
+            from core.secretary import is_secretary_session as _is_sec_for_rules
+
+            if not _is_sec_for_rules(_resolve_cache_session_identity(cache_session_id)):
+                from core.workspace_context import get_workdir as _get_wd_for_rules
+
+                register_turn(parent_turn_id, messages, str(_get_wd_for_rules() or ""))
+        except Exception:
+            logger.warning("RSI 回合归因登记失败（已忽略）", exc_info=True)
     from core.harness.progress_guard import (
         FailureWindow,
         TurnProgressGuard,
@@ -2201,6 +2212,7 @@ def _chat_with_model_generator(
                 flush_persistence()
                 if harness_runtime is not None:
                     harness_runtime.fail("NoProgressError")
+                _settle_rsi_feedback("failed")
                 _notify_event(event_callback, "error", {"message": msg})
                 # Harness 已进入 failed 终态，事件层必须同步发出
                 # turn_error；否则外层会把正常 return 误判为 turn_finished。
@@ -3462,12 +3474,7 @@ def _chat_with_model_generator(
                     current_step.complete()
                 if harness_runtime is not None:
                     harness_runtime.complete()
-                try:
-                    from core.harness_rules.feedback import record_turn_outcome
-
-                    record_turn_outcome(resolved_turn_id, success=True)
-                except Exception:
-                    pass
+                _settle_rsi_feedback(verification_tracker.feedback_outcome())
                 computer_exit_kind = "completed"
                 return
 
@@ -3906,12 +3913,7 @@ def _chat_with_model_generator(
                         harness_runtime.fail("FailureCycleError")
                     except Exception:
                         pass
-                try:
-                    from core.harness_rules.feedback import record_turn_outcome
-
-                    record_turn_outcome(resolved_turn_id, success=False)
-                except Exception:
-                    pass
+                _settle_rsi_feedback("failed")
                 _notify_event(event_callback, "error", {"message": stop_msg})
                 _notify_event(event_callback, "turn_error", {"message": stop_msg})
                 return

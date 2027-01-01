@@ -171,7 +171,15 @@ def test_rgb_hex_to_colorref(color, expected):
 def test_initial_theme_metadata_comes_from_repository(monkeypatch):
     monkeypatch.setattr(gui_main, "get_gui_theme_repository", lambda: RepoWithActive(complete_light_theme()))
     meta = gui_main._initial_gui_theme()
-    assert meta == {"appearance": "light", "background": "#f4f4f1"}
+    assert meta == {"appearance": "light", "background": "#f7f8fa"}
+
+
+def test_classic_palette_remains_selectable(tmp_path):
+    repo = ThemeRepository(tmp_path / "themes", tmp_path / "config.json")
+    classic = repo.get_theme("builtin.classic")
+    assert classic["name"] == "星瑶经典"
+    assert classic["tokens"]["background_app"] == "#f4f4f1"
+    assert classic["tokens"]["background_panel"] == "#ffffff"
 
 
 def test_read_edit_save_complete_gui_theme_dto(tmp_path, monkeypatch):

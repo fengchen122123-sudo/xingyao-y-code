@@ -172,6 +172,12 @@ SECRETARY_ONLY_TOOLS = frozenset({
     # 「刚才那个任务怎么样」，普通会话工具集零变化。
     "list_dispatches",
     "get_dispatch_result",
+    # 派出之后的掌控：实时进展 / 中途引导 / 停止 / 整理会话（不含删除）。
+    # 刻意不放行 session_manage——它能删会话、清历史、回滚文件。
+    "list_running_tasks",
+    "guide_task",
+    "stop_task",
+    "organize_session",
     # 跨项目与历史会话分析（只读浏览 + 按偏移分页读会话消息 + 个人记忆管理）：
     # 仅秘书会话可见，普通会话工具集零变化。
     "list_projects",

@@ -53,7 +53,6 @@ _MUTATING_TOOLS = frozenset({
     "multi_edit",
     "execute_command",
     "office_write",
-    "annual_report",
     "novel_init",
     "novel_track",
     "automation_create",
@@ -82,6 +81,9 @@ _MUTATING_TOOLS = frozenset({
     "pty_manage",
     "dispatch_task",
     "dispatch_batch",
+    "guide_task",
+    "stop_task",
+    "organize_session",
     "create_project",
 })
 

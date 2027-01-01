@@ -178,6 +178,7 @@ it('空态页斜杠选择技能显示星盘图标与胶囊，删除时整块删�
   const wrapper = mount(KimiEmptyState, { attachTo: document.body });
   const editor = wrapper.get('.ce-input');
   editor.element.textContent = '/g';
+  window.getSelection()!.collapse(editor.element, 1);
   await editor.trigger('input');
 
   const sgItems = wrapper.findAll('.sg-item');
@@ -208,6 +209,7 @@ it('空态页斜杠选择内置命令（如 /goal）显示为胶囊且删除整�
   const wrapper = mount(KimiEmptyState, { attachTo: document.body });
   const editor = wrapper.get('.ce-input');
   editor.element.textContent = '/go';
+  window.getSelection()!.collapse(editor.element, 1);
   await editor.trigger('input');
 
   await editor.trigger('keydown', { key: 'Enter' });
@@ -280,7 +282,7 @@ it('收到 workspace_prompt_suggestions_updated 后平滑升级为 AI 提示，�
   expect(chips).toHaveLength(2);
   expect(chips[0].text()).toContain('排查登录保活边界');
   expect(chips[0].classes()).toContain('is-ai');
-  expect(chips[0].find('.kimi-prompt-sparkle').exists()).toBe(true);
+  expect(chips[0].find('svg.app-icon').exists()).toBe(true);
   const refreshBtn = wrapper.get('[data-test="project-prompt-refresh"]');
   expect(refreshBtn.attributes('disabled')).toBeUndefined();
 
@@ -343,7 +345,7 @@ it('自由对话模式（GLOBAL）同样接收 AI 升级事件并支持换一批
   wrapper.unmount();
 });
 
-it('空态页标题按当前时间段展示问候语，响应自定义助手名并在跨时段后自动切换', async () => {
+it('空态页标题悬停提示按当前时间段展示问候语，响应自定义助手名并在跨时段后自动切换', async () => {
   vi.useFakeTimers();
   const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
   try {
@@ -352,22 +354,22 @@ it('空态页标题按当前时间段展示问候语，响应自定义助手名�
     store.agentName = '星瑶';
 
     const wrapper = mount(KimiEmptyState);
-    expect(wrapper.get('[data-test="empty-greeting-title"]').text()).toBe('早安，让星瑶帮你开启今天');
+    expect(wrapper.get('[data-test="empty-greeting-title"]').attributes('title')).toBe('早安，让星瑶帮你开启今天');
 
     store.agentName = '小星';
     await wrapper.vm.$nextTick();
-    expect(wrapper.get('[data-test="empty-greeting-title"]').text()).toBe('早安，让小星帮你开启今天');
+    expect(wrapper.get('[data-test="empty-greeting-title"]').attributes('title')).toBe('早安，让小星帮你开启今天');
 
     vi.setSystemTime(new Date(2026, 5, 1, 18, 5, 0));
     vi.advanceTimersByTime(60_000);
     await wrapper.vm.$nextTick();
-    const eveningFirst = wrapper.get('[data-test="empty-greeting-title"]').text();
+    const eveningFirst = wrapper.get('[data-test="empty-greeting-title"]').attributes('title');
     expect(eveningFirst).toBe('傍晚好，让小星帮你收尾今天');
 
     // 切换工作区时随机换一条不重复的同时间段问候语
     store.workdir = 'D:\\another-project';
     await wrapper.vm.$nextTick();
-    const eveningSecond = wrapper.get('[data-test="empty-greeting-title"]').text();
+    const eveningSecond = wrapper.get('[data-test="empty-greeting-title"]').attributes('title');
     expect(eveningSecond).not.toBe(eveningFirst);
     expect(eveningSecond).toContain('小星');
 
@@ -376,30 +378,6 @@ it('空态页标题按当前时间段展示问候语，响应自定义助手名�
     randomSpy.mockRestore();
     vi.useRealTimers();
   }
-});
-
-it('新对话页展示 AI 年度报告按钮，点击自动填入提示词且不自动发送', async () => {
-  const send_user_message = vi.fn().mockResolvedValue({ ok: true });
-  (window as any).pywebview = { api: { send_user_message } };
-
-  const store = useAppStore();
-  store.currentSessionName = '';
-  store.pendingWorkdir = 'GLOBAL';
-
-  const wrapper = mount(KimiEmptyState, { attachTo: document.body });
-  const btn = wrapper.get('[data-test="annual-report-button"]');
-  expect(btn.text()).toContain('AI 年度报告');
-
-  await btn.trigger('click');
-  await wrapper.vm.$nextTick();
-
-  const filled = store._getSessionRuntime().composerText;
-  expect(filled).toContain('生成我的年度报告');
-  expect(wrapper.get('.ce-input').text()).toBe(filled);
-  expect(send_user_message).not.toHaveBeenCalled();
-
-  delete (window as any).pywebview;
-  wrapper.unmount();
 });
 
 it('空白新会话页内的提示横幅渲染 emptyStateNotice，可点关闭，不写入消息流', async () => {
@@ -417,4 +395,44 @@ it('空白新会话页内的提示横幅渲染 emptyStateNotice，可点关闭�
   expect(store.emptyStateNotice).toBeNull();
   expect(wrapper.find('[data-test="empty-state-notice"]').exists()).toBe(false);
   wrapper.unmount();
+});
+
+it('在新会话选择已有历史的项目时保持草稿页，切回普通对话不打开历史', async () => {
+  const store = useAppStore();
+  store.sessionGroups = [{
+    folder_name: 'demo', folder_path: 'D:\\demo', is_current: false, is_global: false,
+    sessions: [{ name: 'prev', display_name: '已保存会话', updated_at: '' }],
+  }] as typeof store.sessionGroups;
+  const switchSession = vi.spyOn(store, 'switchSession');
+  const wrapper = mount(KimiEmptyState);
+  expect(wrapper.get('.kimi-title').text()).toBe('今天想做点什么？');
+  await wrapper.get('.kimi-bar-left .kimi-footer-workdir').trigger('click');
+  await wrapper.get('.workdir-item').trigger('click');
+  expect(store.pendingWorkdir).toBe('D:\\demo');
+  expect(wrapper.get('.kimi-title').text()).toBe('想在 demo 里做什么？');
+  await wrapper.get('.kimi-footer-workdir').trigger('click');
+  await wrapper.get('.workdir-item').trigger('click');
+  expect(store.pendingWorkdir).toBe('GLOBAL');
+  expect(switchSession).not.toHaveBeenCalled();
+  wrapper.unmount();
+});
+
+it.each(['local', 'remote'])('%s 引入新目录后首条消息归入选中的项目', async mode => {
+  const store = useAppStore();
+  await store.createGlobalSession();
+  const workdir = 'D:\\demo';
+  const pick = vi.fn(async () => ({ ok: true, workdir, file_tree: [] }));
+  (window as any).pywebview = { api: { select_workspace_folder: pick, select_workspace_by_path: pick } };
+  try {
+    if (mode === 'local') await store.openWorkspaceFolder();
+    else {
+      store.remoteDirBrowser.selected = workdir;
+      await store.confirmRemoteWorkspace();
+    }
+    expect(pick).toHaveBeenCalledOnce();
+    expect(store.pendingWorkdir).toBe(workdir);
+    expect(store.currentSessionName).toBe('');
+  } finally {
+    delete (window as any).pywebview;
+  }
 });

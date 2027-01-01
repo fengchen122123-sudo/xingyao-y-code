@@ -122,203 +122,185 @@
         🔍 搜索会话、联系人…
       </div>
 
-    <div class="side-menu">
-      <div class="menu-item menu-new-session" @click="newSession()">
-        <span class="mi-ico"><AppIcon name="pencil" :size="16" :stroke-width="2.35" /></span>
+    <nav class="side-menu" aria-label="会话与工具">
+      <button type="button" class="menu-item menu-new-session"
+        :class="{ active: !store.currentSessionName && !store.subpage.show }" @click="newSession()">
+        <AppIcon name="pencil" />
         <span class="mi-label">新会话</span>
-        <span
-          class="mi-workdir"
-          :title="store.currentWorkdirLabel"
-        >{{ store.currentWorkdirLabel === '对话' ? '对话' : store.currentWorkdirLabel }}</span>
-        <span class="mi-plus"><AppIcon name="plus" :size="14" :stroke-width="2.5" /></span>
+      </button>
+      <button v-if="isMobile" type="button" class="menu-item" @click="store.openSessionSearchModal()">
+        <AppIcon name="search" /><span class="mi-label">搜索会话</span>
+      </button>
+      <button type="button" class="menu-item" :aria-expanded="toolsOpen" aria-controls="sidebar-tools"
+        @click="toolsOpen = !toolsOpen">
+        <AppIcon name="blocks" />
+        <span class="mi-label">工具箱</span>
+        <AppIcon :name="toolsOpen ? 'chevron-down' : 'chevron-right'" :size="13" />
+      </button>
+      <div v-show="toolsOpen" id="sidebar-tools">
+        <button title="星盘 · 技能" @click="openSkills"><AppIcon name="layers" :size="14" />技能</button>
+        <button title="星桥 · MCP" @click="openMcp"><AppIcon name="square-terminal" :size="14" />MCP</button>
+        <button title="星匣 · 插件" @click="openPlugins"><AppIcon name="hexagon" :size="14" />插件</button>
+        <button title="星轨 · 自动化" @click="openAutomations"><AppIcon name="orbit" :size="14" />自动化</button>
       </div>
-      <div class="menu-item" @click="openSkills()">
-        <span class="mi-ico"><AppIcon name="sparkle" :size="16" :stroke-width="2.35" /></span>
-        <span class="mi-label">星盘 · 技能</span>
-        <span class="mi-arrow">›</span>
-      </div>
-      <div class="menu-item" @click="openMcp()">
-        <span class="mi-ico"><AppIcon name="blocks" :size="16" :stroke-width="2.35" /></span>
-        <span class="mi-label">星桥 · MCP</span>
-        <span class="mi-arrow">›</span>
-      </div>
-      <div class="menu-item" @click="openPlugins()">
-        <span class="mi-ico"><AppIcon name="hexagon" :size="16" :stroke-width="2.35" /></span>
-        <span class="mi-label">星匣 · 插件</span>
-        <span class="mi-arrow">›</span>
-      </div>
-      <div class="menu-item" @click="openAutomations()">
-        <span class="mi-ico"><AppIcon name="orbit" :size="16" :stroke-width="2.35" /></span>
-        <span class="mi-label">星轨</span>
-        <span class="mi-arrow">›</span>
-      </div>
-    </div>
-
-    <div class="side-divider"></div>
-
-    <div class="side-section">
-      <span>项目会话</span>
-      <span class="side-section-actions">
-        <button class="add-btn" title="搜索会话 (Ctrl+F)" data-test="btn-search-sessions" @click="store.openSessionSearchModal()"><AppIcon name="search" :size="15" :stroke-width="2.4" /></button>
-        <button class="add-btn" title="添加/引入项目文件夹" @click="store.openWorkspaceFolder()"><AppIcon name="folder-plus" :size="15" :stroke-width="2.4" /></button>
-      </span>
-    </div>
+    </nav>
 
     <div class="side-scroll">
       <div id="session-list">
-        <div v-if="!store.sessionGroups || store.sessionGroups.length === 0" style="padding:10px;color:var(--text-faint);font-size:12px">
-          暂无历史会话
-        </div>
-
-        <div
-          v-for="group in orderedGroups"
-          :key="group.folder_path || group.folder_name"
-          class="session-group"
-          :class="groupDropClass(group)"
-          @dragover.prevent="onGroupDragOver($event, group)"
-          @drop.prevent="onGroupDrop(group)"
-        >
+        <template v-for="section in sessionSections" :key="section.id">
+          <div v-if="section.id === 'projects'" class="side-section">
+            <span>项目</span>
+            <button class="add-btn" title="添加/引入项目文件夹" @click="store.openWorkspaceFolder()">
+              <AppIcon name="folder-plus" :size="15" />
+            </button>
+          </div>
           <div
-            class="group-header"
-            :draggable="canDragGroup(group)"
-            :data-group-path="group.folder_path"
-            :title="canDragGroup(group) ? '拖动可调整项目顺序，右键可上移 / 下移 / 置顶' : ''"
-            @click="toggleGroupCollapsed(group.folder_path)"
-            @contextmenu.prevent.stop="openGroupCtxMenu($event, group)"
-            @dragstart="onGroupDragStart($event, group)"
-            @dragend="onGroupDragEnd()"
+            v-for="group in section.groups"
+            :key="group.folder_path || group.folder_name"
+            class="session-group"
+            :class="[groupDropClass(group), { 'is-recent': section.id === 'recent' }]"
+            @dragover.prevent="onGroupDragOver($event, group)"
+            @drop.prevent="onGroupDrop(group)"
           >
-            <span class="g-arrow" :class="{ collapsed: collapsedGroups[group.folder_path] }">
-              <AppIcon name="chevron-down" :size="14" :stroke-width="2.5" />
-            </span>
-            <!-- 秘书分组是虚拟分组（folder_path='SECRETARY' 不是磁盘目录）：不能打开
-                 目录，也不能整组删除，否则会把分组标识当路径发给后端 -->
-            <span
-              v-if="!group.is_global && group.folder_path !== 'GLOBAL' && !group.is_secretary"
-              class="g-folder-ico"
-              :class="{ 'is-current': group.is_current }"
-              title="在资源管理器中打开此目录"
-              @click.stop="openFolder(group.folder_path)"
-            ><AppIcon name="folder" :size="15" :stroke-width="2.35" /></span>
-            <span v-else-if="group.is_secretary" class="g-group-ico">
-              <AppIcon name="bot" :size="15" :stroke-width="2.35" />
-            </span>
-            <span v-else class="g-group-ico">
-              <AppIcon name="message-square" :size="15" :stroke-width="2.35" />
-            </span>
-            <span class="g-title" :class="{ 'is-current': group.is_current }">
-              {{ getFolderTitle(group) }}
-            </span>
-            <span v-if="group.sessions && group.sessions.length > 0" class="g-count">{{ group.sessions.length }}</span>
-
-            <button
-              v-if="isGlobalGroup(group)"
-              class="g-add"
-              title="新建自由通用对话(跳出文件夹)"
-              @click.stop="store.createGlobalSession()"
-            >＋</button>
-
-            <!-- 秘书分组保留 ＋（新建归秘书的会话），但不能把 'SECRETARY' 当
-                 workdir 传给 createSessionInGroup，所以点击走专门的桥方法。
-                 秘书必须先起名（名字是它的身份标识），故先弹起名弹窗，
-                 提交后才由 store.createSecretarySession(name, persona) 真正建会话 -->
-            <button
-              v-if="!group.is_global && group.folder_path !== 'GLOBAL'"
-              class="g-add"
-              :data-test="group.is_secretary ? 'secretary-add' : 'group-add'"
-              :title="group.is_secretary ? '新建秘书会话' : '在项目新建会话'"
-              @click.stop="group.is_secretary ? openSecretaryNameModal() : store.createSessionInGroup(group.folder_path)"
-            >＋</button>
-            <button
-              v-if="!group.is_global && group.folder_path !== 'GLOBAL' && !group.is_secretary"
-              class="g-del"
-              title="删除此项目分组及组内对话（会二次确认）"
-              @click.stop="askDeleteGroup(group)"
-            >✕</button>
-          </div>
-
-          <div v-show="!collapsedGroups[group.folder_path]" class="group-sessions">
             <div
-              v-for="s in visibleSessions(group)"
-              :key="s.name"
-              class="session-item"
-              :class="[sessionDropClass(group, s), { active: s.name === store.currentSessionName, confirming: confirmDeleteName === s.name || confirmArchiveName === s.name }]"
-              :draggable="true"
-              :data-session-name="s.name"
-              title="拖动可调整会话顺序，右键可上移 / 下移 / 置顶"
-              @click="onSessionClick(s)"
-              @contextmenu.prevent.stop="openCtxMenu($event, s, group)"
-              @dragstart="onSessionDragStart($event, group, s)"
-              @dragend="onSessionDragEnd()"
-              @dragover.prevent="onSessionDragOver($event, group, s)"
-              @drop.prevent="onSessionDrop(group, s)"
+              class="group-header"
+              :draggable="canDragGroup(group)"
+              :data-group-path="group.folder_path"
+              :title="canDragGroup(group) ? '拖动可调整项目顺序，右键可上移 / 下移 / 置顶' : ''"
+              @click="toggleGroupCollapsed(group.folder_path)"
+              @contextmenu.prevent.stop="openGroupCtxMenu($event, group)"
+              @dragstart="onGroupDragStart($event, group)"
+              @dragend="onGroupDragEnd()"
             >
-              <input
-                v-if="editingName === s.name"
-                :ref="bindRenameInput"
-                v-model="editingValue"
-                class="s-rename-input"
-                data-test="session-rename-input"
-                @click.stop
-                @mousedown.stop
-                @dragstart.stop.prevent
-                @keydown.enter="onRenameEnter($event)"
-                @keydown.esc="onRenameEsc($event)"
-                @blur="commitRename()"
-              />
-              <template v-else>
-                <span
-                  v-if="store.runningSessions.includes(s.name)"
-                  class="s-running-dot"
-                  title="正在执行回合"
-                ></span>
-                <span
-                  v-else-if="store.sessionStatusDots[s.name]"
-                  class="s-dot"
-                  :class="`s-dot-${store.sessionStatusDots[s.name]}`"
-                  :title="dotTitle(store.sessionStatusDots[s.name])"
-                ></span>
-                <div class="t">{{ s.display_name || s.name }}</div>
-              </template>
-              <div class="m">{{ relativeTime(s.updated_at) }}</div>
-              <!-- 归档：可逆操作但误点会把会话挪出列表，故与删除一致走行内二次确认。
-                   当前活跃会话不可归档，按钮置灰并给出原因 -->
+              <span class="g-arrow" :class="{ collapsed: collapsedGroups[group.folder_path] }">
+                <AppIcon name="chevron-down" :size="14" :stroke-width="2.5" />
+              </span>
+              <!-- 秘书分组是虚拟分组（folder_path='SECRETARY' 不是磁盘目录）：不能打开
+                   目录，也不能整组删除，否则会把分组标识当路径发给后端 -->
+              <span
+                v-if="!group.is_global && group.folder_path !== 'GLOBAL' && !group.is_secretary"
+                class="g-folder-ico"
+                :class="{ 'is-current': group.is_current }"
+                title="在资源管理器中打开此目录"
+                @click.stop="openFolder(group.folder_path)"
+              ><AppIcon name="folder" :size="15" :stroke-width="2.35" /></span>
+              <span v-else-if="group.is_secretary" class="g-group-ico">
+                <AppIcon name="bot" :size="15" :stroke-width="2.35" />
+              </span>
+              <span class="g-title" :class="{ 'is-current': group.is_current }">
+                {{ section.id === 'recent' ? '最近会话' : getFolderTitle(group) }}
+              </span>
+              <span v-if="group.sessions && group.sessions.length > 0" class="g-count">{{ group.sessions.length }}</span>
+
               <button
-                v-if="confirmArchiveName !== s.name"
-                class="s-archive"
-                data-test="session-archive-btn"
-                :class="{ disabled: s.name === store.currentSessionName }"
-                :disabled="s.name === store.currentSessionName"
-                :title="s.name === store.currentSessionName ? '当前会话不能归档' : '归档此对话'"
-                @click.stop="askArchive(s.name)"
-              >⤓</button>
+                v-if="isGlobalGroup(group)"
+                class="g-add"
+                title="新建自由通用对话(跳出文件夹)"
+                @click.stop="store.createGlobalSession()"
+              >＋</button>
+
+              <!-- 秘书分组保留 ＋（新建归秘书的会话），但不能把 'SECRETARY' 当
+                   workdir 传给 createSessionInGroup，所以点击走专门的桥方法。
+                   秘书必须先起名（名字是它的身份标识），故先弹起名弹窗，
+                   提交后才由 store.createSecretarySession(name, persona) 真正建会话 -->
               <button
-                v-else
-                class="s-confirm archive"
-                data-test="session-archive-confirm"
-                title="点击确认归档"
-                @click.stop="confirmArchive(s.name)"
-              >确认</button>
+                v-if="!group.is_global && group.folder_path !== 'GLOBAL'"
+                class="g-add"
+                :data-test="group.is_secretary ? 'secretary-add' : 'group-add'"
+                :title="group.is_secretary ? '新建秘书会话' : '在项目新建会话'"
+                @click.stop="group.is_secretary ? openSecretaryNameModal() : store.createSessionInGroup(group.folder_path)"
+              >＋</button>
               <button
-                v-if="confirmDeleteName !== s.name"
-                class="s-del"
-                title="删除此对话"
-                @click.stop="askDelete(s.name)"
+                v-if="!group.is_global && group.folder_path !== 'GLOBAL' && !group.is_secretary"
+                class="g-del"
+                title="删除此项目分组及组内对话（会二次确认）"
+                @click.stop="askDeleteGroup(group)"
               >✕</button>
-              <button
-                v-else
-                class="s-confirm"
-                title="点击确认删除"
-                @click.stop="confirmDelete(s.name)"
-              >确认</button>
             </div>
-            <div
-              v-if="group.sessions && group.sessions.length > 5"
-              class="more-toggle"
-              @click.stop="toggleShowMore(group.folder_path)"
-            >{{ expandedGroups[group.folder_path] ? '收起' : `显示更多 (${group.sessions.length - 5})` }}</div>
+
+            <div v-show="!collapsedGroups[group.folder_path]" class="group-sessions">
+              <div
+                v-for="s in visibleSessions(group)"
+                :key="s.name"
+                class="session-item"
+                :class="[sessionDropClass(group, s), { active: s.name === store.currentSessionName, confirming: confirmDeleteName === s.name || confirmArchiveName === s.name }]"
+                :draggable="true"
+                :data-session-name="s.name"
+                title="拖动可调整会话顺序，右键可上移 / 下移 / 置顶"
+                @click="onSessionClick(s)"
+                @contextmenu.prevent.stop="openCtxMenu($event, s, group)"
+                @dragstart="onSessionDragStart($event, group, s)"
+                @dragend="onSessionDragEnd()"
+                @dragover.prevent="onSessionDragOver($event, group, s)"
+                @drop.prevent="onSessionDrop(group, s)"
+              >
+                <input
+                  v-if="editingName === s.name"
+                  :ref="bindRenameInput"
+                  v-model="editingValue"
+                  class="s-rename-input"
+                  data-test="session-rename-input"
+                  @click.stop
+                  @mousedown.stop
+                  @dragstart.stop.prevent
+                  @keydown.enter="onRenameEnter($event)"
+                  @keydown.esc="onRenameEsc($event)"
+                  @blur="commitRename()"
+                />
+                <template v-else>
+                  <span
+                    v-if="store.runningSessions.includes(s.name)"
+                    class="s-running-dot"
+                    title="正在执行回合"
+                  ></span>
+                  <span
+                    v-else-if="store.sessionStatusDots[s.name]"
+                    class="s-dot"
+                    :class="`s-dot-${store.sessionStatusDots[s.name]}`"
+                    :title="dotTitle(store.sessionStatusDots[s.name])"
+                  ></span>
+                  <div class="t">{{ s.display_name || s.name }}</div>
+                </template>
+                <div class="m">{{ relativeTime(s.updated_at) }}</div>
+                <!-- 归档：可逆操作但误点会把会话挪出列表，故与删除一致走行内二次确认。
+                     当前活跃会话不可归档，按钮置灰并给出原因 -->
+                <button
+                  v-if="confirmArchiveName !== s.name"
+                  class="s-archive"
+                  data-test="session-archive-btn"
+                  :class="{ disabled: s.name === store.currentSessionName }"
+                  :disabled="s.name === store.currentSessionName"
+                  :title="s.name === store.currentSessionName ? '当前会话不能归档' : '归档此对话'"
+                  @click.stop="askArchive(s.name)"
+                >⤓</button>
+                <button
+                  v-else
+                  class="s-confirm archive"
+                  data-test="session-archive-confirm"
+                  title="点击确认归档"
+                  @click.stop="confirmArchive(s.name)"
+                >确认</button>
+                <button
+                  v-if="confirmDeleteName !== s.name"
+                  class="s-del"
+                  title="删除此对话"
+                  @click.stop="askDelete(s.name)"
+                >✕</button>
+                <button
+                  v-else
+                  class="s-confirm"
+                  title="点击确认删除"
+                  @click.stop="confirmDelete(s.name)"
+                >确认</button>
+              </div>
+              <div
+                v-if="group.sessions && group.sessions.length > 5"
+                class="more-toggle"
+                @click.stop="toggleShowMore(group.folder_path)"
+              >{{ expandedGroups[group.folder_path] ? '收起' : isGlobalGroup(group) ? '全部会话  ›' : `显示更多 (${group.sessions.length - 5})` }}</div>
+            </div>
           </div>
-        </div>
+        </template>
       </div>
     </div>
 
@@ -608,6 +590,7 @@ const trUserLabelTitle = computed(() => (
 ));
 
 const isMobile = useIsMobile();
+const toolsOpen = ref(false);
 const panelStyle = computed(() => {
   if (isMobile.value) return {};
   const style: Record<string, string> = { width: `${store.sidebarWidth}px` };
@@ -685,13 +668,10 @@ function isGlobalGroup(g: SessionGroup | null | undefined): boolean {
 
 const groupOrder = ref<string[]>(loadGroupOrder());
 
-/** 展示顺序：秘书分组与「对话」恒定在前，项目分组按自定义顺序，未记录的排在最后 */
+// 仅 GLOBAL 属于最近会话，秘书独立于磁盘项目的排序。
 const orderedGroups = computed<SessionGroup[]>(() => {
   const groups = store.sessionGroups || [];
-  // 秘书分组由后端固定排在首个，产品要求它显示在「对话」之上，故与 GLOBAL 一样
-  // 从项目排序里摘出来单独置顶：它是虚拟分组，混进自定义顺序会与后端顺序打架
-  const secretaries = groups.filter((g) => !!g.is_secretary);
-  const globals = groups.filter((g) => isGlobalGroup(g));
+  const secretaries = groups.filter((g) => g.is_secretary);
   const projects = groups.filter((g) => !isGlobalGroup(g) && !g.is_secretary);
   const rank = new Map<string, number>();
   groupOrder.value.forEach((p, i) => {
@@ -705,8 +685,13 @@ const orderedGroups = computed<SessionGroup[]>(() => {
     if (rb === undefined) return -1;
     return ra - rb;
   });
-  return [...secretaries, ...globals, ...ranked];
+  return [...secretaries, ...ranked];
 });
+
+const sessionSections = computed(() => [
+  { id: 'recent', groups: store.sessionGroups.filter(g => !g.is_secretary && isGlobalGroup(g)) },
+  { id: 'projects', groups: orderedGroups.value },
+]);
 
 /** 当前展示顺序下的项目路径列表（作为写回持久化的基准；秘书分组不可排序，故排除） */
 function currentProjectOrder(): string[] {
@@ -995,7 +980,7 @@ const dropPath = ref('');
 const dropAfter = ref(false);
 
 function canDragGroup(g: SessionGroup): boolean {
-  return !isGlobalGroup(g);
+  return !isGlobalGroup(g) && !g.is_secretary;
 }
 
 function groupDropClass(g: SessionGroup) {
@@ -1723,7 +1708,7 @@ function collapseSidebarIfMobile() {
 
 function newSession() {
   store.closeSubpage();
-  store.createSessionSmart();
+  store.createGlobalSession();
   collapseSidebarIfMobile();
 }
 function openSkills() {
@@ -1923,91 +1908,61 @@ function getFolderTitle(g: SessionGroup) {
   margin-left: -240px;
 }
 .side-menu {
-  padding: 2px 6px 8px;
+  padding: 4px 10px 4px;
 }
-.side-divider {
-  margin: 0 8px;
-  border-top: 1px solid var(--xy-border, var(--border));
-}
-.menu-item {
+.menu-item,
+#sidebar-tools button {
   display: flex;
   align-items: center;
+  width: 100%;
   gap: 10px;
-  height: 32px;
   padding: 0 10px;
+  height: 36px;
+  background: transparent;
+  border: 0;
   border-radius: 8px;
   cursor: pointer;
+  font-size: 14px;
+  text-align: left;
   color: var(--xy-text-2, var(--text-dim));
-  margin-bottom: 2px;
-  font-size: 13px;
-  transition: background 0.14s, color 0.14s;
 }
-.menu-item.menu-new-session {
-  color: var(--xy-text, var(--text));
+.menu-item + .menu-item { margin-top: 3px; }
+.mi-label { flex: 1; }
+.menu-new-session { font-weight: 550; color: var(--xy-text, var(--text)); }
+#sidebar-tools {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
 }
-.menu-item.menu-new-session .mi-label {
-  font-weight: 500;
-}
-.menu-item:hover {
+#sidebar-tools button { height: 32px; font-size: 13px; gap: 7px; }
+.menu-item:hover, #sidebar-tools button:hover {
   background: var(--xy-hover, var(--bg2));
   color: var(--xy-text, var(--text));
 }
-.menu-item .mi-ico {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--xy-text, var(--text));
-  flex-shrink: 0;
+.menu-new-session.active,
+.session-item.active {
+  background: var(--xy-active, var(--bg3));
+  color: var(--xy-selection-text, var(--xy-text, var(--text)));
 }
-.menu-item .mi-label {
-  flex: 1;
-  font-size: 13px;
-  font-weight: 400;
-  white-space: nowrap;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.menu-item .mi-workdir {
+.is-recent .group-sessions { padding-left: 0; }
+.is-recent .group-header {
   font-size: 12px;
   color: var(--xy-text-3, var(--text-faint));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 88px;
 }
-.menu-item .mi-plus {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--xy-text, var(--text));
-  line-height: 1;
-  flex-shrink: 0;
-}
-.menu-item .mi-arrow {
-  color: var(--xy-text-3, var(--text-faint));
-  font-size: 12px;
-  flex-shrink: 0;
-  opacity: 0;
-  transition: opacity 0.14s ease;
-}
-.menu-item:hover .mi-arrow {
-  opacity: 1;
-}
-
+.is-recent .group-header .g-title,
+.is-recent .group-header .g-title.is-current { color: inherit; }
+.group-header .g-arrow { order: 1; }
+.is-recent .g-arrow:not(.collapsed) { opacity: 0; }
+.is-recent .group-header:hover .g-arrow { opacity: 1; }
+.is-recent .g-count { display: none; }
+.group-header, .session-item { min-height: 34px; }
 .side-section {
-  padding: 10px 10px 4px;
+  padding: 18px 10px 6px;
   color: var(--xy-text-3, var(--text-faint));
   font-size: 12px;
   font-weight: 500;
   display: flex;
   justify-content: space-between;
   align-items: center;
-}
-.side-section-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
 }
 .side-section .add-btn {
   width: 24px;
@@ -2031,7 +1986,7 @@ function getFolderTitle(g: SessionGroup) {
   overflow-y: auto;
 }
 #session-list {
-  padding: 0 4px 8px;
+  padding: 14px 14px 8px;
 }
 .session-group {
   margin-bottom: 4px;
@@ -2044,7 +1999,7 @@ function getFolderTitle(g: SessionGroup) {
   border-radius: 8px;
   cursor: pointer;
   color: var(--xy-text-2, var(--text-dim));
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 500;
   user-select: none;
   transition: background 0.14s, color 0.14s;
@@ -2105,7 +2060,7 @@ function getFolderTitle(g: SessionGroup) {
   color: var(--xy-text-2, var(--text-dim));
 }
 .group-header .g-title.is-current {
-  color: var(--xy-text, var(--text));
+  color: var(--xy-selection-text, var(--xy-text, var(--text)));
 }
 .group-header .g-count {
   font-family: var(--mono);
@@ -2166,17 +2121,13 @@ function getFolderTitle(g: SessionGroup) {
 .session-item:hover {
   background: var(--xy-hover, var(--bg2));
 }
-.session-item.active {
-  background: var(--xy-active, var(--bg3));
-  color: var(--xy-text, var(--text));
-}
 .session-item.active .t {
   font-weight: 500;
 }
 .session-item .t {
   flex: 1;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2542,7 +2493,7 @@ function getFolderTitle(g: SessionGroup) {
   border: none;
   background: none;
   color: var(--xy-text-2, var(--text-dim));
-  font-size: 12.5px;
+  font-size: 13.5px;
   border-radius: 6px;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;

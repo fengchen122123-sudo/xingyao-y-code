@@ -130,7 +130,7 @@ describe('ToolExecutionRow', () => {
   it('lists every file of a grouped read row after expanding', async () => {
     const wrapper = mount(ToolExecutionRow, { props: { row: groupedReadRow() } });
     expect(wrapper.get('.trace-kind').text()).toBe('读取');
-    expect(wrapper.get('.trace-target').text()).toBe('2 个文件');
+    expect(wrapper.get('.trace-target').text()).toBe('2 个文件 · alpha.ts、beta.ts');
     await wrapper.get('[data-row-toggle]').trigger('click');
     const files = wrapper.findAll('.trace-files li');
     expect(files).toHaveLength(2);

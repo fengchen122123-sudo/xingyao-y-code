@@ -79,6 +79,9 @@ def test_state_mutating_no_prompt_tools_not_classified_as_query():
     for name in (
         "dispatch_task",
         "dispatch_batch",
+        "guide_task",
+        "stop_task",
+        "organize_session",
         "create_project",
         "manage_memory",
         "remember_decision",

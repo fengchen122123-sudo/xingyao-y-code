@@ -28,8 +28,8 @@ def test_turn_outcome_records_once_and_undo_auto_retires(isolated_env):
 
     # 成功回合只计一次
     feedback.record_turn_active_rules("t-ok", (rid,))
-    feedback.record_turn_outcome("t-ok", success=True)
-    feedback.record_turn_outcome("t-ok", success=True)
+    feedback.record_turn_outcome("t-ok", "success")
+    feedback.record_turn_outcome("t-ok", "success")
     row = store.list_rules()[0]
     assert row["hit_count"] == 1
     assert row["fp_count"] == 0

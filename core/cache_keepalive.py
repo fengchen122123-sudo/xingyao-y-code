@@ -8,6 +8,7 @@ import time
 
 logger = logging.getLogger(__name__)
 MIN_KEEPALIVE_SECONDS = 60
+DASHSCOPE_DEEPSEEK_DEFAULT_KEEPALIVE_SECONDS = 60
 KEEPALIVE_THINKING_MODEL_MAX_TOKENS = 1024
 
 KEEPALIVE_TIMEOUT_TOKENS_PER_SECOND = 1500
@@ -61,6 +62,49 @@ def load_keepalive_interval() -> int:
         )
         interval = 120
     return interval
+
+
+def _dashscope_deepseek_preserve_prompt_template(model, api_base=""):
+    """判定是否为阿里云百炼（DashScope / Token Plan）上的 DeepSeek 路由。
+
+    百炼 DeepSeek 仅支持隐式前缀缓存，且服务端渲染聊天模板时：
+    1) tool_choice="none" 会把整个 tools 定义段从提示词中剥离，导致后续全部对话
+       历史 token 位移、保活请求命中率骤降并无法续热主会话缓存；
+    2) 翻转 thinking / enable_thinking 会切换聊天模板，直接导致 0% 命中。
+    保持两者与主请求一致并配合 max_tokens=1 可稳定维持 ~99% 命中且仅输出 1 token。
+    """
+    try:
+        from core.llm_dialects import (
+            _is_deepseek_family,
+            _is_official_dashscope_route,
+        )
+
+        return bool(
+            _is_official_dashscope_route(api_base)
+            and _is_deepseek_family(model, api_base)
+        )
+    except Exception:
+        return False
+
+
+def resolve_keepalive_interval(model_name="", api_base="") -> int:
+    """解析指定路由的保活间隔：用户显式配置优先，未配置时按路由给默认。
+
+    百炼 DeepSeek 隐式缓存在空闲 90-180s 后即可能被驱逐；未显式配置
+    prompt_cache_keepalive_seconds 时默认采用 60s 保活以把活跃会话留在热缓存内。
+    用户显式配置 0（关闭）或其他值时一律以用户配置为准。
+    """
+    from core.model_manager import load_config
+
+    base = load_keepalive_interval()
+    if not base:
+        return 0
+    cfg = load_config()
+    if isinstance(cfg, dict) and "prompt_cache_keepalive_seconds" in cfg:
+        return base
+    if _dashscope_deepseek_preserve_prompt_template(model_name, api_base):
+        return DASHSCOPE_DEEPSEEK_DEFAULT_KEEPALIVE_SECONDS
+    return base
 
 
 def _request_thinking_locked(model):
@@ -123,6 +167,9 @@ def build_keepalive_request(request):
         raise ValueError("保活请求缺少 model 或 messages")
     thinking_locked = _request_thinking_locked(request.get("model"))
     qwen_default_thinking = _qwen_keepalive_default_thinking(request.get("model"))
+    preserve_prompt_template = _dashscope_deepseek_preserve_prompt_template(
+        request.get("model"), request.get("api_base")
+    )
     keepalive = {
         "model": request["model"],
         "api_key": request.get("api_key", ""),
@@ -137,7 +184,11 @@ def build_keepalive_request(request):
         "timeout": _keepalive_request_timeout(request.get("messages")),
     }
     if "tool_choice" in request:
-        keepalive["tool_choice"] = "none"
+        keepalive["tool_choice"] = (
+            deepcopy(request["tool_choice"])
+            if preserve_prompt_template
+            else "none"
+        )
     if request.get("metadata") is not None:
         keepalive["metadata"] = deepcopy(request["metadata"])
     if request.get("extra_headers") is not None:
@@ -150,14 +201,12 @@ def build_keepalive_request(request):
     if extra_body:
         # 推理强度与保活无关；移除后避免输出上限与推理预算冲突。
         extra_body.pop("reasoning_effort", None)
-        if (
-            not thinking_locked
-            and extra_body.get("thinking", {}).get("type") == "enabled"
-        ):
-            extra_body["thinking"] = {"type": "disabled"}
-        if not thinking_locked and extra_body.get("enable_thinking") is True:
-            extra_body["enable_thinking"] = False
-    if qwen_default_thinking and not thinking_locked:
+        if not thinking_locked and not preserve_prompt_template:
+            if extra_body.get("thinking", {}).get("type") == "enabled":
+                extra_body["thinking"] = {"type": "disabled"}
+            if extra_body.get("enable_thinking") is True:
+                extra_body["enable_thinking"] = False
+    if qwen_default_thinking and not thinking_locked and not preserve_prompt_template:
         if "enable_thinking" not in extra_body and "thinking" not in extra_body:
             extra_body["enable_thinking"] = False
     if extra_body:

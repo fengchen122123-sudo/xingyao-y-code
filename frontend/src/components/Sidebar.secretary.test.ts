@@ -177,7 +177,7 @@ it('点取消 / 按 Esc 关闭弹窗，不发任何建会话请求', async () =>
 
 it('秘书分组内的会话条目显示后端下发的秘书名（display_name）', async () => {
   const { wrapper } = setup();
-  const first = wrapper.findAll('.session-item')[0];
+  const first = wrapper.get('[data-session-name="session-sec"]');
   expect(first.find('.t').text()).toBe('星河');
 });
 
@@ -288,7 +288,7 @@ it('秘书会话右键「编辑人设」：回填已有人设，保存走 set_se
     secretaryGroups()[1],
   ] as any;
 
-  const el = wrapper.findAll('.session-item')[0].element as HTMLElement;
+  const el = wrapper.get('[data-session-name="session-sec"]').element as HTMLElement;
   el.dispatchEvent(
     new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }),
   );
@@ -318,4 +318,17 @@ it('普通会话的右键菜单没有「编辑人设」入口', async () => {
   );
   await nextTick();
   expect(wrapper.find('[data-test="ctx-secretary-persona"]').exists()).toBe(false);
+});
+
+it('最近会话只列出普通对话，工具箱默认收起且保留四个入口', async () => {
+  const { wrapper } = setup();
+  const recent = wrapper.get('.is-recent');
+  expect(recent.text()).toContain('最近会话');
+  expect(recent.text()).toContain('会话 A');
+  expect(recent.text()).not.toContain('星河');
+  const toggle = wrapper.get('[aria-controls="sidebar-tools"]');
+  expect(toggle.attributes('aria-expanded')).toBe('false');
+  await toggle.trigger('click');
+  expect(toggle.attributes('aria-expanded')).toBe('true');
+  expect(wrapper.findAll('#sidebar-tools button').map(btn => btn.text())).toEqual(['技能', 'MCP', '插件', '自动化']);
 });

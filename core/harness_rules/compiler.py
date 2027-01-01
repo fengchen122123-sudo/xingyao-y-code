@@ -45,6 +45,18 @@ def _normalize_path(value: Any) -> str:
     return text.rstrip("/")
 
 
+def scope_matches(scope: Any, workdir: Any) -> bool:
+    """目录作用域是否覆盖 workdir：按完整路径段匹配，不做裸子串比较。
+
+    裸子串会把 ``e:/fch/app`` 的规则带进兄弟目录 ``e:/fch/app2``。
+    """
+    normalized_scope = _normalize_path(scope).strip("/")
+    normalized_workdir = _normalize_path(workdir).strip("/")
+    if not normalized_scope or not normalized_workdir:
+        return False
+    return f"/{normalized_scope}/" in f"/{normalized_workdir}/"
+
+
 def _is_active(rule: dict) -> bool:
     return _text(rule.get("state")) == "active"
 
@@ -104,9 +116,8 @@ def render_scoped_section(
 ) -> str:
     """渲染目录作用域段：只取 ``state=active`` 且 ``scope`` 非 global 的规则。
 
-    匹配方式：``scope`` 与 ``workdir`` 都做规范化（反斜杠转正斜杠、转小写、
-    去尾部斜杠）后，判断 ``scope`` 是否为 ``workdir`` 的子串。没有匹配时返回
-    空字符串；``workdir`` 为空时一律返回空字符串（不猜默认目录）。
+    匹配方式见 :func:`scope_matches`（规范化后按完整路径段匹配）。没有匹配时
+    返回空字符串；``workdir`` 为空时一律返回空字符串（不猜默认目录）。
     """
     if not rules or not _text(workdir):
         return ""
@@ -123,10 +134,7 @@ def render_scoped_section(
         scope_raw = _text(rule.get("scope"))
         if not scope_raw or scope_raw.lower() == GLOBAL_SCOPE:
             continue
-        normalized_scope = _normalize_path(scope_raw)
-        if not normalized_scope:
-            continue
-        if normalized_scope in normalized_workdir:
+        if scope_matches(scope_raw, normalized_workdir):
             lines.append(_render_line(rule))
     if not lines:
         return ""

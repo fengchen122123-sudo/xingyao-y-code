@@ -3,87 +3,58 @@
 
   <div v-if="hasAssistant || group.tail.length" class="xy-turn-wrap">
     <div v-if="hasAssistant" class="assistant-name">
-      <b class="an-agent">{{ store.agentName }}</b>
-      <span v-if="turnModelName" class="an-model">{{ turnModelName }}</span>
-      <span v-if="turnCancelled" class="cancel-badge">已取消</span>
+      <b class="an-agent" :title="[turnModelName, tailMetricsTooltip].filter(Boolean).join(' · ')">{{ store.agentName }}</b>
+      <span v-if="turnCancelled && !hasProcess" class="cancel-badge">已取消</span>
     </div>
 
-    <template v-if="hasProcess">
-      <div v-if="group.running" class="xy-run-process">
-        <div v-if="runningExpanded" class="xy-process-card">
-          <button
-            type="button"
-            class="xy-process-head"
-            @click="runningExpanded = false"
-          >
-            <span class="xy-process-head-l">
-              <AppIcon name="loader" :size="12.5" :stroke-width="2.2" class="xy-spin" />
-              <span class="xy-process-title">{{ runningTitle }}</span>
-            </span>
-            <span class="xy-process-meta" data-test="running-process-meta">{{ runningMetaText }}</span>
-          </button>
-          <div class="xy-process-body">
-            <MessageBubble
-              v-for="m in group.middle"
-              :key="msgKey(m)"
-              :msg="m"
-              :show-name="false"
-              :show-metrics="false"
-              :show-streaming-speed="false"
-            />
-            <MessageBubble
-              v-for="m in tailProcessMessages"
-              :key="`tp-${msgKey(m)}`"
-              :msg="m"
-              :show-name="false"
-              :show-metrics="false"
-              :show-streaming-speed="false"
-              :show-answer="false"
-            />
-          </div>
-        </div>
-        <button
-          v-else
-          type="button"
-          class="xy-process-collapsed"
-          @click="runningExpanded = true"
-        >
-          <AppIcon name="loader" :size="12.5" :stroke-width="2.2" class="xy-spin" />
-          <span class="xy-shimmer-text">{{ runningCollapsedText }}</span>
-          <span class="xy-process-expand-hint">展开 ▾</span>
-        </button>
+    <div v-if="hasProcess" class="turn-fold" :class="{ 'is-open': expanded }">
+      <button type="button" class="xy-process-head" :class="{ 'fold-head': !group.running }"
+        :aria-expanded="expanded" :title="expanded ? '收起执行过程' : '展开执行过程'"
+        @click="expanded = !expanded">
+        <template v-if="group.running">
+          <AppIcon name="loader" :size="13" class="xy-spin" />
+          <span class="xy-shimmer-text" data-test="running-process-meta">{{ runningLabel }}</span>
+        </template>
+        <template v-else>
+          <span v-if="group.state === 'error'" class="process-error">执行失败</span>
+          <span v-else-if="group.state === 'cancelled'">已取消</span>
+          <span v-if="totalDurationText" data-test="turn-total-duration">用时 {{ totalDurationText }}</span>
+          <span v-else-if="group.state === 'completed'">执行过程</span>
+        </template>
+        <AppIcon :name="expanded ? 'chevron-down' : 'chevron-right'" :size="13" />
+      </button>
+      <div v-show="expanded" class="fold-body xy-process-body">
+        <MessageBubble
+          v-for="m in group.middle"
+          :key="msgKey(m)"
+          :msg="m"
+          :show-name="false"
+          :show-metrics="false"
+          :show-streaming-speed="false"
+        />
+        <MessageBubble
+          v-for="m in tailProcessMessages"
+          :key="`tp-${msgKey(m)}`"
+          :msg="m"
+          :show-name="false"
+          :show-metrics="false"
+          :show-streaming-speed="false"
+          :show-answer="false"
+        />
+        <ChangedFilesPanel
+          v-if="!group.running && fileChanges.length"
+          class="turn-changes"
+          :changes="fileChanges"
+          :undo-state="undoState"
+          :turn-id="group.turnId"
+        />
+        <span v-if="!liveSpeedText && tailMetricsText" class="msg-metrics-bar"
+          :title="tailMetricsTooltip" data-test="msg-metrics">{{ tailMetricsText }}</span>
       </div>
-
-      <div v-else class="turn-fold" :class="{ 'is-open': expanded }">
-        <FoldCard v-model:open="expanded">
-          <template #title>
-            <span>{{ title }}<template v-if="!expanded && processDurationText"> · {{ processDurationText }}</template></span>
-          </template>
-          <template v-if="expanded" #head-right>
-            <span class="xy-process-meta">{{ processDurationText ? `${processDurationText} · ` : '' }}收起 ▴</span>
-          </template>
-          <div class="xy-process-body">
-            <MessageBubble
-              v-for="m in group.middle"
-              :key="msgKey(m)"
-              :msg="m"
-              :show-name="false"
-              :show-metrics="false"
-              :show-streaming-speed="false"
-            />
-            <MessageBubble
-              v-for="m in tailProcessMessages"
-              :key="`tp-${msgKey(m)}`"
-              :msg="m"
-              :show-name="false"
-              :show-metrics="false"
-              :show-streaming-speed="false"
-              :show-answer="false"
-            />
-          </div>
-        </FoldCard>
-      </div>
-    </template>
+    </div>
+    <span v-else-if="hasAssistant && totalDurationText" class="duration" data-test="turn-total-duration">
+      用时 {{ totalDurationText }}
+    </span>
 
     <AskUserAnswerRow
       v-for="record in askUserAnswers"
@@ -101,20 +72,8 @@
       :show-process="false"
     />
 
-    <ChangedFilesPanel
-      v-if="!group.running && fileChanges.length"
-      class="turn-changes"
-      :changes="fileChanges"
-      :undo-state="undoState"
-      :turn-id="group.turnId"
-    />
-
-    <div v-if="(!group.running && totalDurationText) || showTurnActions || tailMetricsText || liveSpeedText" class="xy-turn-footer">
+    <div v-if="showTurnActions || (!hasProcess && liveSpeedText)" class="xy-turn-footer">
       <div class="xy-turn-footer-left">
-        <span v-if="!group.running && totalDurationText" class="working-indicator done" data-test="turn-total-duration">
-          <AppIcon name="check" :size="13" :stroke-width="2.2" class="wi-check" />
-          <span class="wi-text">{{ store.agentName }}本轮工作 {{ totalDurationText }}</span>
-        </span>
         <div v-if="showTurnActions" class="turn-action-bar" data-test="turn-action-bar">
           <button
             v-if="canRegenerate"
@@ -143,17 +102,11 @@
         </div>
       </div>
       <span
-        v-if="liveSpeedText"
+        v-if="!hasProcess && liveSpeedText"
         class="msg-metrics-bar"
         title="当前输出速度"
         data-test="live-token-speed"
       >{{ liveSpeedText }}</span>
-      <span
-        v-else-if="tailMetricsText"
-        class="msg-metrics-bar"
-        :title="tailMetricsTooltip"
-        data-test="msg-metrics"
-      >{{ tailMetricsText }}</span>
     </div>
 
     <div v-if="followupChips.length" class="turn-followup-chips" data-test="turn-followup-chips">
@@ -188,18 +141,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import AppIcon from './AppIcon.vue';
 import AskUserAnswerRow from './AskUserAnswerRow.vue';
 import ChangedFilesPanel from './ChangedFilesPanel.vue';
-import FoldCard from './FoldCard.vue';
 import MessageBubble from './MessageBubble.vue';
 import { useAppStore, type FollowupSuggestion } from '../stores/appStore';
 import { collectAskUserAnswers, type AskUserAnswerRecord } from '../utils/askUserRecord';
-import { formatDuration, formatTokenSpeed } from '../utils/tokenSpeed';
+import { formatDuration, formatTokenSpeed, formatWorkTime } from '../utils/tokenSpeed';
 import {
   collectFileChanges,
-  groupStats,
   msgKey,
   type TurnGroupInfo,
 } from '../utils/turnGroups';
@@ -218,15 +169,11 @@ const props = withDefaults(defineProps<{
 const store = useAppStore();
 
 const expanded = ref(false);
-const runningExpanded = ref(true);
-
-const STATE_LABELS: Record<TurnGroupInfo['state'], string> = {
-  completed: '已完成',
-  cancelled: '已取消',
-  error: '异常结束',
-};
-
-const stats = computed(() => groupStats(props.group));
+watch(
+  [() => props.group.running, () => props.group.state, () => props.group.turnId],
+  () => { expanded.value = props.group.running || props.group.state === 'error'; },
+  { immediate: true },
+);
 
 const allAssistants = computed(() =>
   [...props.group.middle, ...props.group.tail].filter((m) => m.role === 'assistant'),
@@ -277,38 +224,15 @@ const activeSubagentCount = computed(() => {
   return count;
 });
 
-const runningTitle = computed(() => {
-  if (activeSubagentCount.value > 0) {
-    return `${store.agentName}执行过程 · ${activeSubagentCount.value} 个星舰运行中`;
-  }
-  if (stats.value.toolCount > 0) {
-    return `${store.agentName}执行过程 · ${stats.value.toolCount} 个动作`;
-  }
-  return `${store.agentName}执行过程 · 正在处理`;
-});
-
 const liveSpeedText = computed(() => {
   if (!props.group.running) return '';
   const speed = Number(store.streamingSpeed) || 0;
   return speed > 0 ? formatTokenSpeed(speed) : '';
 });
 
-const runningMetaText = computed(() => {
-  const parts: string[] = [];
-  if (liveSpeedText.value) parts.push(liveSpeedText.value);
-  if (props.runningElapsedText) parts.push(props.runningElapsedText);
-  parts.push('收起 ▴');
-  return parts.join(' · ');
-});
-
-const runningCollapsedText = computed(() => {
-  const base = activeSubagentCount.value > 0
-    ? `正在执行（${activeSubagentCount.value} 个星舰）`
-    : `${store.agentName}正在执行`;
-  const parts = [base];
-  if (props.runningElapsedText) parts.push(props.runningElapsedText);
-  if (liveSpeedText.value) parts.push(liveSpeedText.value);
-  return parts.join(' · ');
+const runningLabel = computed(() => {
+  const activity = activeSubagentCount.value ? `${activeSubagentCount.value} 个星舰运行中` : '执行中';
+  return [activity, props.runningElapsedText, liveSpeedText.value].filter(Boolean).join(' · ');
 });
 
 const fileChanges = computed(() => collectFileChanges(props.group));
@@ -318,28 +242,12 @@ const undoState = computed(() => {
   return turnId ? (store.turnUndoStates[turnId] ?? null) : null;
 });
 
-const title = computed(() => {
-  const { rounds, toolCount } = stats.value;
-  const stateLabel = STATE_LABELS[props.group.state];
-  const agentName = store.agentName;
-  if (toolCount > 0) {
-    return `${agentName}执行过程 · ${toolCount} 个工具调用 · ${stateLabel}`;
-  }
-  return `${agentName}执行过程 · ${rounds} 轮 · ${stateLabel}`;
-});
-
 const lastAssistant = computed(() => {
   for (let i = props.group.tail.length - 1; i >= 0; i -= 1) {
     if (props.group.tail[i].role === 'assistant') return props.group.tail[i];
   }
   return null;
 });
-
-function formatWorkTime(seconds: number): string {
-  const whole = Math.max(0, Math.round(seconds));
-  if (whole < 60) return `${whole}s`;
-  return `${Math.floor(whole / 60)}m ${whole % 60}s`;
-}
 
 // 回合墙钟总时长：优先用结束时记在用户消息上的秒数，这样下一轮开始后
 // 这一轮的总时长还在。最后一轮还没写入时，用页面计时器兜底。
@@ -351,16 +259,10 @@ const totalDurationText = computed(() => {
   return props.finalWorkTimeText || '';
 });
 
-const processDurationText = computed(() => {
-  if (totalDurationText.value) return totalDurationText.value;
-  const d = lastAssistant.value?.metrics?.duration_s;
-  return d ? formatDuration(d) : '';
-});
-
 const tailMetricsText = computed(() => {
   const m = lastAssistant.value?.metrics;
   const total = totalDurationText.value;
-  if (!total && (!m || (!m.token_speed && !m.duration_s))) return '';
+  if (!m || (!m.token_speed && !m.completion_tokens && (!m.duration_s || total))) return '';
   const parts: string[] = [];
   if (m?.token_speed) parts.push(`${m.token_speed} t/s`);
   if (total) parts.push(total);
@@ -500,12 +402,6 @@ async function sendFollowup(chip: FollowupSuggestion) {
   font-weight: 600;
   color: var(--xy-text, var(--text));
 }
-.assistant-name .an-model {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-  color: var(--xy-text-3, var(--text-faint));
-}
 .cancel-badge {
   font-size: 10.5px;
   color: var(--xy-amber, var(--orange));
@@ -514,50 +410,25 @@ async function sendFollowup(chip: FollowupSuggestion) {
   padding: 1px 7px;
 }
 
-.xy-process-card,
-.turn-fold.is-open {
-  border-radius: 12px;
-  border: 1px solid var(--xy-border, var(--border));
-  background: var(--xy-canvas, var(--bg1));
-  padding: 10px 14px;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.xy-process-head {
-  width: 100%;
-  display: flex;
+.xy-process-head,
+.duration {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  background: none;
-  border: none;
-  padding: 0;
-  font-family: inherit;
-  font-size: 12px;
+  gap: 6px;
+  width: fit-content;
   color: var(--xy-text-3, var(--text-faint));
-  text-align: left;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 24px;
+}
+.xy-process-head {
+  background: transparent;
+  border: 0;
+  padding: 0;
   cursor: pointer;
 }
-.xy-process-head-l {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.xy-process-title {
-  font-weight: 500;
-  color: var(--xy-text-2, var(--text-dim));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.xy-process-meta {
-  flex-shrink: 0;
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-  color: var(--xy-text-3, var(--text-faint));
-}
+.xy-process-head:hover { color: var(--xy-text, var(--text)); }
+.process-error { color: var(--xy-rose, var(--red)); }
 .xy-process-body {
   margin-top: 10px;
   display: flex;
@@ -568,21 +439,6 @@ async function sendFollowup(chip: FollowupSuggestion) {
   margin: 0;
 }
 
-.xy-process-collapsed {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 0;
-  border: none;
-  background: none;
-  font-family: inherit;
-  font-size: 12px;
-  color: var(--xy-text-3, var(--text-faint));
-  cursor: pointer;
-}
-.xy-process-collapsed:hover {
-  color: var(--xy-text-2, var(--text-dim));
-}
 .xy-shimmer-text {
   font-weight: 500;
   background: linear-gradient(90deg, var(--xy-text-2, var(--text-dim)) 25%, var(--xy-text, var(--text)) 50%, var(--xy-text-2, var(--text-dim)) 75%);
@@ -602,31 +458,6 @@ async function sendFollowup(chip: FollowupSuggestion) {
 }
 @keyframes xy-spin {
   to { transform: rotate(360deg); }
-}
-
-.turn-fold {
-  max-width: var(--chat-col-width);
-  margin: 0;
-}
-.turn-fold :deep(.fold-head) {
-  padding: 2px 0;
-  font-size: 12px;
-  color: var(--xy-text-3, var(--text-faint));
-}
-.turn-fold :deep(.fold-head:hover) {
-  color: var(--xy-text-2, var(--text-dim));
-}
-.turn-fold :deep(.fold-title) {
-  font-weight: 400;
-}
-.turn-fold.is-open :deep(.fold-head) {
-  width: 100%;
-}
-.turn-fold.is-open :deep(.xy-process-meta) {
-  margin-left: auto;
-}
-.turn-fold :deep(.fold-body) {
-  margin-top: 0;
 }
 
 .turn-changes {
@@ -690,15 +521,6 @@ async function sendFollowup(chip: FollowupSuggestion) {
 }
 .turn-action-spin {
   animation: xy-spin 1s linear infinite;
-}
-.working-indicator.done {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.wi-check {
-  color: var(--xy-accent, var(--accent));
-  flex-shrink: 0;
 }
 .msg-metrics-bar {
   font-family: var(--mono);

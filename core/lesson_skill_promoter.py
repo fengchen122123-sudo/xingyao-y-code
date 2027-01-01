@@ -145,6 +145,10 @@ def maybe_generate_skill_draft(slug: str) -> dict | None:
         hits = int(lesson.get("hits") or 0)
         if hits < SKILL_DRAFT_MIN_HITS:
             return None
+        from core.harness_rules.store import lesson_feedback
+
+        if (lesson_feedback().get(clean_slug) or {}).get("harmful"):
+            return None
         scene = str(lesson.get("scene") or "")
         how = str(lesson.get("how") or "")
         if _has_directive(clean_slug) or _has_directive(scene) or _has_directive(how):

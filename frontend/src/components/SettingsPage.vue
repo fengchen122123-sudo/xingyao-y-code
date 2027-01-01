@@ -1764,6 +1764,7 @@ onMounted(async () => {
   box-shadow: var(--xy-shadow-sm, none);
 }
 :global(html[data-gui-theme-id="builtin.light"]) .settings-main,
+:global(html[data-gui-theme-id="builtin.classic"]) .settings-main,
 :global(html[data-gui-theme-id="builtin.dark"]) .settings-main,
 :global(html:not([data-gui-theme-id])) .settings-main {
   --bg0: var(--xy-canvas);

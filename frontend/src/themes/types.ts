@@ -40,7 +40,7 @@ export interface GuiTheme {
   id: string;
   name: string;
   appearance: ThemeAppearance;
-  extends: 'builtin.light' | 'builtin.dark' | 'builtin.qq2009' | 'builtin.field-notes';
+  extends: 'builtin.light' | 'builtin.classic' | 'builtin.dark' | 'builtin.qq2009';
   builtin: boolean;
   tokens: Record<string, string | number>;
   native_titlebar: NativeTitlebarTheme;
@@ -52,7 +52,7 @@ export interface GuiThemeSummary {
   id: string;
   name: string;
   appearance: ThemeAppearance;
-  extends: 'builtin.light' | 'builtin.dark' | 'builtin.qq2009' | 'builtin.field-notes';
+  extends: 'builtin.light' | 'builtin.classic' | 'builtin.dark' | 'builtin.qq2009';
   builtin: boolean;
 }
 

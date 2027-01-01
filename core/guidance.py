@@ -22,6 +22,7 @@ GUIDANCE_BLOCK_PREFIX = "【用户实时引导 · 最高优先级】"
 
 GUIDANCE_KIND_STEER = "steer"
 GUIDANCE_KIND_STOP = "stop"
+GUIDANCE_SOURCE_SECRETARY = "secretary"
 
 # 句首停止动词。只认「句首」——句中出现的"停止"（如"把 xxx 停止"）按普通引导处理，
 # 避免把补充约束误判成停手。多字词优先（按长度降序匹配）。
@@ -87,10 +88,14 @@ def classify_guidance(text: str) -> tuple[str, str]:
 def render_guidance_block(item: GuidanceItem) -> str:
     """渲染注入 messages 尾部的引导块（静态模板 + 动态原文，append-only）。"""
     stamp = time.strftime("%H:%M:%S", time.localtime(item.created_at or time.time()))
+    # 秘书转达的是它整理过的话，不能标成"用户原文"误导执行会话
+    relayed = item.source == GUIDANCE_SOURCE_SECRETARY
+    origin = "秘书代用户转达" if relayed else "用户实时插话"
+    heading = "引导内容" if relayed else "用户原文"
     return (
         f"{GUIDANCE_BLOCK_PREFIX}\n"
-        f"序号 #{item.seq} ｜ 来源：用户实时插话 ｜ 收到时间：{stamp}\n"
-        "用户原文：\n"
+        f"序号 #{item.seq} ｜ 来源：{origin} ｜ 收到时间：{stamp}\n"
+        f"{heading}：\n"
         f"{item.text}\n\n"
         "处理规则：\n"
         "1. 这是用户在你本次任务执行过程中发出的最新引导，优先级高于此前的计划、待办与你已安排的任何步骤。\n"
@@ -118,11 +123,18 @@ class GuidanceInbox:
         source: str = "gui",
         turn_id: str = "",
         now: float | None = None,
+        steer_only: bool = False,
     ) -> GuidanceItem:
-        """登记一条引导并返回裁决结果。stop 类不入箱——调用方必须立即执行取消。"""
+        """登记一条引导并返回裁决结果。stop 类不入箱——调用方必须立即执行取消。
+
+        ``steer_only``：调用方另有明确的停止入口时使用（秘书的 stop_task），
+        "停止改登录页，先做支付"这类纠偏不得被句首动词误判成终止整个任务。
+        """
         session_key = str(session or "").strip()
         raw = str(text or "").strip()
-        kind, reason = classify_guidance(raw)
+        kind, reason = (
+            (GUIDANCE_KIND_STEER, "steer_only") if steer_only else classify_guidance(raw)
+        )
         with self._lock:
             seq = self._seq.get(session_key, 0) + 1
             self._seq[session_key] = seq

@@ -1,7 +1,6 @@
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import './style.css';
-import './themes/field-notes.css';
 import './themes/qq2009.css';
 import App from './App.vue';
 import { applyBootTheme } from './themes/runtime';

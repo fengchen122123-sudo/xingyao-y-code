@@ -244,6 +244,7 @@
         <ToolExecutionTrace
           v-if="showProcess && ((msg.tool_calls && msg.tool_calls.length > 0) || (msg.legacy_diffs && msg.legacy_diffs.length > 0))"
           :calls="msg.tool_calls || []"
+          show-inline-error
           :legacy-diffs="msg.legacy_diffs || []"
           :state="msg.execution_state || 'completed'"
         />

@@ -1,7 +1,0 @@
-{
-  "name": "annual_report",
-  "version": "1.0.0",
-  "description": "星瑶 AI 年度报告进程内工具：不依赖系统 Python，8 线程高速采集星瑶Code 及 33 款主流 AI Agent 本地用量、支持增量合并 AI 补查结果并渲染星瑶定制离线单文件 HTML 年度报告。",
-  "entry": "plugin.py",
-  "enabled": true
-}

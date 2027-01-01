@@ -12,8 +12,8 @@ const regionIds: ThemeRegionId[] = [
   'composer', 'right_panel', 'statusbar',
 ];
 
-function builtinTheme(id: 'builtin.light' | 'builtin.dark'): GuiTheme {
-  const light = id === 'builtin.light';
+function builtinTheme(id: 'builtin.light' | 'builtin.classic' | 'builtin.dark'): GuiTheme {
+  const light = id !== 'builtin.dark';
   const region = {
     background: light ? '#f4f4f1' : '#1a1a18',
     text: light ? '#20201e' : '#f4f4f1',
@@ -39,7 +39,7 @@ const setActive = vi.fn();
 beforeEach(() => {
   setActivePinia(createPinia());
   document.body.className = '';
-  setActive.mockReset().mockImplementation(async (id: 'builtin.light' | 'builtin.dark') => ({
+  setActive.mockReset().mockImplementation(async (id: 'builtin.light' | 'builtin.classic' | 'builtin.dark') => ({
     ok: true,
     theme: builtinTheme(id),
     native_titlebar_color_capability: 'supported',
@@ -52,23 +52,51 @@ beforeEach(() => {
   };
 });
 
-describe('Topbar GUI theme shortcut', () => {
-  it('activates the opposite built-in theme through the store', async () => {
+describe('Topbar GUI theme quick switcher', () => {
+  it('opens the theme picker menu and activates the chosen built-in theme', async () => {
     const store = useAppStore();
     store.guiTheme = builtinTheme('builtin.dark');
     store.savedGuiTheme = builtinTheme('builtin.dark');
     store.themeLight = false;
     const wrapper = mount(Topbar, { global: { stubs: { AppIcon: true } } });
 
+    expect(wrapper.find('[data-test="theme-picker-menu"]').exists()).toBe(false);
     await wrapper.get('#btn-theme').trigger('click');
-    await vi.waitFor(() => expect(setActive).toHaveBeenCalledWith('builtin.light'));
-    await vi.waitFor(() => expect(store.savedGuiTheme?.id).toBe('builtin.light'));
+    expect(wrapper.find('[data-test="theme-picker-menu"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="theme-option-builtin.dark"]').attributes('aria-checked')).toBe('true');
+    expect(wrapper.get('[data-test="theme-option-builtin.classic"]').text()).toContain('星瑶经典');
+
+    await wrapper.get('[data-test="theme-option-builtin.classic"]').trigger('click');
+    expect(wrapper.find('[data-test="theme-picker-menu"]').exists()).toBe(false);
+    await vi.waitFor(() => expect(setActive).toHaveBeenCalledWith('builtin.classic'));
+    await vi.waitFor(() => expect(store.savedGuiTheme?.id).toBe('builtin.classic'));
 
     expect(store.themeLight).toBe(true);
     expect(localStorage.getItem('ycode-theme-light')).toBeNull();
   });
 
-  it('keeps the current shortcut appearance when activation fails', async () => {
+  it('closes the theme picker menu on Escape and outside click', async () => {
+    const wrapper = mount(Topbar, { attachTo: document.body, global: { stubs: { AppIcon: true } } });
+    try {
+      await wrapper.get('#btn-theme').trigger('click');
+      expect(wrapper.find('[data-test="theme-picker-menu"]').exists()).toBe(true);
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-test="theme-picker-menu"]').exists()).toBe(false);
+
+      await wrapper.get('#btn-theme').trigger('click');
+      expect(wrapper.find('[data-test="theme-picker-menu"]').exists()).toBe(true);
+
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-test="theme-picker-menu"]').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('keeps the current appearance when activation fails', async () => {
     setActive.mockResolvedValueOnce({
       ok: false,
       error: { code: 'native_titlebar_failed', path: 'native_titlebar', message: '标题栏失败' },
@@ -80,6 +108,7 @@ describe('Topbar GUI theme shortcut', () => {
     const wrapper = mount(Topbar, { global: { stubs: { AppIcon: true } } });
 
     await wrapper.get('#btn-theme').trigger('click');
+    await wrapper.get('[data-test="theme-option-builtin.light"]').trigger('click');
     await vi.waitFor(() => expect(setActive).toHaveBeenCalledOnce());
 
     expect(store.themeLight).toBe(false);

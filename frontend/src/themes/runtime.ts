@@ -116,7 +116,12 @@ function setRegionVariables(
     `${prefix}-bg-opacity-pct`,
     suppressBackground ? '0%' : `${Math.round(region.background_opacity * 100)}%`,
   );
-  values.set(`${prefix}-image-mask-pct`, `${Math.round((1 - region.image_opacity) * 100)}%`);
+  // 仅分区自身有背景图时才叠加遮罩层；全局背景图或无分区图时遮罩必须为 0%，
+  // 否则 workspace 的 linear-gradient 会按 (1 - image_opacity) 铺一层近乎不透明的实色盖住全局壁纸。
+  values.set(
+    `${prefix}-image-mask-pct`,
+    imageValue === 'none' ? '0%' : `${Math.round((1 - region.image_opacity) * 100)}%`,
+  );
   values.set(`${prefix}-image`, imageValue);
   values.set(`${prefix}-image-opacity`, String(region.image_opacity));
   values.set(`${prefix}-image-size`, region.image_size);

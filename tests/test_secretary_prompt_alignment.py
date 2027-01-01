@@ -18,6 +18,10 @@ REQUIRED_TOOLS = (
     "search_conversations",
     "open_session",
     "create_project",
+    "list_running_tasks",
+    "guide_task",
+    "stop_task",
+    "organize_session",
     "remember_decision",
     "read_project_profile",
 )

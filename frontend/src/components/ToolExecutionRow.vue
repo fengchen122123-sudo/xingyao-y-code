@@ -17,15 +17,7 @@
       @keydown.space.prevent="onLineClick"
     >
       <span class="trace-icon" :class="nodeToneClass" aria-hidden="true">
-        <AppIcon
-          v-if="nodeMark"
-          :name="nodeMark"
-          :size="11"
-          :stroke-width="2.4"
-          class="trace-node-mark"
-        />
-        <span v-else class="trace-node-dot" />
-        <span v-if="row.status === 'running'" class="trace-node-pulse" />
+        <AppIcon :name="nodeMark" :size="14" :stroke-width="1.8" class="trace-node-mark" />
       </span>
       <span class="trace-kind" :class="{ 'is-live': row.status === 'running' }">{{ kindLabel }}</span>
       <span v-if="targetText" class="trace-target" :title="targetText">{{ targetText }}</span>
@@ -190,7 +182,11 @@ const nodeToneClass = computed(() => `node-${NODE_TONES[props.row.kind] ?? 'tool
 const nodeMark = computed(() => {
   if (props.row.status === 'failed') return 'x';
   if (props.row.status === 'cancelled') return 'ban';
-  return '';
+  return {
+    'read-group': 'file-text', 'search-group': 'search', 'command-group': 'square-terminal',
+    command: 'square-terminal', mutation: 'pencil', skill: 'layers', computer: 'scan',
+    subagent: 'bot', tool: 'blocks', 'legacy-diffs': 'file-code',
+  }[props.row.kind];
 });
 
 function formatDuration(ms: number): string {
@@ -276,7 +272,12 @@ const targetText = computed(() => {
   if (props.row.kind === 'command-group') {
     return `${props.row.detail || '命令'} · ${props.row.count} 次`;
   }
-  if (isGroup.value) return `${props.row.count} 个文件`;
+  if (isGroup.value) {
+    const names = groupFiles.value.map(file => shortPathBase(file || '')).filter(Boolean);
+    const summary = names.slice(0, 3).join('、');
+    if (props.row.count === 1) return summary || props.row.action;
+    return `${props.row.count} 个文件${summary ? ' · ' + summary : ''}`;
+  }
   if (props.row.kind === 'subagent') {
     if (subagentTasks.value.length > 1) {
       const first = cleanSubagentTitle(subagentTasks.value[0]?.description || '');
@@ -292,7 +293,7 @@ const targetText = computed(() => {
     return first ? `${first} 等 ${diffs.value.length} 个文件` : `${diffs.value.length} 个文件`;
   }
   if (props.row.command) return compactTargetDisplay(props.row.command, true);
-  return compactTargetDisplay(props.row.detail || '', false);
+  return compactTargetDisplay(props.row.detail || props.row.action || '', false);
 });
 
 const diffs = computed<LegacyDiff[]>(() => {
@@ -512,25 +513,16 @@ function diffLineClass(line: string) {
 .trace-icon {
   position: relative;
   flex: none;
-  width: 10px;
+  width: 16px;
   height: 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--xy-green, var(--green));
+  color: var(--xy-text-3, var(--text-faint));
 }
 .trace-icon.node-subagent,
 .trace-icon.node-skill {
-  color: #8b5cf6;
-}
-.trace-icon.node-read,
-.trace-icon.node-search,
-.trace-icon.node-command,
-.trace-icon.node-mutation,
-.trace-icon.node-computer,
-.trace-icon.node-tool,
-.trace-icon.node-legacy {
-  color: var(--xy-green, var(--green));
+  color: var(--xy-accent, var(--accent));
 }
 .status-running .trace-icon {
   color: var(--xy-accent, var(--accent));
@@ -541,25 +533,11 @@ function diffLineClass(line: string) {
 .status-cancelled .trace-icon {
   color: var(--xy-amber, var(--orange));
 }
-.trace-node-dot {
-  position: relative;
-  z-index: 1;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
+.status-running .trace-node-mark {
+  animation: xy-tool-pulse 1.5s ease-in-out infinite;
 }
-.status-running .trace-node-dot {
-  width: 8px;
-  height: 8px;
-  animation: xy-dot-pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-.trace-node-pulse {
-  display: none;
-}
-@keyframes xy-dot-pulse {
-  0%, 100% { transform: scale(1); opacity: 0.95; }
-  50% { transform: scale(1.35); opacity: 0.35; }
+@keyframes xy-tool-pulse {
+  50% { opacity: 0.4; }
 }
 .trace-node-mark {
   position: relative;
@@ -580,10 +558,11 @@ function diffLineClass(line: string) {
 }
 .trace-target {
   min-width: 0;
-  font-family: inherit;
-  font-size: 13px;
-  /* 与「思考」块同档虚化：默认最淡，悬停或展开时提亮一档，避免过程日志抢正文注意力 */
-  color: var(--xy-text-3, var(--text-faint));
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--xy-surface, var(--bg2));
+  font: 12px/1.55 var(--mono);
+  color: var(--xy-text-2, var(--text-dim));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

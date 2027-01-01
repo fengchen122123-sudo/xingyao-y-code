@@ -1254,6 +1254,10 @@ class _SecretaryDispatchService:
                     "secretary_dispatch_display_name": display_name,
                     "secretary_dispatch_notify_session": plan["notify_session"],
                 }
+                if dispatch_id is not None:
+                    queued_entry["secretary_dispatch_id"] = dispatch_id
+                if task_title:
+                    queued_entry["secretary_dispatch_task_title"] = task_title
                 bridge._message_queues.setdefault(session_name, []).append(queued_entry)
                 bridge._emit_message_queue_snapshot(session_name)
                 state = STATUS_QUEUED
@@ -1503,6 +1507,295 @@ class _SecretaryDispatchService:
         }
 
     # ------------------------------------------------------------------
+    # 派出之后的掌控：看实时进展 / 中途引导 / 停止 / 整理会话
+    # ------------------------------------------------------------------
+    def _running_dispatch_id(self, session_name: str) -> Optional[int]:
+        """该会话当前回合对应的派活编号；回合不在跑或不是派活时返回 None。"""
+        if not self._bridge._is_turn_active(session_name):
+            return None
+        context = self._bridge._active_dispatch_contexts.get(session_name) or {}
+        try:
+            return int(context.get("dispatch_id") or 0) or None
+        except (TypeError, ValueError):
+            return None
+
+    def _locate_task(self, dispatch_id, target: str) -> tuple:
+        """解析操作对象，返回 (会话名, 台账行或 None)；编号优先于会话名。"""
+        if str(dispatch_id or "").strip() not in ("", "0"):
+            row = self.get_dispatch_result(dispatch_id)
+            if row is None:
+                raise SecretaryDispatchError(f"没有找到任务 #{dispatch_id}")
+            return str(row.get("target_session") or ""), row
+        return self._require_work_session(target), None
+
+    def _require_work_session(self, target: str) -> str:
+        raw = str(target or "").strip()
+        if not raw:
+            raise SecretaryDispatchError("请给出任务编号或会话名")
+        session_name, candidates = self._resolve_target(raw)
+        if session_name is None:
+            if candidates:
+                names = "、".join(str(c.get("session_name") or "") for c in candidates)
+                raise SecretaryDispatchError(
+                    f"「{raw}」命中 {len(candidates)} 个会话（{names}），请指明具体会话名"
+                )
+            raise SecretaryDispatchError(f"没找到会话「{raw}」")
+        if self._is_secretary(session_name):
+            raise SecretaryDispatchError("不能对秘书会话执行这个操作")
+        return session_name
+
+    def _queued_entry(self, session_name: str, dispatch_id) -> Optional[Dict[str, Any]]:
+        for entry in self._bridge._message_queues.get(session_name) or []:
+            if dispatch_id and entry.get("secretary_dispatch_id") == dispatch_id:
+                return entry
+        return None
+
+    @staticmethod
+    def _is_waiting_upstream(row) -> bool:
+        # blocked 且带 error 表示上游已失败 / 取消，这条不会再自动启动
+        return str(row.get("status") or "") == STATUS_BLOCKED and not str(row.get("error") or "")
+
+    def _not_running_error(self, session_name: str, row) -> SecretaryDispatchError:
+        hint = "需要追加工作请用 dispatch_task 派给同一会话"
+        if row is None:
+            return SecretaryDispatchError(
+                f"「{self._display_name(session_name)}」当前没有正在执行的任务；{hint}"
+            )
+        status = str(row.get("status") or "")
+        if status in (STATUS_RUNNING, STATUS_QUEUED):
+            return SecretaryDispatchError(
+                f"任务 #{row.get('id')} 已经不在执行（可能应用重启过）；{hint}"
+            )
+        return SecretaryDispatchError(
+            f"任务 #{row.get('id')} 已结束或不会再启动（状态 {status}）；{hint}"
+        )
+
+    def guide_task(self, text: str = "", dispatch_id: int = 0,
+                   target: str = "") -> Dict[str, Any]:
+        from core.guidance import GUIDANCE_SOURCE_SECRETARY, guidance_inbox
+
+        body = str(text or "").strip()
+        if not body:
+            raise SecretaryDispatchError("引导内容不能为空")
+        session_name, row = self._locate_task(dispatch_id, target)
+        task_id = row.get("id") if row else None
+        bridge = self._bridge
+        seq = None
+        # 判活与投递必须同锁：否则引导可能落到刚好接上来的另一个任务头上
+        with bridge._turn_start_lock:
+            running_id = self._running_dispatch_id(session_name)
+            if bridge._is_turn_active(session_name) and task_id in (None, running_id):
+                task_id = running_id
+                seq = guidance_inbox.submit(
+                    session_name,
+                    body,
+                    source=GUIDANCE_SOURCE_SECRETARY,
+                    turn_id=str(bridge._active_turn_ids.get(session_name, "") or ""),
+                    steer_only=True,
+                ).seq
+            else:
+                entry = self._queued_entry(session_name, task_id)
+                addition = f"\n\n【补充要求】\n{body}"
+                if entry is not None:
+                    self._ledger_store().append_prompt(task_id, addition)
+                    entry["text"] = f"{entry.get('text') or ''}{addition}"
+                    bridge._emit_message_queue_snapshot(session_name)
+                else:
+                    if row is None:
+                        raise self._not_running_error(session_name, None)
+                    # 锁内复核最新台账，防止锁外快照过期后误改已结束/已阻断任务
+                    store = self._ledger_store()
+                    fresh_row = store.get(task_id)
+                    if not isinstance(fresh_row, dict) or not self._is_waiting_upstream(fresh_row):
+                        raise self._not_running_error(session_name, fresh_row or row)
+                    if not store.append_prompt(task_id, addition, only_waiting_blocked=True):
+                        latest = store.get(task_id)
+                        raise self._not_running_error(session_name, latest or fresh_row)
+        if seq is not None:
+            bridge.post_notice(f"秘书引导 #{seq} 已送达，将在下一步生效：{body[:60]}", session_name)
+        return {
+            "ok": True,
+            "effect": "steered" if seq is not None else "amended",
+            "note": (
+                "引导已送达，执行会话会在下一步生效"
+                if seq is not None else "任务还没开跑，要求已并入任务正文"
+            ),
+            "dispatch_id": task_id,
+            "session_name": session_name,
+            "display_name": self._display_name(session_name),
+        }
+
+    def stop_task(self, dispatch_id: int = 0, target: str = "") -> Dict[str, Any]:
+        from core.guidance import guidance_inbox
+
+        session_name, row = self._locate_task(dispatch_id, target)
+        task_id = row.get("id") if row else None
+        bridge = self._bridge
+        with bridge._turn_start_lock:
+            running_id = self._running_dispatch_id(session_name)
+            live = bridge._is_turn_active(session_name) and task_id in (None, running_id)
+            if live:
+                task_id = running_id
+                # 未生效的引导属于被停掉的任务，留着会在停止后变成新消息又跑起来
+                guidance_inbox.take_for_step(session_name)
+                # 在锁内发起取消：否则放锁瞬间原任务若刚好收尾并由 _drain_message_queue
+                # 拉起下一条排队任务，锁外 stop_current_turn 会误杀刚开跑的新任务
+                result = bridge.stop_current_turn(session_name, reason="secretary_stop")
+                if not result.get("ok"):
+                    raise SecretaryDispatchError(f"停止失败：{result.get('msg') or '未知原因'}")
+            else:
+                entry = self._queued_entry(session_name, task_id)
+                if entry is not None:
+                    self._ledger_store().mark_status(task_id, STATUS_CANCELLED)
+                    bridge._message_queues[session_name].remove(entry)
+                    bridge._emit_message_queue_snapshot(session_name)
+                else:
+                    if row is None:
+                        raise self._not_running_error(session_name, None)
+                    # 锁内复核最新台账并原子撤下，避免覆盖已启动或已结束任务的状态
+                    store = self._ledger_store()
+                    fresh_row = store.get(task_id)
+                    if not isinstance(fresh_row, dict) or not self._is_waiting_upstream(fresh_row):
+                        raise self._not_running_error(session_name, fresh_row or row)
+                    if not store.cancel_if_waiting_blocked(task_id):
+                        latest = store.get(task_id)
+                        raise self._not_running_error(session_name, latest or fresh_row)
+            remaining = len(bridge._message_queues.get(session_name) or [])
+        if not live:
+            bridge._advance_dependents(task_id)
+        return {
+            "ok": True,
+            "effect": "stopping" if live else "cancelled",
+            "dispatch_id": task_id,
+            "session_name": session_name,
+            "display_name": self._display_name(session_name),
+            # 停掉当前任务后，同会话排队的消息会自动接着跑，必须让秘书知道
+            "queued_remaining": remaining,
+        }
+
+    def list_running_tasks(self) -> Dict[str, Any]:
+        bridge = self._bridge
+        store = self._ledger_store()
+        running = []
+        live_ids = set()
+        for session_name, snapshot in bridge.get_all_active_turn_snapshots().items():
+            if not bridge._is_turn_active(session_name) or self._is_secretary(session_name):
+                continue
+            task_id = self._running_dispatch_id(session_name)
+            live_ids.add(task_id)
+            running.append(self._running_task_view(session_name, snapshot, task_id, store))
+
+        queued_ids = {
+            entry.get("secretary_dispatch_id")
+            for queue in list(bridge._message_queues.values())
+            for entry in list(queue)
+        }
+        waiting, interrupted = [], []
+        for status in (STATUS_QUEUED, STATUS_BLOCKED, STATUS_RUNNING):
+            for row in store.list(status=status, limit=_SECRETARY_DISPATCH_LIMIT_MAX):
+                task_id = row.get("id")
+                if task_id in live_ids:
+                    continue
+                view = {
+                    "dispatch_id": task_id,
+                    "title": row.get("title"),
+                    "display_name": row.get("target_display"),
+                    "workdir": row.get("workdir"),
+                    "status": status,
+                }
+                if task_id in queued_ids:
+                    waiting.append(view)
+                elif status == STATUS_BLOCKED:
+                    if self._is_waiting_upstream(row):
+                        waiting.append({**view, "depends_on": row.get("depends_on") or []})
+                else:
+                    interrupted.append(view)
+        return {"ok": True, "running": running, "waiting": waiting,
+                "interrupted": interrupted[:10]}
+
+    def _running_task_view(self, session_name: str, snapshot, task_id, store) -> Dict[str, Any]:
+        from core.command_policy import redact_sensitive_text
+        from core.guidance import guidance_inbox
+        from core.plan import get_plan_manager_for
+
+        bridge = self._bridge
+        row = (store.get(task_id) if task_id else None) or {}
+        steps = [
+            {
+                "label": redact_sensitive_text(call.get("label") or call.get("name") or "")[:120],
+                # 结束事件才会写入 ok，没有该键说明工具仍在执行
+                "state": "running" if "ok" not in call else ("done" if call["ok"] else "failed"),
+            }
+            for call in (snapshot.get("tool_calls") or [])[-5:]
+        ]
+        started_ms = int(snapshot.get("started_at_ms") or 0)
+        view = {
+            "session_name": session_name,
+            "display_name": self._display_name(session_name),
+            "workdir": self._session_workdir(session_name),
+            "dispatch_id": task_id,
+            "title": redact_sensitive_text(
+                row.get("title") or snapshot.get("display_text") or ""
+            )[:80],
+            "elapsed_seconds": max(0, int(time.time() - started_ms / 1000)) if started_ms else None,
+            "idle_seconds": int(bridge._turn_idle_seconds(session_name)),
+            "recent_steps": steps,
+            "latest_text": redact_sensitive_text(snapshot.get("streaming_text") or "")[-200:],
+            "waiting_permission": redact_sensitive_text(
+                bridge._pending_permission_summary(
+                    str(bridge._active_turn_ids.get(session_name, "") or "")
+                )
+            ),
+            "queued_messages": len(bridge._message_queues.get(session_name) or []),
+            "pending_guidance": len(guidance_inbox.pending(session_name)),
+        }
+        try:
+            items = get_plan_manager_for(session_name).snapshot()
+        except Exception:
+            logger.debug("读取任务计划进度失败", exc_info=True)
+            items = []
+        if items:
+            view["plan"] = {
+                "total": len(items),
+                "completed": sum(1 for item in items if item.get("status") == "completed"),
+            }
+        return view
+
+    def organize_session(self, action: str = "", target: str = "", new_name: str = "",
+                         workdir: str = "") -> Dict[str, Any]:
+        bridge = self._bridge
+        act = str(action or "").strip().lower()
+        if act not in ("rename", "archive", "unarchive", "move"):
+            raise SecretaryDispatchError("action 只支持 rename / archive / unarchive / move")
+        session_name = self._require_work_session(target)
+        if act == "archive" and (
+            bridge._is_turn_active(session_name) or bridge._message_queues.get(session_name)
+        ):
+            raise SecretaryDispatchError("该会话还有任务在执行或排队，不能归档")
+        if act == "rename":
+            title = str(new_name or "").strip()
+            if not title:
+                raise SecretaryDispatchError("重命名需要给出 new_name")
+            result = bridge.rename_session(session_name, title)
+        elif act == "move":
+            if not str(workdir or "").strip():
+                raise SecretaryDispatchError("移动需要给出 workdir（项目目录，或 GLOBAL 表示自由对话）")
+            result = bridge.move_session_to_workdir(session_name, self._validate_workdir(workdir))
+        elif act == "archive":
+            result = bridge.archive_session(session_name)
+        else:
+            result = bridge.unarchive_session(session_name)
+        if not result.get("ok"):
+            raise SecretaryDispatchError(str(result.get("msg") or "操作失败"))
+        # 桥方法会带回整份会话清单，对模型只是噪声
+        return {
+            "ok": True,
+            "action": act,
+            "session_name": str(result.get("name") or session_name),
+            "workdir": self._session_workdir(str(result.get("name") or session_name)),
+        }
+
+    # ------------------------------------------------------------------
     # 能力五：派活台账查询（升级设计 2026-11-04 第 3.4 节）
     # 只读：直接落到 DispatchStore（与写台账共用同一个连接），不碰回合通道。
     # ------------------------------------------------------------------
@@ -1568,6 +1861,8 @@ class _SecretaryDispatchService:
 class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMixin):
     _active_turn_lock = threading.Lock()
     _active_turn_snapshots: dict[str, dict] = {}
+    # 会话 → 当前回合的派活上下文（普通回合为 None）；只在 _is_turn_active 时有意义
+    _active_dispatch_contexts: dict[str, Optional[dict]] = {}
     _session_last_errors: dict[str, dict] = {}
     _session_last_errors_lock = threading.Lock()
     _evolution_lock = threading.Lock()
@@ -1609,6 +1904,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         self._active_turns: dict[str, threading.Thread] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._active_turn_snapshots: dict[str, dict] = {}
+        self._active_dispatch_contexts: dict[str, Optional[dict]] = {}
         self._active_turn_lock = threading.Lock()
         # 每会话当前回合的 turn_id（session:xxx 复合 ID）：权限请求的 owner
         # 是 turn_id 而非会话名，stop_current_turn 要按它精确取消权限等待
@@ -5511,6 +5807,14 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         if old_name in self._message_queues:
             self._message_queues[final_name] = self._message_queues.pop(old_name)
             self._emit_message_queue_snapshot(final_name)
+        if old_name in self._active_dispatch_contexts:
+            self._active_dispatch_contexts[final_name] = self._active_dispatch_contexts.pop(old_name)
+        try:
+            store = self._secretary_dispatch_store()
+            if store is not None:
+                store.rename_target_session(old_name, final_name)
+        except Exception:
+            logger.debug("派活台账随改名同步失败 (%s -> %s)", old_name, final_name, exc_info=True)
 
     def rename_session(self, old_name: str, new_name: str) -> Dict[str, Any]:
         try:
@@ -5630,6 +5934,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 if self._is_turn_active(session_name):
                     return {"ok": False, "success": False, "msg": "该会话正在运行回合，请先停止或等待完成后再删除"}
                 dropped = self._message_queues.pop(session_name, None) or []
+                self._active_dispatch_contexts.pop(session_name, None)
             self._cancel_dropped_automation_runs(dropped, "目标会话已删除")
 
             self._memory.delete_session(session_name)
@@ -9583,6 +9888,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             daemon=True,
             name=f"gui-turn-{target_session}",
         )
+        self._active_dispatch_contexts[target_session] = secretary_dispatch_context
         self._active_turns[target_session] = worker
         worker.start()
 
@@ -9643,6 +9949,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 secretary_notify_session = str(
                     entry.get("secretary_dispatch_notify_session") or ""
                 )
+                # 必须先置 running 再起回合：反过来会覆盖秒完回合已写入的终态
+                self._mark_queued_dispatch(entry, STATUS_RUNNING)
                 try:
                     self._spawn_turn_worker(
                         str(entry.get("text") or ""),
@@ -9688,6 +9996,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                         )
                     else:
                         queue.insert(0, entry)
+                        self._mark_queued_dispatch(entry, STATUS_QUEUED)
                     self._emit_message_queue_snapshot(session_name)
                     return
                 if automation_run_id:
@@ -9867,16 +10176,40 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 except Exception:
                     logger.exception("自动化运行错误终态写入失败")
 
+    def _mark_queued_dispatch(self, entry: Optional[Dict[str, Any]], status: str) -> Optional[int]:
+        """同步排队派活的台账状态，返回派活编号；普通排队消息返回 None。"""
+        # 丢弃排队的旧测试会塞字符串占位；真实队列里也只认字典条目
+        if not isinstance(entry, dict):
+            return None
+        dispatch_id = entry.get("secretary_dispatch_id")
+        if not dispatch_id:
+            return None
+        try:
+            store = self._secretary_dispatch_store()
+            if store is not None:
+                store.mark_status(dispatch_id, status)
+        except Exception:
+            logger.debug("同步排队派活状态失败", exc_info=True)
+        return dispatch_id
+
     def _cancel_dropped_automation_runs(
         self,
         entries: Optional[List[Dict[str, Any]]],
         reason: str = "排队运行已取消",
     ) -> None:
+        # 各处丢弃排队消息都汇到这里：派活条目同样要收口，否则台账永远停在
+        # queued，所在批次也永远等不到汇总
+        for entry in entries or []:
+            dropped_dispatch = self._mark_queued_dispatch(entry, STATUS_CANCELLED)
+            if dropped_dispatch:
+                self._advance_dependents(dropped_dispatch)
         storage = getattr(self, "_automation_storage", None)
         if storage is None or not entries:
             return
         for entry in entries:
-            run_id = str((entry or {}).get("automation_run_id") or "").strip()
+            if not isinstance(entry, dict):
+                continue
+            run_id = str(entry.get("automation_run_id") or "").strip()
             if run_id:
                 try:
                     storage.finish_run(run_id, "cancelled", reason[:500])
@@ -9899,6 +10232,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             daemon=True,
             name=f"builtin-archive-{run_id[:8]}",
         )
+        self._active_dispatch_contexts.pop(target_session, None)
         self._active_turns[target_session] = worker
         worker.start()
 
@@ -11387,6 +11721,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     try:
                         if self._cancel_events.get(session_name) is cancel_event:
                             self._cancel_events.pop(session_name, None)
+                        if self._active_dispatch_contexts.get(session_name) is secretary_dispatch_context:
+                            self._active_dispatch_contexts.pop(session_name, None)
                         self._active_turns.pop(session_name, None)
                         self._active_turn_ids.pop(session_name, None)
                         if turn_id:
@@ -11810,6 +12146,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             # 仅当字典里仍是本回合自己的事件对象时才删除，防误删新回合事件
             if self._cancel_events.get(session_name) is cancel_event:
                 self._cancel_events.pop(session_name, None)
+            if self._active_dispatch_contexts.get(session_name) is secretary_dispatch_context:
+                self._active_dispatch_contexts.pop(session_name, None)
             self._active_turns.pop(session_name, None)
             self._active_turn_ids.pop(session_name, None)
             if turn_id:
@@ -12000,6 +12338,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 daemon=True,
                 name=f"gui-bg-command-summary-{session}",
             )
+            self._active_dispatch_contexts.pop(session, None)
             self._active_turns[session] = worker
             worker.start()
         except Exception:
@@ -12089,6 +12428,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 daemon=True,
                 name=f"gui-bg-summary-{session}",
             )
+            self._active_dispatch_contexts.pop(session, None)
             self._active_turns[session] = worker
             worker.start()
 
@@ -12208,6 +12548,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 daemon=True,
                 name=f"gui-sec-dispatch-summary-{sec}",
             )
+            self._active_dispatch_contexts.pop(sec, None)
             self._active_turns[sec] = worker
             worker.start()
 
@@ -12306,6 +12647,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                             daemon=True,
                             name=f"gui-lan-peer-summary-{session}",
                         )
+                        self._active_dispatch_contexts.pop(session, None)
                         self._active_turns[session] = worker
                         worker.start()
                         return
@@ -12652,6 +12994,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 self._emit_token_usage()
             self._clear_session_last_error(session_name)
 
+        self._active_dispatch_contexts.pop(session_name, None)
         self._active_turns[session_name] = threading.current_thread()
         self._active_turn_ids[session_name] = turn_id
         with self._turn_owner_lock:
@@ -12760,6 +13103,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 permission_scope.__exit__(None, None, None)
             if self._cancel_events.get(session_name) is cancel_event:
                 self._cancel_events.pop(session_name, None)
+                self._active_dispatch_contexts.pop(session_name, None)
             self._active_turns.pop(session_name, None)
             self._active_turn_ids.pop(session_name, None)
             with self._turn_owner_lock:

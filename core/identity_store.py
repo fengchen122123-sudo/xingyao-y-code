@@ -824,6 +824,10 @@ def reset_all() -> bool:
         _backup_dir(_safe_path("users")),
         _backup_dir(_safe_path("lessons")),
     ]
+    # 经验清空后，旧 slug 的效果计数不能继续影响将来同名的新经验
+    from core.harness_rules.store import clear_lesson_feedback
+
+    clear_lesson_feedback()
     return all(results)
 
 

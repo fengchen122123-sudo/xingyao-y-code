@@ -10,7 +10,8 @@
     >
       <AppIcon name="menu" :size="16" :stroke-width="2" />
     </button>
-    <div class="logo no-drag" :title="logoTitle">
+    <div class="logo no-drag" :class="{ docked: !store.sidebarCollapsed && !store.settingsOpen }"
+      :style="{ '--sidebar-width': store.sidebarWidth + 'px' }" :title="logoTitle">
       <img
         class="mark"
         id="btn-toggle-side"
@@ -32,13 +33,23 @@
           style="font-size:11px;padding:1px 7px;border-radius:999px;background:var(--accent-soft,rgba(59,130,246,0.14));color:var(--accent,#2563eb);font-weight:600;white-space:nowrap"
         >远程 · {{ store.remotePeerName() || '节点' }}</span>
       </div>
+      <div v-if="!store.settingsOpen" class="sidebar-actions">
+        <button class="icon-btn" title="搜索会话 (Ctrl+K)" aria-label="搜索会话"
+          data-test="btn-search-sessions" @click="store.openSessionSearchModal()">
+          <AppIcon name="search" />
+        </button>
+        <button class="icon-btn" :title="store.sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+          :aria-expanded="!store.sidebarCollapsed" @click="store.toggleSidebar()">
+          <AppIcon name="panel-right" style="transform: scaleX(-1)" />
+        </button>
+      </div>
     </div>
 
     <div
       class="titlebar-drag"
-      @mousedown.left="showWindowControls && beginDrag($event)"
-      @dblclick="showWindowControls && toggleMaximizeNative()"
-    ></div>
+      @mousedown.left="canDrag($event) && beginDrag($event)"
+      @dblclick="canDrag($event) && toggleMaximizeNative()"
+    ><slot /></div>
 
     <button
       v-if="store.updateState.hasUpdate"
@@ -59,9 +70,46 @@
     <button class="icon-btn no-drag" id="btn-terminal" title="切换终端" data-test="btn-terminal" @click="store.toggleTerminalPanel()">
       <AppIcon name="square-terminal" :size="16" :stroke-width="2.25" />
     </button>
-    <button class="icon-btn no-drag" id="btn-theme" title="切换主题" @click="store.toggleTheme()">
-      <AppIcon :name="store.themeLight ? 'sun' : 'moon'" :size="16" :stroke-width="2.25" />
-    </button>
+    <div ref="themeMenuWrapRef" class="theme-picker-wrap no-drag">
+      <button
+        class="icon-btn"
+        :class="{ active: themeMenuOpen }"
+        id="btn-theme"
+        type="button"
+        title="切换主题"
+        aria-label="切换主题"
+        aria-haspopup="menu"
+        :aria-expanded="themeMenuOpen"
+        @click.stop="toggleThemeMenu"
+      >
+        <AppIcon :name="store.themeLight ? 'sun' : 'moon'" :size="16" :stroke-width="2.25" />
+      </button>
+      <div
+        v-if="themeMenuOpen"
+        class="theme-picker-menu"
+        role="menu"
+        aria-label="选择主题"
+        data-test="theme-picker-menu"
+        @click.stop
+      >
+        <button
+          v-for="item in themeOptions"
+          :key="item.id"
+          type="button"
+          class="theme-picker-item"
+          :class="{ active: item.id === activeThemeId }"
+          role="menuitemradio"
+          :aria-checked="item.id === activeThemeId"
+          :data-test="`theme-option-${item.id}`"
+          @click="selectTheme(item.id)"
+        >
+          <span class="theme-picker-check" aria-hidden="true">
+            <AppIcon v-if="item.id === activeThemeId" name="check" :size="14" :stroke-width="2.25" />
+          </span>
+          <span class="theme-picker-name">{{ item.name }}</span>
+        </button>
+      </div>
+    </div>
     <button class="icon-btn no-drag" id="btn-toggle-right" title="切换面板" @click="store.toggleRightPanel()">
       <AppIcon name="panel-right" :size="16" :stroke-width="2.25" />
     </button>
@@ -105,6 +153,55 @@ const showWindowControls = computed(() => {
 const maximized = ref(false);
 const api = () => (window as any).pywebview?.api;
 
+const FALLBACK_THEMES: Array<{ id: string; name: string }> = [
+  { id: 'builtin.dark', name: '内置深色' },
+  { id: 'builtin.light', name: '星瑶白' },
+  { id: 'builtin.classic', name: '星瑶经典' },
+  { id: 'builtin.qq2009', name: '内置 QQ2009' },
+];
+
+const themeMenuOpen = ref(false);
+const themeMenuWrapRef = ref<HTMLElement | null>(null);
+
+const activeThemeId = computed(() =>
+  store.savedGuiTheme?.id || store.guiTheme?.id || (store.themeLight ? 'builtin.light' : 'builtin.dark')
+);
+
+const themeOptions = computed(() =>
+  store.guiThemes.length > 0 ? store.guiThemes : FALLBACK_THEMES
+);
+
+function closeThemeMenu() {
+  themeMenuOpen.value = false;
+}
+
+function toggleThemeMenu() {
+  const next = !themeMenuOpen.value;
+  themeMenuOpen.value = next;
+  if (next && store.guiThemes.length === 0 && typeof api()?.list_gui_themes === 'function') {
+    void store.refreshGuiThemes();
+  }
+}
+
+function selectTheme(themeId: string) {
+  closeThemeMenu();
+  if (themeId === activeThemeId.value) return;
+  void store.activateGuiTheme(themeId);
+}
+
+function onDocumentPointerDown(event: MouseEvent) {
+  if (!themeMenuOpen.value) return;
+  const wrap = themeMenuWrapRef.value;
+  if (wrap && event.target instanceof Node && wrap.contains(event.target)) return;
+  closeThemeMenu();
+}
+
+function onDocumentKeydown(event: KeyboardEvent) {
+  if (themeMenuOpen.value && event.key === 'Escape') {
+    closeThemeMenu();
+  }
+}
+
 async function toggleMaximize() {
   const result = await api()?.window_toggle_maximize?.();
   if (result?.ok) maximized.value = !!result.maximized;
@@ -147,6 +244,12 @@ function enterNativeMoveLoop() {
 
 const DRAG_THRESHOLD_PX = 4;
 
+function canDrag(event: MouseEvent) {
+  const target = event.target;
+  return showWindowControls.value && target instanceof Element &&
+    (target === event.currentTarget || target.matches('#chat-header, .top-spacer, .crumb, .crumb-name, .crumb-workdir'));
+}
+
 async function beginDrag(event: MouseEvent) {
   if (event.detail > 0 && event.detail % 2 === 0) {
     cancelPendingDrag();
@@ -182,6 +285,8 @@ function winClose() {
 }
 
 onMounted(async () => {
+  document.addEventListener('mousedown', onDocumentPointerDown, true);
+  document.addEventListener('keydown', onDocumentKeydown, true);
   try {
     const result = await api()?.window_is_maximized?.();
     if (result?.ok) maximized.value = !!result.maximized;
@@ -189,6 +294,8 @@ onMounted(async () => {
   }
 });
 onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onDocumentPointerDown, true);
+  document.removeEventListener('keydown', onDocumentKeydown, true);
   cancelPendingDrag();
 });
 
@@ -219,6 +326,7 @@ function handleUpdateClick() {
 
 <style scoped>
 #topbar {
+  z-index: 20;
   height: 42px;
   border-bottom: none;
   display: flex;
@@ -235,9 +343,70 @@ function handleUpdateClick() {
   border-radius: 8px;
   color: var(--xy-text, var(--text));
 }
-#topbar .icon-btn:hover {
+#topbar .icon-btn:hover,
+#topbar .icon-btn.active {
   background: var(--xy-hover, var(--bg2));
   color: var(--xy-text, var(--text));
+}
+.theme-picker-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.theme-picker-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 152px;
+  max-height: min(360px, calc(100vh - 72px));
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--float-bg, var(--xy-card, var(--bg1)));
+  border: 1px solid var(--xy-border-strong, var(--border));
+  box-shadow: var(--xy-shadow-pop, 0 12px 32px rgba(15, 23, 42, 0.14));
+  backdrop-filter: blur(14px);
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.theme-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  padding: 0 12px 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--xy-text, var(--text));
+  font-family: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.theme-picker-item:hover {
+  background: var(--xy-hover, var(--bg2));
+}
+.theme-picker-item.active {
+  font-weight: 500;
+}
+.theme-picker-check {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--xy-text, var(--text));
+}
+.theme-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .mobile-sidebar-btn {
   display: none;
@@ -252,6 +421,41 @@ function handleUpdateClick() {
   align-items: center;
   gap: 8px;
   user-select: none;
+}
+#topbar .sidebar-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 2px;
+}
+#topbar .sidebar-actions button {
+  color: var(--xy-text-2, var(--text-dim));
+}
+@media (min-width: 769px) {
+  #topbar .logo.docked {
+    box-sizing: border-box;
+    width: var(--sidebar-width);
+    height: 100%;
+    padding: 0 8px 0 14px;
+    margin-left: -12px;
+  }
+  #topbar .logo .name { white-space: nowrap; }
+  #topbar .logo > div:first-of-type { min-width: 0; }
+  #topbar [data-test="remote-peer-badge"] { overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 768px) {
+  #topbar .sidebar-actions { display: none; }
+  #topbar:not(:has(.titlebar-drag:empty)) {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  #topbar .logo { height: 42px; margin-right: auto; }
+  #topbar .titlebar-drag {
+    flex: 0 0 100%;
+    height: 38px;
+    order: 1;
+  }
+  #topbar .titlebar-drag:empty { display: none; }
 }
 #topbar .logo .mark {
   width: 24px;
@@ -273,7 +477,7 @@ function handleUpdateClick() {
   outline-offset: 2px;
 }
 #topbar .logo .name {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--xy-text, var(--text));

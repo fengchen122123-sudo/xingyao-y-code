@@ -5766,6 +5766,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
           if (res.file_tree) { this.fileTree = res.file_tree; this.fileTreeExpanded = []; }
           if (res.sessions) this.sessionGroups = res.sessions;
           if (res.skills) this.skills = res.skills;
+          if (!this.currentSessionName && !this.messages.length) {
+            await this.createSessionInGroup(res.workdir);
+          }
           this.notifyModal('项目分组', '已成功引入项目文件夹: ' + res.workdir);
         } else if (res && res.ok === false && res.msg && res.msg !== '已取消选择') {
           this.notifyModal('项目分组', '选择文件夹失败: ' + res.msg);
@@ -5956,6 +5959,9 @@ navItems: [] as Array<{ id: number; preview: string }>,
           if (res.sessions) this.sessionGroups = res.sessions;
           if (res.skills) this.skills = res.skills;
           this.remoteDirBrowser.show = false;
+          if (!this.currentSessionName && !this.messages.length) {
+            await this.createSessionInGroup(res.workdir);
+          }
           this.notifyModal('项目分组', '已成功引入项目文件夹: ' + res.workdir);
         } else {
           this.notifyModal('项目分组', '引入项目文件夹失败: ' + (res && res.msg ? res.msg : '未知错误'));

@@ -88,8 +88,7 @@ describe('TurnGroup', () => {
     for (const sc of scenarios) {
       const wrapper = mount(TurnGroup, { props: { group: sc.group } });
       const head = wrapper.get('.fold-head');
-      expect(head.text()).toContain(`${sc.group.middle.reduce((n, m) => n + (m.tool_calls?.length || 0), 0)} 个工具调用`);
-      expect(head.text()).toContain('已完成');
+      expect(head.text()).toBe('执行过程');
       expect(head.text()).not.toMatch(/通过率|验收通过|部分完成|关键受阻|红灯|pass rate/i);
       expect(wrapper.find('[data-test="acceptance-card"]').exists()).toBe(false);
       expect(wrapper.find('[data-test="test-pass-rate"]').exists()).toBe(false);
@@ -102,12 +101,24 @@ describe('TurnGroup', () => {
 
     const head = wrapper.get('.fold-head');
     expect(head.attributes('aria-expanded')).toBe('false');
-    expect(head.text()).toContain('2 个工具调用');
-    expect(head.text()).toContain('已完成');
+    expect(head.text()).toBe('执行过程');
     expect(wrapper.find('.fold-body').exists()).toBe(true);
     expect((wrapper.find('.fold-body').element as HTMLElement).style.display).toBe('none');
     expect(wrapper.text()).toContain('修复完成');
     expect(wrapper.find('.fold-body').text()).toContain('先看代码');
+  });
+
+  it('执行时展开，成功后仅显示总用时，失败时保留详情', async () => {
+    const group = finishedGroup();
+    group.userMsg!.turnElapsedS = 97;
+    const wrapper = mount(TurnGroup, { props: { group: { ...group, running: true } } });
+    expect(wrapper.get('.xy-process-head').attributes('aria-expanded')).toBe('true');
+    await wrapper.setProps({ group });
+    expect(wrapper.get('.fold-head').text()).toBe('用时 1分钟 37秒');
+    expect(wrapper.get('.fold-head').attributes('aria-expanded')).toBe('false');
+    await wrapper.setProps({ group: { ...group, state: 'error' } });
+    expect(wrapper.get('.fold-head').attributes('aria-expanded')).toBe('true');
+    expect(wrapper.get('.fold-head').text()).toContain('执行失败');
   });
 
   it('点击摘要头展开中间过程，再点收起', async () => {
@@ -222,7 +233,7 @@ describe('TurnGroup', () => {
     wrapper.unmount();
   });
 
-  it('回合执行中在过程头和底部显示当前 token 速度', async () => {
+  it('回合执行中仅在过程头显示当前 token 速度', async () => {
     const store = useAppStore();
     store.streamingSpeed = 184.1;
     const group: TurnGroupInfo = {
@@ -239,7 +250,7 @@ describe('TurnGroup', () => {
 
     expect(wrapper.get('[data-test="running-process-meta"]').text()).toContain('184.1 t/s');
     expect(wrapper.get('[data-test="running-process-meta"]').text()).toContain('19s');
-    expect(wrapper.get('[data-test="live-token-speed"]').text()).toBe('184.1 t/s');
+    expect(wrapper.find('[data-test="live-token-speed"]').exists()).toBe(false);
 
     await wrapper.get('.xy-process-head').trigger('click');
     expect(wrapper.get('.xy-shimmer-text').text()).toContain('184.1 t/s');
@@ -269,7 +280,7 @@ describe('TurnGroup', () => {
     wrapper.unmount();
   });
 
-  it('回合结束后显示任务总时长，右下角时间不用最后一次模型耗时', () => {
+  it('回合结束后只展示总用时，模型耗时留在展开的详情中', () => {
     const metrics = { duration_s: 19, token_speed: 184.1, completion_tokens: 2694 };
     const group: TurnGroupInfo = {
       userMsg: user('跑个任务'),
@@ -282,12 +293,12 @@ describe('TurnGroup', () => {
     group.userMsg!.turnElapsedS = 25;
     const wrapper = mount(TurnGroup, { props: { group } });
 
-    expect(wrapper.get('[data-test="turn-total-duration"]').text()).toContain('本轮工作 25s');
+    expect(wrapper.get('[data-test="turn-total-duration"]').text()).toBe('用时 25秒');
     const bar = wrapper.get('[data-test="msg-metrics"]');
     expect(bar.text()).toContain('184.1 t/s');
-    expect(bar.text()).toContain('25s');
+    expect(bar.text()).toContain('25秒');
     expect(bar.text()).not.toContain('19s');
-    expect(bar.attributes('title')).toContain('任务总时长: 25s');
+    expect(bar.attributes('title')).toContain('任务总时长: 25秒');
     expect(bar.attributes('title')).toContain('模型耗时: 19s');
     wrapper.unmount();
   });
@@ -424,11 +435,11 @@ describe('TurnGroup', () => {
     };
     const wrapper = mount(TurnGroup, { props: { group } });
 
-    expect(wrapper.get('.an-model').text()).toBe('deepseek-v4.1-flash-1017');
+    expect(wrapper.get('.an-agent').attributes('title')).toBe('deepseek-v4.1-flash-1017');
     store.activeModelName = 'glm-5.3-flash';
     await wrapper.vm.$nextTick();
 
-    expect(wrapper.get('.an-model').text()).toBe('deepseek-v4.1-flash-1017');
+    expect(wrapper.get('.an-agent').attributes('title')).toBe('deepseek-v4.1-flash-1017');
     wrapper.unmount();
   });
 
@@ -445,11 +456,11 @@ describe('TurnGroup', () => {
     };
     const wrapper = mount(TurnGroup, { props: { group } });
 
-    expect(wrapper.find('.an-model').exists()).toBe(false);
+    expect(wrapper.get('.an-agent').attributes('title')).toBe('');
     store.activeModelName = 'glm-5.3-flash';
     await wrapper.vm.$nextTick();
 
-    expect(wrapper.find('.an-model').exists()).toBe(false);
+    expect(wrapper.get('.an-agent').attributes('title')).toBe('');
     wrapper.unmount();
   });
 

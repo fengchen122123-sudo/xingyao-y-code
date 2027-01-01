@@ -119,6 +119,24 @@ plugins/<plugin_name>/          # 内置插件（随仓库发布）
 
 ---
 
+## 🔁 RSI 反馈闭环
+
+- `core/harness_rules/feedback.py:register_turn` 按最终请求消息登记本回合真正注入的规则与
+ 经验（不是规则库现状），`core/llm.py:_settle_rsi_feedback` 结算终态。回合 ID 一律用
+ `parent_turn_id`，与撤销检查点一致；只覆盖 `cache_scope == "main"` 的非秘书回合。
+
+- 终态由 `TurnVerificationTracker.feedback_outcome` 判定：改动过工作区且 test/build 通过才算
+ success，改动后检查失败、循环失败或无进展算 failed，其余一律 neutral。没有验证证据的正常
+ 结束不得计为成功；网络异常、取消、轮次上限不计入。
+
+- 归因落在 `harness/rules.db` 的 `turn_attribution` / `lesson_feedback` 表，只存 ID、slug 与
+ 终态，严禁写入对话正文、工具参数或结果。撤销是改判（先撤回原计数再记 failed），不得两头都计。
+
+- 反馈链路的异常必须 `logger.warning` 留痕，不得裸 `except: pass`；改动接线后必须跑
+ `tests/test_rsi_feedback_loop.py`（走真实 `chat_with_model_events` 链路）。
+
+---
+
 ## 🗄️ 上下文缓存架构（DeepSeek 前缀缓存）
 
 - `core/tool_result_maintenance.py`：工具结果 Snip/Elide 纯函数层，marker 幂等，
