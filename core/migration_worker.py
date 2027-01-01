@@ -33,12 +33,21 @@ from core.data_paths import ACTIVE_DATA_DIR_ENV, get_migration_state_dir
 WORKER_ARGV_FLAG = "--ycode-migrate-worker"
 
 
-def _wait_parent_exit(parent_pid: int, timeout: float = 15.0) -> None:
-    if parent_pid <= 0 or parent_pid == os.getpid():
+def _wait_parent_exit(
+    parent_pid: int,
+    wait_pids: Optional[list[int]] = None,
+    timeout: float = 15.0,
+) -> None:
+    self_pid = os.getpid()
+    pending: list[int] = []
+    for raw_pid in (parent_pid, *(wait_pids or ())):
+        if isinstance(raw_pid, int) and raw_pid > 0 and raw_pid != self_pid and raw_pid not in pending:
+            pending.append(raw_pid)
+    if not pending:
         return
     deadline = time.monotonic() + max(1.0, float(timeout))
     while time.monotonic() < deadline:
-        if not _pid_alive(parent_pid):
+        if all(not _pid_alive(pid) for pid in pending):
             return
         time.sleep(0.15)
 
@@ -69,6 +78,7 @@ def _run_worker_with_tk(
     tx_id: str,
     parent_pid: int,
     relaunch: bool,
+    wait_pids: Optional[list[int]] = None,
 ) -> int:
     import tkinter as tk
     from tkinter import ttk
@@ -130,7 +140,7 @@ def _run_worker_with_tk(
             pass
 
     def _worker_thread() -> None:
-        _wait_parent_exit(parent_pid, timeout=15.0)
+        _wait_parent_exit(parent_pid, wait_pids=wait_pids, timeout=15.0)
         outcome = run_user_data_migration(
             tx_id_override=tx_id,
             progress_callback=_on_progress,
@@ -174,6 +184,7 @@ def run_worker_main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="xingyaocode-migrate-worker", add_help=False)
     parser.add_argument("--tx-id", required=True)
     parser.add_argument("--parent-pid", type=int, default=0)
+    parser.add_argument("--wait-pid", dest="wait_pids", action="append", type=int, default=[])
     parser.add_argument("--relaunch", action="store_true")
     parser.add_argument("--no-ui", action="store_true")
     args, _unknown = parser.parse_known_args(argv)
@@ -197,11 +208,16 @@ def run_worker_main(argv: Optional[list[str]] = None) -> int:
 
     if not args.no_ui:
         try:
-            return _run_worker_with_tk(args.tx_id, int(args.parent_pid or 0), bool(args.relaunch))
+            return _run_worker_with_tk(
+                args.tx_id,
+                int(args.parent_pid or 0),
+                bool(args.relaunch),
+                wait_pids=list(args.wait_pids or []),
+            )
         except Exception:
             pass
 
-    _wait_parent_exit(int(args.parent_pid or 0), timeout=15.0)
+    _wait_parent_exit(int(args.parent_pid or 0), wait_pids=list(args.wait_pids or []), timeout=15.0)
     outcome = run_user_data_migration(
         tx_id_override=args.tx_id,
         cancel_check=lambda: is_migration_cancel_requested(args.tx_id),

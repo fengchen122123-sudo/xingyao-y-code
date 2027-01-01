@@ -513,6 +513,14 @@ class UiShellManager:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
 
+    def get_pid(self) -> Optional[int]:
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                pid = getattr(self._proc, "pid", None)
+                if isinstance(pid, int) and pid > 0:
+                    return pid
+            return None
+
     def show_or_spawn(self, *, fast_open: bool = True) -> bool:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
@@ -593,6 +601,8 @@ class BackendTrayHost:
         self._tray_ready = False
         self._exiting = False
         self._finalized = False
+        self._finalizing_thread: Optional[int] = None
+        self._finalize_done = threading.Event()
         self._lock = threading.RLock()
 
     def _create_native_tray(self, show_window, exit_application):
@@ -654,24 +664,37 @@ class BackendTrayHost:
             logger.exception("通过托盘唤起主窗口失败")
 
     def finalize(self) -> None:
+        tid = threading.get_ident()
         with self._lock:
             if self._finalized:
-                return
-            self._finalized = True
-            tray = self._tray
-        if self._ui_manager is not None:
-            try:
-                self._ui_manager.terminate_shell()
-            except Exception:
-                logger.debug("停止 UI 壳进程失败", exc_info=True)
+                same_thread = self._finalizing_thread == tid
+                should_wait = not same_thread
+            else:
+                self._finalized = True
+                self._finalizing_thread = tid
+                should_wait = False
+                tray = self._tray
+        if should_wait:
+            self._finalize_done.wait(timeout=10.0)
+            return
         try:
-            self._shutdown()
-        finally:
-            if tray is not None:
+            if self._ui_manager is not None:
                 try:
-                    tray.stop()
+                    self._ui_manager.terminate_shell()
                 except Exception:
-                    logger.exception("停止系统托盘失败")
+                    logger.debug("停止 UI 壳进程失败", exc_info=True)
+            try:
+                self._shutdown()
+            finally:
+                if tray is not None:
+                    try:
+                        tray.stop()
+                    except Exception:
+                        logger.exception("停止系统托盘失败")
+        finally:
+            with self._lock:
+                self._finalizing_thread = None
+            self._finalize_done.set()
 
     def exit_application(self, *_args) -> None:
         with self._lock:

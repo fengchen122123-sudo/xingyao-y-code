@@ -6566,6 +6566,18 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             self._mig_lock = lock
         return lock
 
+    def _managed_migration_child_pids(self) -> set[int]:
+        pids: set[int] = set()
+        get_shell_pid = getattr(self, "_get_ui_shell_pid", None)
+        if callable(get_shell_pid):
+            try:
+                shell_pid = get_shell_pid()
+                if isinstance(shell_pid, int) and not isinstance(shell_pid, bool) and shell_pid > 0:
+                    pids.add(shell_pid)
+            except Exception:
+                pass
+        return pids
+
     def _blocking_migration_reasons(self) -> List[str]:
         reasons: List[str] = []
         if self.has_active_turns():
@@ -6679,6 +6691,9 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                             "ycode_gui.db-shm",
                             "ycode_gui.db-journal",
                         },
+                        ignore_pids=self._managed_migration_child_pids(),
+                        ignore_pet_pid=True,
+                        ignore_managed_children=True,
                     )
                     if busy:
                         blocking.append(busy)
@@ -6750,19 +6765,46 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
 
         blocking = self._blocking_migration_reasons()
         legacy_root = get_legacy_data_dir()
+        managed_child_pids = self._managed_migration_child_pids()
+        skip_gui_db_probes = {
+            "ycode_gui.db",
+            "ycode_gui.db-wal",
+            "ycode_gui.db-shm",
+            "ycode_gui.db-journal",
+        }
         busy = _detect_active_legacy_writer(
             legacy_root,
-            skip_probe_rels={
-                "ycode_gui.db",
-                "ycode_gui.db-wal",
-                "ycode_gui.db-shm",
-                "ycode_gui.db-journal",
-            },
+            skip_probe_rels=skip_gui_db_probes,
+            ignore_pids=managed_child_pids,
+            ignore_pet_pid=True,
+            ignore_managed_children=True,
         )
         if busy:
             blocking.append(busy)
         if blocking:
             return {"ok": False, "msg": "；".join(blocking), "blocking_reasons": blocking}
+
+        # 先暂停托管桌宠并复核 pet.pid 已释放，再进入不可逆的事务排队与资源释放阶段
+        try:
+            from core import pet_manager
+
+            pet_res = pet_manager.stop()
+            if isinstance(pet_res, dict) and pet_res.get("ok") is False:
+                msg = str(pet_res.get("msg") or "无法自动暂停桌面宠物，请先手动关闭后再迁移")
+                return {"ok": False, "msg": msg, "blocking_reasons": [msg]}
+        except Exception as exc:
+            msg = f"自动暂停桌面宠物失败: {exc}"
+            return {"ok": False, "msg": msg, "blocking_reasons": [msg]}
+
+        post_pet_busy = _detect_active_legacy_writer(
+            legacy_root,
+            skip_probe_rels=skip_gui_db_probes,
+            ignore_pids=managed_child_pids,
+            ignore_pet_pid=False,
+            ignore_managed_children=True,
+        )
+        if post_pet_busy:
+            return {"ok": False, "msg": post_pet_busy, "blocking_reasons": [post_pet_busy]}
 
         prep = prepare_migration_transaction()
         if not prep.get("ok"):
@@ -6772,16 +6814,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         with self._migration_state_lock():
             self._migration_quiesced = True
 
-        # 安全停止调度、桌宠与内嵌浏览器，并释放 SQLite/日志句柄（不强杀用户活跃回合）
+        # 安全停止调度与内嵌浏览器，并释放 SQLite/日志句柄（不强杀用户活跃回合）
         try:
             if getattr(self, "_automation_engine", None) is not None:
                 self._automation_engine.stop()
-        except Exception:
-            pass
-        try:
-            from core import pet_manager
-
-            pet_manager.stop()
         except Exception:
             pass
         try:
@@ -6827,8 +6863,16 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             ).start()
             return {"ok": True, "tx_id": tx_id, "restarting": False}
 
+        wait_pids = sorted(managed_child_pids)
+
         def _spawn_and_exit():
             time.sleep(0.25)
+            term_shell = getattr(self, "_terminate_ui_shell", None)
+            if callable(term_shell):
+                try:
+                    term_shell()
+                except Exception:
+                    logger.debug("迁移退出前终止 UI 壳进程失败", exc_info=True)
             root_dir = os.path.dirname(os.path.abspath(__file__))
             if getattr(sys, "frozen", False):
                 cmd = [sys.executable, "--ycode-migrate-worker", "--tx-id", tx_id, "--parent-pid", str(os.getpid()), "--relaunch"]
@@ -6841,6 +6885,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     "--parent-pid", str(os.getpid()),
                     "--relaunch",
                 ]
+            for wpid in wait_pids:
+                cmd.extend(["--wait-pid", str(wpid)])
             kwargs: Dict[str, Any] = {"env": os.environ.copy()}
             if sys.platform == "win32":
                 kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
@@ -6862,6 +6908,18 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                     pass
             try:
                 self.shutdown()
+            except Exception:
+                pass
+            try:
+                from core.serve.daemon import remove_daemon_info
+
+                remove_daemon_info(expected_pid=os.getpid())
+            except Exception:
+                pass
+            try:
+                from gui_main import _remove_instance_info
+
+                _remove_instance_info()
             except Exception:
                 pass
             os._exit(0)

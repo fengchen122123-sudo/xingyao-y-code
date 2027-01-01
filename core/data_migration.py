@@ -763,20 +763,33 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+_MANAGED_GUI_CHILD_FLAGS: frozenset[str] = frozenset({
+    "--ycode-ui-shell",
+    "--ycode-browser-worker",
+})
+
+
 def _detect_active_legacy_writer(
     legacy_root: Path,
     *,
     check_host_processes: Optional[bool] = None,
     skip_probe_rels: Optional[set[str] | frozenset[str]] = None,
+    ignore_pids: Optional[set[int] | frozenset[int]] = None,
+    ignore_pet_pid: bool = False,
+    ignore_managed_children: bool = False,
 ) -> str:
     """若发现旧版星瑶仍在运行或关键文件被占用，返回占用原因；否则返回空串。"""
-    self_pids = {os.getpid()}
+    current_pid = os.getpid()
+    self_pids = {current_pid}
     try:
         ppid = os.getppid()
         if ppid:
             self_pids.add(ppid)
     except Exception:
         pass
+    for raw_pid in ignore_pids or ():
+        if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0:
+            self_pids.add(raw_pid)
 
     for runtime_name in ("gui_instance.json", "daemon.json"):
         p = legacy_root / runtime_name
@@ -789,25 +802,26 @@ def _detect_active_legacy_writer(
             except Exception:
                 pass
 
-    pet_pid_file = legacy_root / "pet.pid"
-    if pet_pid_file.is_file():
-        try:
-            raw = pet_pid_file.read_text(encoding="utf-8").strip()
-            pid = None
-            if raw.isdigit():
-                pid = int(raw)
-            else:
-                record = json.loads(raw)
-                if isinstance(record, dict):
-                    value = record.get("pid")
-                    if isinstance(value, int) and not isinstance(value, bool):
-                        pid = value
-                    elif isinstance(value, str) and value.strip().isdigit():
-                        pid = int(value.strip())
-            if pid and pid not in self_pids and _pid_alive(pid):
-                return f"检测到桌宠进程仍在运行 (pid={pid})"
-        except Exception:
-            pass
+    if not ignore_pet_pid:
+        pet_pid_file = legacy_root / "pet.pid"
+        if pet_pid_file.is_file():
+            try:
+                raw = pet_pid_file.read_text(encoding="utf-8").strip()
+                pid = None
+                if raw.isdigit():
+                    pid = int(raw)
+                else:
+                    record = json.loads(raw)
+                    if isinstance(record, dict):
+                        value = record.get("pid")
+                        if isinstance(value, int) and not isinstance(value, bool):
+                            pid = value
+                        elif isinstance(value, str) and value.strip().isdigit():
+                            pid = int(value.strip())
+                if pid and pid not in self_pids and _pid_alive(pid):
+                    return f"检测到桌宠进程仍在运行 (pid={pid})"
+            except Exception:
+                pass
 
     if check_host_processes is None:
         try:
@@ -821,7 +835,7 @@ def _detect_active_legacy_writer(
         try:
             import psutil
 
-            for proc in psutil.process_iter(["pid", "name"]):
+            for proc in psutil.process_iter(["pid", "ppid", "name"]):
                 pid = proc.info.get("pid")
                 name = str(proc.info.get("name") or "").lower()
                 if pid in self_pids:
@@ -832,6 +846,22 @@ def _detect_active_legacy_writer(
                     "xingyaocode-desktop.exe",
                     "xingyaocode.exe",
                 ):
+                    if ignore_managed_children:
+                        proc_ppid = proc.info.get("ppid")
+                        if proc_ppid is None:
+                            try:
+                                proc_ppid = proc.ppid()
+                            except Exception:
+                                proc_ppid = None
+                        if proc_ppid == current_pid:
+                            try:
+                                cmdline = proc.cmdline()
+                            except Exception:
+                                cmdline = None
+                            if isinstance(cmdline, (list, tuple)) and any(
+                                str(arg) in _MANAGED_GUI_CHILD_FLAGS for arg in cmdline
+                            ):
+                                continue
                     return f"检测到星瑶进程仍在运行 ({name}, pid={pid})"
         except Exception:
             pass
@@ -3115,6 +3145,19 @@ def _run_migration_locked(
             detail="旧数据目录为符号链接/重解析点或非目录，拒绝自动迁移",
         )
 
+    try:
+        _check_cancelled(str(tx_id_override or ""))
+    except _CancelledByUser:
+        clear_migration_cancel(home=home, env=env)
+        _clear_active_marker(state_dir)
+        _emit_progress("cancelled", "已取消迁移，原数据保持不变", 0, tx_id_val=str(tx_id_override or ""), in_progress=False, cancellable=False)
+        return MigrationOutcome(
+            status="cancelled",
+            active_dir=legacy_root,
+            source="user_cancelled",
+            detail="已取消迁移，原数据保持不变",
+        )
+
     busy_reason = _detect_active_legacy_writer(legacy_root)
     if busy_reason:
         _clear_queued_marker_for_tx(state_dir, str(tx_id_override or ""))
@@ -3132,18 +3175,6 @@ def _run_migration_locked(
 
     # 3.1 PREPARED
     _emit_progress("checking", "正在检查数据…", None, tx_id_val=str(tx_id_override or ""), cancellable=True)
-    try:
-        _check_cancelled(str(tx_id_override or ""))
-    except _CancelledByUser:
-        clear_migration_cancel(home=home, env=env)
-        _clear_active_marker(state_dir)
-        _emit_progress("cancelled", "已取消迁移，原数据保持不变", 0, tx_id_val=str(tx_id_override or ""), in_progress=False, cancellable=False)
-        return MigrationOutcome(
-            status="cancelled",
-            active_dir=legacy_root,
-            source="user_cancelled",
-            detail="已取消迁移，原数据保持不变",
-        )
 
     db_rels, file_rels, skipped_items, total_bytes = _inventory_legacy_dir(legacy_root)
     required_bytes = int(total_bytes * 1.2) + _MIN_SPACE_MARGIN_BYTES

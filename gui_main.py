@@ -1411,6 +1411,7 @@ def main():
         api._tray_ready_flag = tray_host.is_tray_ready
         api._exit_application = tray_host.exit_application
         api._terminate_ui_shell = ui_manager.terminate_shell
+        api._get_ui_shell_pid = ui_manager.get_pid
         tray_host.start_tray()
 
         try:
