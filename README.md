@@ -74,12 +74,12 @@
 ### 扩展生态
 
 - **技能系统（Skills）**：扫描 `SKILL.md` 并动态注入系统提示词，支持项目级与用户级
-- **插件系统（Plugins）**：进程内插件扩展工具能力，零核心侵入，单插件异常不影响启动；内置 6 个插件，支持用户级插件热加载
+- **插件系统（Plugins）**：进程内插件扩展工具能力，零核心侵入，单插件异常不影响启动；内置 5 个随包插件 + 1 个按需下载插件（小说工作台，在 设置 → 高级 → 插件设置 下载），支持用户级插件热加载
 - **MCP 客户端**：全屏 CLI 配置器 + 10+ 预设模板（飞书 / 高德 / B 站 / SQLite / Postgres 等），AI 可自配置 MCP
 - **Git Worktree**：`/worktree` 管理多分支并行工作区
 - **Git 工作台**：GUI「源代码管理」页签 + CLI `/git` 命令（状态/Diff/暂存/提交/分支/同步/Stash/历史/冲突），支持外部变化自动刷新、仓库信任确认与高风险操作二次确认；AI 在对话中的 Git 操作仍走原有权限流程
 - **技能 / 插件可删除**：页面行尾垃圾桶二次确认后物理删除目录；内置源与内置插件拒绝删除，符号链接与越界路径一律拒绝（手机远程接口同步封禁）
-- **内置技能与插件**：仓库自带 15 个技能包（宝玉系列公众号 / 小红书配图、提示词扩写与优化、公众号排版、讲解视频、办公文档、插件开发等）与 6 个插件（混元生图、基元律动生图 / 生视频、办公文档、小说工作台、Windows 系统工具）
+- **内置技能与插件**：仓库自带 15 个技能包（宝玉系列公众号 / 小红书配图、提示词扩写与优化、公众号排版、讲解视频、办公文档、插件开发等）与 5 个随包插件（混元生图、基元律动生图 / 生视频、办公文档、Windows 系统工具）；小说工作台改为按需下载插件
 - **GUI 主题系统**：内置皮肤 + 自定义主题，可复制 / 重命名 / 导入导出 ZIP、读取主题内图片资源
 - **手机与网页远程访问**：从侧栏「手机访问」扫码，可选移动端或桌面样式的远程网页。在同一局域网可直连，通过互联网访问需配置云中转并保持宿主在线
 - **局域网协作与 MCP 桥**：在「设置 → 局域网协作」配对节点后，可查看远程目录、会话和模型，派发任务并处理权限请求。启用云中转的 MCP 桥后，外部 MCP 客户端也可调用在线桌面开放的远程工具。详见[云中转部署文档](relay_server/deploy/README.md)
@@ -713,7 +713,7 @@ plugins/<plugin_name>/          # 内置插件（随仓库发布）
 | 混元文生图 | 仓库 `plugins/hunyuan_image/` | 腾讯混元文本生图，数据随包编译进 PYZ；Key 仅从环境变量 `HUNYUAN_API_KEY` 读取，代码中不存储 Key，未配置时工具明确报错 |
 | 基元律动生图 / 生视频 | 仓库 `plugins/tokenrhythm_image/`、`plugins/tokenrhythm_video/` | 文生图（qwen-image-2.0 / wan2.7-image）、整图改图、文生 / 图生视频（wan3.0-video，按秒计费）；调用需要配置对应厂商的 API Key |
 | 办公文档 | 仓库 `plugins/office/` | `office_read` 读取常用办公格式，`office_write` 生成 Excel，`office_word_edit` 通过 Windows 上的 Microsoft Word 修改现有文档，包括 Word 可直接打开的透明加密文档。写回后的加密状态由本机加密环境决定 |
-| 小说工作台 | 仓库 `plugins/novel_workspace/` | `novel_init` / `status` / `outline` / `track` / `wordcount` / `audit` 六个工具 |
+| 小说工作台（按需下载） | 仓库 `plugin_packages/novel_workspace/`，不随安装包；在 设置 → 高级 → 插件设置 点下载后装到 `~/.xingyaocode/plugins/novel_workspace/` | `novel_init` / `status` / `outline` / `track` / `wordcount` / `audit` 六个工具 |
 | Windows 系统工具 | 仓库 `plugins/windows_tools/` | 列进程 / 结束进程、读 / 写剪贴板文本、只读注册表、弹系统通知（仅 Windows） |
 
 > 用户级插件放在 `~/.xingyaocode/plugins/<插件名>/`，同名插件会覆盖内置/仓库版本。

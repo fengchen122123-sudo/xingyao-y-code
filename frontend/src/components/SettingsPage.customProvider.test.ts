@@ -8,7 +8,6 @@ import type { ProviderInfo } from '../types/pywebview';
 
 const stubs = {
   AppIcon: true,
-  TokenUsageSettings: true,
   TokenUsageSettingsLegacy: true,
   GuiThemeSettings: true,
   SystemSettings: true,

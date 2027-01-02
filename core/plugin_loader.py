@@ -462,9 +462,21 @@ def trust_plugin(name: str) -> tuple[bool, str]:
     return True, "插件信任校验已关闭，无需确认"
 
 
+def _dev_plugin_package_dir() -> Path | None:
+    """开发态（非打包）的按需插件源目录：plugin_packages/ 不进安装包，只在源码检出里可见。"""
+    if getattr(sys, "_MEIPASS", None):
+        return None
+    path = Path(__file__).resolve().parent.parent / "plugin_packages"
+    return path if path.is_dir() else None
+
+
 def plugin_dirs() -> list[Path]:
     """返回插件扫描目录列表。用户目录在前，使其同名插件优先于内置。"""
-    return [_user_plugin_dir(), _builtin_plugin_dir()]
+    dirs = [_user_plugin_dir(), _builtin_plugin_dir()]
+    dev_dir = _dev_plugin_package_dir()
+    if dev_dir is not None:
+        dirs.append(dev_dir)
+    return dirs
 
 
 def import_sibling(plugin_file: str, module_name: str) -> Any:

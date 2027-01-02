@@ -74,4 +74,50 @@ describe('PluginsSettings', () => {
     expect(wrapper.text()).toContain('插件未启用');
     expect(wrapper.text()).toContain('启用该插件');
   });
+
+  it('shows downloadable plugins and installs on demand', async () => {
+    const store = useAppStore();
+    vi.spyOn(store, 'refreshPlugins').mockResolvedValue(undefined);
+    const api = {
+      get_downloadable_plugins: vi.fn(async () => ({
+        ok: true,
+        plugins: [
+          {
+            name: 'novel_workspace',
+            display_name: '小说工作台',
+            description: '小说项目工具',
+            installed: false,
+            downloading: false,
+            percent: 0,
+            error: '',
+          },
+        ],
+      })),
+      download_plugin: vi.fn(async () => ({ ok: true })),
+      cancel_plugin_download: vi.fn(async () => ({ ok: true })),
+      uninstall_downloaded_plugin: vi.fn(async () => ({ ok: true })),
+    };
+    (window as any).pywebview = { api };
+    const wrapper = mountPage();
+    await flushPromises();
+
+    const card = wrapper.get('[data-test="downloadable-novel_workspace"]');
+    expect(card.text()).toContain('小说工作台');
+    expect(card.text()).toContain('未安装');
+
+    await wrapper.get('[data-test="downloadable-install"]').trigger('click');
+    await flushPromises();
+    expect(api.download_plugin).toHaveBeenCalledWith('novel_workspace');
+
+    store.handleBridgeEvent({
+      type: 'plugin_download_progress',
+      data: { name: 'novel_workspace', stage: 'downloading', percent: 40, downloading: true },
+    });
+    await flushPromises();
+    expect(wrapper.get('[data-test="downloadable-progress"]').text()).toContain('40%');
+    expect(wrapper.find('[data-test="downloadable-cancel"]').exists()).toBe(true);
+
+    delete (window as any).pywebview;
+    wrapper.unmount();
+  });
 });

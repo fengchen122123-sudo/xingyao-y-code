@@ -4,6 +4,7 @@
       <div class="kimi-title-row">
         <span class="kimi-title" data-test="empty-greeting-title" :title="heroTitle">{{ welcomeTitle }}</span>
       </div>
+      <div v-if="companionLine" class="companion-line" data-test="empty-companion-line">{{ companionLine }}</div>
     </div>
 
     <!-- 空白新会话页上的提示（如拖放失败）：留在本页展示，不写消息流，
@@ -234,10 +235,22 @@ const store = useAppStore();
 const gitStore = useGitStore();
 const greetingSlot = ref(getTimeGreetingSlot());
 const greetingVariantIndex = ref(pickNextGreetingVariantIndex(greetingSlot.value));
+const companionLine = ref('');
 const heroTitle = computed(() =>
   formatEmptyStateGreeting(greetingSlot.value, store.agentName, greetingVariantIndex.value),
 );
 let greetingTimer: number | null = null;
+
+async function loadCompanionLine() {
+  try {
+    const api = (window as any).pywebview?.api;
+    if (!api?.companion_brief) return;
+    const res = await api.companion_brief();
+    companionLine.value = res?.ok && typeof res.line === 'string' ? res.line : '';
+  } catch {
+    companionLine.value = '';
+  }
+}
 
 function rollGreeting(forceNext = false) {
   const nextSlot = getTimeGreetingSlot();
@@ -249,6 +262,7 @@ function rollGreeting(forceNext = false) {
 
 onMounted(() => {
   greetingTimer = window.setInterval(() => rollGreeting(false), 60_000);
+  void loadCompanionLine();
 });
 onUnmounted(() => {
   if (greetingTimer !== null) {
@@ -286,7 +300,14 @@ const isSecretarySession = computed(() =>
 
 watch(
   [() => store.currentSessionName, () => store.workdir, () => isSecretarySession.value],
-  () => rollGreeting(true),
+  () => {
+    rollGreeting(true);
+    void loadCompanionLine();
+  },
+);
+watch(
+  () => store.settingsOpen,
+  (open) => { if (!open) void loadCompanionLine(); },
 );
 const secretaryPromptSuggestions = [
   {
@@ -700,6 +721,16 @@ function handleKeydown(e: KeyboardEvent) {
   overflow-wrap: anywhere;
   font-size: 26px;
   text-align: center;
+}
+.companion-line {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-faint);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 @container empty-page (max-width: 460px) {
   .kimi-empty-container .kimi-title {

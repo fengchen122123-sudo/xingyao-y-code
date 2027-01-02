@@ -122,8 +122,37 @@ def story_setup_root() -> Path:
     return Path.home() / ".agents" / "skills" / "story-setup"
 
 
+def _novel_plugin_candidates() -> list[Path]:
+    """小说插件目录候选：用户按需下载目录优先，其次是源码仓库的 plugin_packages。
+
+    novel_workspace 已改为按需下载插件（不再随安装包放进 plugins/）：
+    1. 用户级插件目录 ~/.xingyaocode/plugins/novel_workspace（插件设置页下载安装位置）
+    2. 旧版打包内置位置 _MEIPASS/plugins/novel_workspace（兼容旧安装包）
+    3. 源码仓库 plugin_packages/novel_workspace（开发态）
+    4. 旧源码位置 plugins/novel_workspace（兼容历史检出）
+    """
+    candidates: list[Path] = []
+    try:
+        import config
+
+        candidates.append(Path(str(config.YCODE_DIR)) / "plugins" / "novel_workspace")
+    except Exception:
+        pass
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "plugins" / "novel_workspace")
+    repo_root = Path(__file__).resolve().parent.parent
+    candidates.append(repo_root / "plugin_packages" / "novel_workspace")
+    candidates.append(repo_root / "plugins" / "novel_workspace")
+    return candidates
+
+
 def bundled_novel_root() -> Path:
-    return Path(__file__).resolve().parent.parent / "plugins" / "novel_workspace"
+    candidates = _novel_plugin_candidates()
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0]
 
 
 def upstream_agents_dir() -> Path:
@@ -432,10 +461,15 @@ def vendor_dir() -> Path:
     override = os.environ.get(VENDOR_ENV, "").strip()
     if override:
         return Path(override).expanduser()
+    candidates = _novel_plugin_candidates()
+    for candidate in candidates:
+        vendor = candidate / "vendor"
+        if vendor.is_dir():
+            return vendor
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         return Path(meipass) / VENDOR_SUBDIR
-    return Path(__file__).resolve().parent.parent / VENDOR_SUBDIR
+    return Path(__file__).resolve().parent.parent / "plugin_packages" / "novel_workspace" / "vendor"
 
 
 def vendor_script(name: str) -> Path | None:

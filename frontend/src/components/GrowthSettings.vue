@@ -166,6 +166,151 @@
       </div>
     </section>
 
+    <!-- 她的小日子：时间感与她的小目标 -->
+    <section class="setting-group" data-test="companion-section">
+      <div class="group-title-row">
+        <div class="group-title">
+          <AppIcon name="orbit" :size="14" />
+          <span>她的小日子</span>
+        </div>
+        <span class="group-meta">时间感 · 她自己的小目标</span>
+      </div>
+      <div class="setting-card companion-card">
+        <div class="setting-row">
+          <div class="setting-copy">
+            <div class="title-line">
+              <h3>启用她的小日子</h3>
+              <span class="state-pill" :class="{ on: companionEnabled }" data-test="companion-state-pill">
+                {{ companionEnabled ? '已启用' : '已关闭' }}
+              </span>
+            </div>
+            <p>默认关闭。打开后她记得认识你多久、你离开多久，并在空闲时只读地惦记自己的小目标；从开启当天记认识第 1 天。</p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            class="setting-switch"
+            data-test="companion-enabled-toggle"
+            aria-label="启用她的小日子"
+            :aria-checked="companionEnabled ? 'true' : 'false'"
+            :disabled="loading || saving || companionBusy"
+            @click="toggleCompanion"
+          >
+            <span class="switch-knob" />
+          </button>
+        </div>
+
+        <template v-if="companionEnabled">
+          <div class="companion-days" data-test="companion-days-line">
+            <span>认识第 <b>{{ companionDays }}</b> 天</span>
+            <span class="sep">·</span>
+            <span v-if="companionTurns === 0">今天第一次见面</span>
+            <span v-else>连续见面 <b>{{ companionStreak }}</b> 天</span>
+            <template v-if="companionGapText && companionGapBucket !== 'none'">
+              <span class="sep">·</span>
+              <span>你离开了 <b>{{ companionGapText }}</b></span>
+            </template>
+            <template v-if="companionLastSession">
+              <span class="sep">·</span>
+              <span>
+                上次聊到：<b>{{ companionLastSession }}</b>
+                <template v-if="companionLastSessionAt">（{{ companionLastSessionAt }}）</template>
+              </span>
+            </template>
+          </div>
+
+          <div
+            v-if="companionActiveGoals.length"
+            class="growth-item-list companion-list"
+            data-test="companion-goals-list"
+          >
+            <div
+              v-for="goal in companionActiveGoals"
+              :key="goal.id"
+              class="growth-item-row companion-goal-row"
+              :data-test="`companion-goal-row-${goal.id}`"
+            >
+              <div class="growth-item-main">
+                <div class="title-line">
+                  <span class="companion-dot" aria-hidden="true"></span>
+                  <strong class="growth-item-title">{{ goal.title }}</strong>
+                </div>
+                <p v-if="goal.why" class="growth-item-sub">为什么：{{ goal.why }}</p>
+                <p v-if="latestProgress(goal)" class="growth-item-sub">进展：{{ latestProgress(goal) }}</p>
+                <p v-if="goal.next_step" class="growth-item-sub">下一步：{{ goal.next_step }}</p>
+              </div>
+              <div class="growth-item-actions">
+                <button
+                  type="button"
+                  class="secondary-button compact-sm"
+                  :data-test="`companion-goal-done-${goal.id}`"
+                  :disabled="companionBusy"
+                  @click="companionGoalAction(goal.id, 'complete')"
+                >完成</button>
+                <button
+                  type="button"
+                  class="secondary-button compact-sm danger-soft"
+                  :data-test="`companion-goal-delete-${goal.id}`"
+                  :disabled="companionBusy"
+                  @click="companionGoalAction(goal.id, 'delete')"
+                >删除</button>
+              </div>
+            </div>
+          </div>
+          <p v-else class="growth-empty companion-empty" data-test="companion-goals-empty">
+            她还没有自己的小目标，空闲时会自己找一个，也可以你来定一个。
+          </p>
+
+          <div class="companion-add-row">
+            <input
+              v-model="companionGoalDraft"
+              class="text-field companion-input"
+              type="text"
+              maxlength="40"
+              data-test="companion-goal-input"
+              :placeholder="companionGoalPlaceholder"
+              :disabled="companionBusy || companionActiveGoals.length >= 3"
+              @keydown.enter.prevent="addCompanionGoal"
+            />
+            <button
+              type="button"
+              class="primary-button compact-sm"
+              data-test="companion-goal-add"
+              :disabled="companionBusy || companionActiveGoals.length >= 3 || !companionGoalDraft.trim()"
+              @click="addCompanionGoal"
+            >添加</button>
+            <button
+              type="button"
+              class="secondary-button compact-sm danger-soft"
+              data-test="companion-clear"
+              :disabled="companionBusy"
+              @click="clearCompanion"
+            >清空</button>
+          </div>
+
+          <details v-if="companionArchiveGoals.length" class="companion-archive" data-test="companion-archive">
+            <summary>已完成 / 已放下（{{ companionArchiveGoals.length }}）</summary>
+            <div class="growth-item-list">
+              <div
+                v-for="goal in companionArchiveGoals"
+                :key="goal.id"
+                class="companion-archive-row"
+              >
+                <span class="companion-archive-title">{{ goal.title }}</span>
+                <span class="growth-item-sub">
+                  {{ goal.status === 'dropped' ? '已放下' : '已完成' }}
+                  <template v-if="goal.finished_at"> · {{ formatTime(goal.finished_at) }}</template>
+                </span>
+              </div>
+            </div>
+          </details>
+        </template>
+        <div v-else class="companion-off-hint" data-test="companion-off-hint">
+          未启用 · 打开后从今天开始记认识第 1 天（关闭时不读写状态、不注入、不调用模型）
+        </div>
+      </div>
+    </section>
+
     <!-- 学习规则库 -->
     <section class="setting-group" data-test="growth-rules-section">
       <div class="group-title-row">
@@ -381,6 +526,42 @@ const ruleFilter = ref<'' | 'shadow' | 'active' | 'retired'>('');
 const skillDrafts = ref<Array<Record<string, any>>>([]);
 let tipTimer: ReturnType<typeof setTimeout> | null = null;
 
+// ---- 她的小日子（时间感 + 她的小目标） ----
+const companion = ref<Record<string, any>>({});
+const companionBusy = ref(false);
+const companionGoalDraft = ref('');
+
+const companionEnabled = computed(() => Boolean(companion.value?.enabled));
+const companionSnapshot = computed<Record<string, any>>(() => companion.value?.snapshot || {});
+const companionDays = computed(() => Number(companionSnapshot.value.days_known || 1));
+const companionStreak = computed(() => Number(companionSnapshot.value.streak || 1));
+const companionTurns = computed(() => Number(companionSnapshot.value.turns_seen || 0));
+const companionGapText = computed(() => String(companionSnapshot.value.gap_text || ''));
+const companionGapBucket = computed(() => String(companionSnapshot.value.gap_bucket || 'none'));
+const companionLastSession = computed(() => String(companionSnapshot.value.last_session || ''));
+const companionLastSessionAt = computed(() =>
+  String(companionSnapshot.value.last_session_at_text || ''),
+);
+const companionActiveGoals = computed<Array<Record<string, any>>>(() => {
+  const active = companion.value?.goals?.active;
+  return Array.isArray(active) ? active : [];
+});
+const companionArchiveGoals = computed<Array<Record<string, any>>>(() => {
+  const archive = companion.value?.goals?.archive;
+  return Array.isArray(archive) ? archive : [];
+});
+const companionGoalPlaceholder = computed(() =>
+  companionActiveGoals.value.length >= 3
+    ? '她手里还有 3 件事没做完'
+    : '+ 给她定个小目标…（最多 40 字，最多 3 个进行中）',
+);
+
+function latestProgress(goal: Record<string, any>): string {
+  const list = Array.isArray(goal?.progress) ? goal.progress : [];
+  const last = list[list.length - 1];
+  return last && last.note ? String(last.note) : '';
+}
+
 const RULE_TABS: Array<{ value: '' | 'shadow' | 'active' | 'retired'; label: string }> = [
   { value: '', label: '全部' },
   { value: 'shadow', label: '待审阅' },
@@ -490,6 +671,7 @@ async function loadGrowth(options: { silent?: boolean } = {}) {
       applySettings(res.settings);
       snapshot.value = res.snapshot || {};
       await loadRulesAndDrafts();
+      await loadCompanion();
     } else {
       errorMsg.value = res?.msg || '加载成长设置失败';
     }
@@ -754,6 +936,108 @@ async function exportSnapshot() {
     errorMsg.value = '导出快照失败';
   } finally {
     saving.value = false;
+  }
+}
+
+async function loadCompanion() {
+  const api = (window as any).pywebview?.api;
+  if (!api?.companion_status) return;
+  try {
+    const res = await api.companion_status();
+    if (res?.ok) companion.value = res;
+  } catch {
+    // 旁路读取失败不影响成长页其它区域
+  }
+}
+
+function applyCompanion(res: any) {
+  if (res?.ok) companion.value = res;
+}
+
+async function toggleCompanion() {
+  const api = (window as any).pywebview?.api;
+  if (!api?.companion_set_enabled || companionBusy.value) return;
+  companionBusy.value = true;
+  errorMsg.value = '';
+  try {
+    const res = await api.companion_set_enabled(!companionEnabled.value);
+    if (res?.ok) {
+      applyCompanion(res);
+      showTip(companionEnabled.value ? '已开启她的小日子' : '已关闭她的小日子');
+    } else {
+      errorMsg.value = res?.msg || '保存开关失败';
+    }
+  } catch {
+    errorMsg.value = '保存开关失败';
+  } finally {
+    companionBusy.value = false;
+  }
+}
+
+async function addCompanionGoal() {
+  const text = companionGoalDraft.value.trim();
+  if (!text || companionBusy.value) return;
+  const api = (window as any).pywebview?.api;
+  if (!api?.companion_add_goal) return;
+  companionBusy.value = true;
+  errorMsg.value = '';
+  try {
+    const res = await api.companion_add_goal(text);
+    if (res?.ok) {
+      applyCompanion(res);
+      companionGoalDraft.value = '';
+      showTip('已记下她的小目标');
+    } else {
+      errorMsg.value = res?.msg || '添加失败';
+    }
+  } catch {
+    errorMsg.value = '添加失败';
+  } finally {
+    companionBusy.value = false;
+  }
+}
+
+async function companionGoalAction(goalId: string, action: 'complete' | 'drop' | 'delete') {
+  if (companionBusy.value) return;
+  const api = (window as any).pywebview?.api;
+  if (!api?.companion_goal_action) return;
+  if (action === 'delete' && !window.confirm('删除这个小目标？')) return;
+  companionBusy.value = true;
+  errorMsg.value = '';
+  try {
+    const res = await api.companion_goal_action(goalId, action);
+    if (res?.ok) {
+      applyCompanion(res);
+      showTip(action === 'complete' ? '她完成了这个小目标' : '已删除');
+    } else {
+      errorMsg.value = res?.msg || '操作失败';
+    }
+  } catch {
+    errorMsg.value = '操作失败';
+  } finally {
+    companionBusy.value = false;
+  }
+}
+
+async function clearCompanion() {
+  if (companionBusy.value) return;
+  const api = (window as any).pywebview?.api;
+  if (!api?.companion_clear) return;
+  if (!window.confirm('将清空她的小日子（认识天数从今天重新开始），确定吗？')) return;
+  companionBusy.value = true;
+  errorMsg.value = '';
+  try {
+    const res = await api.companion_clear();
+    if (res?.ok) {
+      applyCompanion(res);
+      showTip('已清空她的小日子');
+    } else {
+      errorMsg.value = res?.msg || '清空失败';
+    }
+  } catch {
+    errorMsg.value = '清空失败';
+  } finally {
+    companionBusy.value = false;
   }
 }
 
@@ -1191,6 +1475,94 @@ onUnmounted(() => {
   gap: 6px;
   flex: none;
   flex-wrap: wrap;
+}
+
+/* 她的小日子 */
+.companion-days {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 20px 4px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.companion-days b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.companion-days .sep {
+  color: var(--text-faint);
+}
+
+.companion-list {
+  padding: 4px 16px 2px;
+}
+
+.companion-goal-row {
+  align-items: flex-start;
+}
+
+.companion-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent, var(--green));
+  margin-top: 7px;
+}
+
+.companion-empty {
+  padding: 12px 20px;
+}
+
+.companion-add-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+}
+
+.companion-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.companion-archive {
+  border-top: 1px solid var(--border);
+  padding: 10px 20px 12px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.companion-archive summary {
+  cursor: pointer;
+  color: var(--text-faint);
+}
+
+.companion-archive-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--border);
+}
+
+.companion-archive-row:last-child {
+  border-bottom: 0;
+}
+
+.companion-archive-title {
+  color: var(--text-dim);
+}
+
+.companion-off-hint {
+  padding: 12px 20px;
+  font-size: 12px;
+  color: var(--text-faint);
 }
 
 .rule-meta-tag {

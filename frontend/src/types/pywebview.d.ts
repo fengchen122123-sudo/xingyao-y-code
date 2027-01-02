@@ -2075,12 +2075,22 @@ export interface PyWebViewAPI {
   remove_permission_rule(ruleType: 'command' | 'write' | 'edit', value: string): Promise<any>;
   clear_permission_rules(): Promise<any>;
   get_growth_settings?(): Promise<any>;
+  get_downloadable_plugins?(): Promise<{ ok: boolean; plugins: any[]; msg?: string }>;
+  download_plugin?(name: string): Promise<any>;
+  cancel_plugin_download?(name: string): Promise<any>;
+  uninstall_downloaded_plugin?(name: string): Promise<any>;
   set_growth_settings?(
     enabled?: boolean | null,
     learning_enabled?: boolean | null,
     user_key?: string | null,
     rules_enabled?: boolean | null,
   ): Promise<any>;
+  companion_status?(): Promise<any>;
+  companion_set_enabled?(enabled: boolean): Promise<any>;
+  companion_add_goal?(title: string): Promise<any>;
+  companion_goal_action?(goalId: string, action: 'complete' | 'drop' | 'delete'): Promise<any>;
+  companion_clear?(): Promise<any>;
+  companion_brief?(): Promise<any>;
   reset_growth?(scope?: 'self' | 'user' | 'all'): Promise<any>;
   export_growth_snapshot?(): Promise<any>;
   get_harness_rules?(state?: string): Promise<any>;

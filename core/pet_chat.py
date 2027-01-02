@@ -253,6 +253,33 @@ def _skin_name() -> str:
     return _skin_profile()[0]
 
 
+def _companion_prompt_line() -> str:
+    """「她的小日子」开启时追加一行此刻；关闭或异常返回空串（prompt 与现在一致）。"""
+    try:
+        from core import companion_goals, companion_state
+
+        if not companion_state.is_enabled():
+            return ""
+        snap = companion_state.get_snapshot()
+        parts = [f"认识第 {int(snap.get('days_known') or 1)} 天"]
+        bucket = str(snap.get("gap_bucket") or "none")
+        gap_seconds = float(snap.get("gap_seconds") or 0)
+        if bucket in ("days", "week", "long"):
+            parts.append(f"用户离开了 {max(2, int(gap_seconds // 86400))} 天")
+        elif bucket == "yesterday":
+            parts.append("用户昨天来过")
+        elif bucket == "today":
+            parts.append("用户今天来过")
+        goals = companion_goals.active_goals()
+        if goals:
+            title = str(goals[0].get("title") or "").strip()
+            if title:
+                parts.append(f"你惦记的事：{title}")
+        return "此刻：" + "，".join(parts) + "。"
+    except Exception:
+        return ""
+
+
 def _build_prompt() -> str:
     """组装提示词：只带三项公开事实 + 最近台词，其余全靠约束把输出压成一句话。
 
@@ -274,6 +301,11 @@ def _build_prompt() -> str:
     lines.extend([
         "",
         f"已知：现在是{now.strftime('%H:%M')}（{_time_phrase(now)}），你在的目录叫「{folder}」。",
+    ])
+    companion_line = _companion_prompt_line()
+    if companion_line:
+        lines.append(companion_line)
+    lines.extend([
         "",
         "要求：",
         "- 只输出一句话，8~20 个汉字；",

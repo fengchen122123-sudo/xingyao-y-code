@@ -1970,6 +1970,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         self._cloud_relay_cfg_mtime_ns = None
         self._cloud_relay_cfg_sig = None
         self._cloud_relay_watcher_active = False
+        self._cloud_relay_watcher_started = False
         # 电脑操控事件桥：controller listener 注册标记（进程内建立一次、幂等，
         # 见 _ensure_computer_event_bridge；set_window 与各控制方法都会触发）
         self._computer_event_listener = None
@@ -4385,53 +4386,39 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     def get_initial_state(self) -> Dict[str, Any]:
         logger.info("get_initial_state 入口被调用（前端桥已打通）")
         # 启动后不往聊天流插入任何迁移消息；由前端主窗口在可交互后通过独立提醒认领。
-        # 前端桥已打通：后台惰性启动局域网手机远程控制服务（不阻塞初始化），
-        # 同一线程里紧接着启动局域网 MCP 服务（手机一打开星瑶就能连上手机端
-        # MCP 客户端；MCP 复用 LAN 的配对 token，故必须排在 LAN 之后）。
-        def _startup_lan_and_mcp():
-            try:
-                self._ensure_lan_server()
-            except Exception:
-                logger.debug("局域网远程控制服务启动失败", exc_info=True)
-            self._ensure_mcp_server()
+        # 按需启动：局域网远程控制 / MCP 服务不再在启动时自动拉起，改由「手机访问」
+        # 二维码（get_remote_bind_qr）或局域网协作页首次用到时经 _ensure_lan_server 启动。
+        # 飞书通道仅在已配置（开关打开且凭据齐全）时启动；未配置不建线程。
+        try:
+            from core.feishu.config import load_feishu_config
 
-        try:
-            threading.Thread(
-                target=_startup_lan_and_mcp,
-                daemon=True,
-                name="lan-remote-startup",
-            ).start()
-        except Exception:
-            logger.debug("局域网远程控制服务启动线程创建失败", exc_info=True)
-        try:
-            threading.Thread(
-                target=self._ensure_feishu_service,
-                daemon=True,
-                name="feishu-startup",
-            ).start()
+            if load_feishu_config().configured:
+                threading.Thread(
+                    target=self._ensure_feishu_service,
+                    daemon=True,
+                    name="feishu-startup",
+                ).start()
         except Exception:
             logger.debug("飞书通道服务启动线程创建失败", exc_info=True)
+        # 云中转仅在配置为启用时启动（含配置监听）；关闭时零线程零连接。
         try:
-            self._cloud_relay_watcher_active = True
-            threading.Thread(
-                target=self._ensure_cloud_relay,
-                daemon=True,
-                name="cloud-relay-startup",
-            ).start()
-            threading.Thread(
-                target=self._cloud_relay_watcher_loop,
-                daemon=True,
-                name="cloud-relay-config-watcher",
-            ).start()
+            if bool(config._load().get(config.CLOUD_RELAY_ENABLED_KEY, False)):
+                self._start_cloud_relay_watcher()
         except Exception:
             logger.debug("云中转启动线程创建失败", exc_info=True)
-        # 历史消息媒体清单迁移：一次性、幂等，后台执行不阻塞初始化
+        # 历史消息媒体清单迁移：一次性、幂等；已完成则不再起线程
         try:
-            threading.Thread(
-                target=self._run_media_migration_once,
-                daemon=True,
-                name="media-migration",
-            ).start()
+            from core.media_migration import _MIGRATION_FLAG
+
+            migration_cfg = config._load()
+            if not (
+                isinstance(migration_cfg, dict) and migration_cfg.get(_MIGRATION_FLAG)
+            ):
+                threading.Thread(
+                    target=self._run_media_migration_once,
+                    daemon=True,
+                    name="media-migration",
+                ).start()
         except Exception:
             logger.debug("媒体清单迁移线程创建失败", exc_info=True)
         gui_theme_state = _load_initial_gui_theme_state()
@@ -7099,6 +7086,90 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             logger.exception("set_growth_settings 失败")
             return {"ok": False, "msg": str(e)}
 
+    # ---- 她的小日子（时间感 + 她的小目标） ----
+    def _companion_payload(self) -> Dict[str, Any]:
+        from core import companion_goals, companion_state
+
+        return {
+            "ok": True,
+            "enabled": companion_state.is_enabled(),
+            "snapshot": companion_state.get_snapshot(),
+            "goals": companion_goals.all_goals(),
+        }
+
+    def companion_status(self) -> Dict[str, Any]:
+        try:
+            return self._companion_payload()
+        except Exception as e:  # pragma: no cover - 防御性兜底
+            logger.exception("companion_status 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def companion_set_enabled(self, enabled=True) -> Dict[str, Any]:
+        from core import companion_state
+
+        try:
+            companion_state.set_enabled(bool(enabled))
+            return self._companion_payload()
+        except Exception as e:  # pragma: no cover - 防御性兜底
+            logger.exception("companion_set_enabled 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def companion_add_goal(self, title: str = "") -> Dict[str, Any]:
+        from core import companion_goals, companion_state
+
+        try:
+            if not companion_state.is_enabled():
+                return {"ok": False, "msg": "她的小日子还没打开"}
+            result = companion_goals.add_goal(title)
+            if not result.get("ok"):
+                return {"ok": False, "msg": str(result.get("msg") or "添加失败")}
+            payload = self._companion_payload()
+            payload["goal"] = result.get("goal")
+            return payload
+        except Exception as e:  # pragma: no cover - 防御性兜底
+            logger.exception("companion_add_goal 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def companion_goal_action(self, goal_id: str = "", action: str = "") -> Dict[str, Any]:
+        from core import companion_goals
+
+        try:
+            act = str(action or "").strip().lower()
+            if act == "complete":
+                result = companion_goals.complete_goal(goal_id)
+            elif act == "drop":
+                result = companion_goals.drop_goal(goal_id)
+            elif act == "delete":
+                result = companion_goals.delete_goal(goal_id)
+            else:
+                return {"ok": False, "msg": "未知操作"}
+            if not result.get("ok"):
+                return {"ok": False, "msg": str(result.get("msg") or "操作失败")}
+            return self._companion_payload()
+        except Exception as e:  # pragma: no cover - 防御性兜底
+            logger.exception("companion_goal_action 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def companion_clear(self) -> Dict[str, Any]:
+        from core import companion_goals, companion_state
+
+        try:
+            companion_goals.clear_goals()
+            companion_state.clear()
+            return self._companion_payload()
+        except Exception as e:  # pragma: no cover - 防御性兜底
+            logger.exception("companion_clear 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def companion_brief(self) -> Dict[str, Any]:
+        try:
+            from core.companion_prompt import build_brief_line
+
+            return {"ok": True, "line": build_brief_line()}
+        except Exception as e:  # pragma: no cover - 防御性兜底
+            logger.exception("companion_brief 失败")
+            return {"ok": False, "msg": str(e), "line": ""}
+
     def get_harness_rules(self, state: str = "") -> Dict[str, Any]:
         """返回 Harness 规则列表与各状态计数（只读，空库零副作用）。"""
         from core.harness_rules import store as rule_store
@@ -8577,6 +8648,30 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 return
             self._sync_cloud_relay_from_disk()
 
+    def _start_cloud_relay_watcher(self) -> None:
+        """按需启动云中转连接与配置监听（幂等）。"""
+        self._cloud_relay_watcher_active = True
+        try:
+            threading.Thread(
+                target=self._ensure_cloud_relay,
+                daemon=True,
+                name="cloud-relay-startup",
+            ).start()
+        except Exception:
+            logger.debug("云中转连接线程创建失败", exc_info=True)
+        if getattr(self, "_cloud_relay_watcher_started", False):
+            return
+        self._cloud_relay_watcher_started = True
+        try:
+            threading.Thread(
+                target=self._cloud_relay_watcher_loop,
+                daemon=True,
+                name="cloud-relay-config-watcher",
+            ).start()
+        except Exception:
+            self._cloud_relay_watcher_started = False
+            logger.debug("云中转配置监听线程创建失败", exc_info=True)
+
     def _ensure_cloud_relay(self):
         if getattr(self, "_cloud_relay_service", None) is not None:
             return self._cloud_relay_service
@@ -8652,7 +8747,10 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 config._load().get(config.CLOUD_RELAY_TOKEN_KEY) or ""
             ).strip():
                 return self.get_cloud_relay_settings()
-            self._ensure_cloud_relay()
+            if bool(payload.get("enabled")):
+                self._start_cloud_relay_watcher()
+            else:
+                self._ensure_cloud_relay()
             return self.get_cloud_relay_settings()
         except Exception as error:
             logger.exception("保存云中转设置失败")
@@ -10082,8 +10180,25 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                 logger.info("星流工作流启动恢复：%s 条遗留运行标记为 interrupted", recovered_runs)
         except Exception:
             logger.exception("星流工作流启动恢复失败")
-        self._automation_engine.start()
+        # 按需启动：没有任何自动化任务时不常驻调度线程；保存任务时再启动。
+        try:
+            has_tasks = self._automation_storage.count_tasks() > 0
+        except Exception:
+            has_tasks = True
+        if has_tasks:
+            self._ensure_automation_engine_started()
         self._emit_automation_tasks_changed()
+
+    def _ensure_automation_engine_started(self) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
+        engine = getattr(self, "_automation_engine", None)
+        if engine is None:
+            return
+        try:
+            engine.start()
+        except Exception:
+            logger.exception("星轨自动化引擎启动失败")
 
     def _automation_pending_workdir(self, task_workdir: str, session_name: str) -> str:
         raw = str(task_workdir or "").strip()
@@ -11023,6 +11138,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
             if not existing_id and self._automation_storage.count_tasks() >= MAX_TASKS:
                 return {"ok": False, "errors": [f"星轨自动化任务最多 {MAX_TASKS} 个，请先删除部分任务"]}
             task_id = self._automation_storage.save_task(raw)
+            self._ensure_automation_engine_started()
             self._emit_automation_tasks_changed()
             self._automation_engine.notify_changed()
             return {"ok": True, "id": task_id}
@@ -11043,6 +11159,8 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
     def set_automation_task_enabled(self, task_id: str, enabled: bool) -> Dict[str, Any]:
         try:
             updated = self._automation_storage.set_enabled(str(task_id or ""), bool(enabled))
+            if enabled:
+                self._ensure_automation_engine_started()
             self._emit_automation_tasks_changed()
             self._automation_engine.notify_changed()
             return {"ok": bool(updated), "msg": "" if updated else "任务不存在"}
@@ -14072,6 +14190,7 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
                         api_key=active.get("api_key", ""),
                         api_base=active.get("base_url", ""),
                         is_gui=True,
+                        companion_turn=False,
                     )
                     self._recalc_token_usage(session_name)
                     if self._is_current_ui_session(session_name):
@@ -14203,6 +14322,64 @@ class ApiBridge(GitBridgeMixin, BrowserBridgeMixin, SnipBridgeMixin, PetBridgeMi
         except Exception:
             logger.exception("get_plugins 失败")
             return []
+
+    # ---- 按需下载插件（不在安装包内，用户点下载后装到用户插件目录） ----
+    def _on_plugin_download_event(self, payload: dict) -> None:
+        try:
+            self.emit_event("plugin_download_progress", payload)
+        except Exception:
+            logger.debug("转发插件下载进度事件失败", exc_info=True)
+
+    def get_downloadable_plugins(self) -> Dict[str, Any]:
+        try:
+            from core import plugin_catalog
+
+            return {"ok": True, "plugins": plugin_catalog.list_downloadable_plugins()}
+        except Exception as e:
+            logger.exception("get_downloadable_plugins 失败")
+            return {"ok": False, "plugins": [], "msg": str(e)}
+
+    def download_plugin(self, name: str) -> Dict[str, Any]:
+        try:
+            from core import plugin_catalog
+
+            spec = plugin_catalog.get_spec(name)
+            if spec is None:
+                return {"ok": False, "msg": "该插件不支持按需下载"}
+            started = plugin_catalog.start_download(
+                spec.name, on_event=self._on_plugin_download_event
+            )
+            status = plugin_catalog.get_plugin_status(spec.name)
+            if not started and not status.get("downloading"):
+                return {"ok": False, "msg": "插件正在下载中", "plugin": status}
+            return {"ok": True, "plugin": status}
+        except Exception as e:
+            logger.exception("download_plugin 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def cancel_plugin_download(self, name: str) -> Dict[str, Any]:
+        try:
+            from core import plugin_catalog
+
+            plugin_catalog.cancel_download(name)
+            return {"ok": True, "plugin": plugin_catalog.get_plugin_status(name)}
+        except Exception as e:
+            logger.exception("cancel_plugin_download 失败")
+            return {"ok": False, "msg": str(e)}
+
+    def uninstall_downloaded_plugin(self, name: str) -> Dict[str, Any]:
+        try:
+            from core import plugin_catalog
+
+            ok, msg = plugin_catalog.uninstall(name)
+            return {
+                "ok": ok,
+                "msg": msg,
+                "plugin": plugin_catalog.get_plugin_status(name),
+            }
+        except Exception as e:
+            logger.exception("uninstall_downloaded_plugin 失败")
+            return {"ok": False, "msg": str(e)}
 
     def toggle_plugin(self, name: str, enabled: bool) -> Dict[str, Any]:
         try:

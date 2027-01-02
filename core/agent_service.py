@@ -12,6 +12,7 @@ from core.injection_markers import (
     BG_SUMMARY_PREFIX as _BG_SUMMARY_PREFIX,
 )
 from core.injection_markers import (
+    COMPANION_NOW_PREFIX,
     DYNAMIC_CONTEXT_PREFIX,
     REF_SESSIONS_PREFIX,
     TIME_NOTE_PREFIX,
@@ -511,6 +512,12 @@ def strip_context_suffix(content):
     changed = True
     while changed:
         changed = False
+        marker = "\n\n" + COMPANION_NOW_PREFIX
+        idx = text.rfind(marker)
+        if idx != -1:
+            text = text[:idx]
+            changed = True
+            continue
         marker = "\n\n" + TIME_NOTE_PREFIX
         idx = text.rfind(marker)
         if idx != -1:
@@ -997,6 +1004,7 @@ def prepare_turn_messages(
     is_gui: bool = False,
     turn_source: str = "local",
     referenced_sessions: Optional[list] = None,
+    companion_turn: bool = True,
 ) -> list:
     from core.llm import estimate_tokens, session_token_usage, token_usage_lock
 
@@ -1201,7 +1209,10 @@ def prepare_turn_messages(
 
     time_note = "\n\n".join(
         build_default_injection_registry(
-            runtime_provider=lambda: runtime
+            runtime_provider=lambda: runtime,
+            session_name=(
+                session_name if (companion_turn and not is_secretary_turn) else None
+            ),
         ).build_per_request_reminders()
     )
     try:

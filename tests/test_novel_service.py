@@ -219,7 +219,7 @@ def test_init_without_bundled_and_upstream_degrades_gracefully(tmp_path, monkeyp
 def _load_plugin_module():
     plugin_path = (
         Path(__file__).resolve().parent.parent
-        / "plugins" / "novel_workspace" / "plugin.py"
+        / "plugin_packages" / "novel_workspace" / "plugin.py"
     )
     spec = importlib.util.spec_from_file_location("novel_workspace_plugin_test", plugin_path)
     module = importlib.util.module_from_spec(spec)

@@ -77,6 +77,27 @@
             <span>{{ card.label }}</span>
           </button>
         </div>
+        <button
+          v-if="pickerMoreCards.length"
+          type="button"
+          class="tp-more-toggle"
+          data-test="picker-more-toggle"
+          :aria-expanded="pickerShowMore ? 'true' : 'false'"
+          @click="pickerShowMore = !pickerShowMore"
+        >{{ pickerShowMore ? '收起' : `更多（${pickerMoreCards.length}）` }}</button>
+        <div v-if="pickerShowMore" class="tp-cards tp-cards-more" data-test="picker-more-cards">
+          <button
+            v-for="card in pickerMoreCards"
+            :key="card.id"
+            class="tp-card"
+            :data-test="'picker-card-' + card.id"
+            :title="card.label"
+            @click="store.openRightPanelTab(card.id)"
+          >
+            <AppIcon :name="card.icon" :size="15" :stroke-width="2" />
+            <span>{{ card.label }}</span>
+          </button>
+        </div>
       </div>
 
       <template v-else>
@@ -490,18 +511,23 @@ function isActiveTab(tab: RightPanelTabId) {
   return visualTab.value === tab;
 }
 
-const pickerCards = computed<Array<{ id: RightPanelTabId; label: string; icon: string }>>(() => {
-  const cards: Array<{ id: RightPanelTabId; label: string; icon: string }> = [
+const pickerShowMore = ref(false);
+const pickerCards = computed<Array<{ id: RightPanelTabId; label: string; icon: string }>>(() => [
     { id: 'files', label: '文件', icon: 'folder' },
     { id: 'git', label: 'Git', icon: 'git-branch' },
     { id: 'doc', label: '文档', icon: 'file' },
     { id: 'browser', label: '星眼 · 浏览器', icon: 'globe' },
+]);
+const pickerMoreCards = computed<Array<{ id: RightPanelTabId; label: string; icon: string }>>(() => {
+  const cards: Array<{ id: RightPanelTabId; label: string; icon: string }> = [
     { id: 'tasks', label: '星港 · 后台任务', icon: 'square-terminal' },
     { id: 'subagent', label: '星舰 · 子代理', icon: 'blocks' },
-    { id: 'novel', label: '小说', icon: 'file' }
+    { id: 'novel', label: '小说', icon: 'file' },
   ];
-  if (store.systemSettings.subagent_enabled) return cards;
-  return cards.filter(card => card.id !== 'subagent');
+  return store.systemSettings.subagent_enabled ? cards : cards.filter(card => card.id !== 'subagent');
+});
+watch(() => visualPicker.value, (open) => {
+  if (open) pickerShowMore.value = false;
 });
 
 const PANE_LABELS: Record<RightPanelTabId, string> = {
@@ -975,6 +1001,17 @@ onUnmounted(() => {
   background: var(--accent-soft);
   color: var(--accent);
 }
+.tp-more-toggle {
+  margin-top: 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  cursor: pointer;
+  padding: 4px 8px;
+}
+.tp-more-toggle:hover { color: var(--text); }
+.tp-cards-more { margin-top: 10px; }
 
 #right-content {
   flex: 1;

@@ -202,6 +202,11 @@ it('中性入口展开面板：无页签先显示选择页卡片，点卡片开�
   await nextTick();
   expect(wrapper.find('[data-test="tab-picker"]').exists()).toBe(true);
   expect(wrapper.findAll('.tp-card').map(c => c.text().trim()))
+    .toEqual(['文件', 'Git', '文档', '星眼 · 浏览器']);
+
+  await wrapper.find('[data-test="picker-more-toggle"]').trigger('click');
+  await nextTick();
+  expect(wrapper.findAll('.tp-card').map(c => c.text().trim()))
     .toEqual(['文件', 'Git', '文档', '星眼 · 浏览器', '星港 · 后台任务', '星舰 · 子代理', '小说']);
 
   await wrapper.find('[data-test="picker-card-files"]').trigger('click');
@@ -256,6 +261,8 @@ it('小说卡片开出小说页签并挂载 NovelPane', async () => {
   const wrapper = mount(RightPanel, { global: { stubs: { NovelPane: true } } });
 
   store.toggleRightPanel();
+  await nextTick();
+  await wrapper.find('[data-test="picker-more-toggle"]').trigger('click');
   await nextTick();
   await wrapper.find('[data-test="picker-card-novel"]').trigger('click');
   await nextTick();
@@ -771,6 +778,8 @@ it('子代理开关关闭：选择页不出子代理卡片，重新打开即恢�
   const wrapper = mount(RightPanel, { global: { plugins: [pinia] } });
 
   store.showRightPanelPicker();
+  await nextTick();
+  await wrapper.find('[data-test="picker-more-toggle"]').trigger('click');
   await nextTick();
   expect(wrapper.find('[data-test="picker-card-subagent"]').exists()).toBe(true);
 

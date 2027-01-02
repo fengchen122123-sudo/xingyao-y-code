@@ -365,7 +365,19 @@ def sync_builtin_skills():
         _sync_builtin_skills_impl()
 
 
-_BUILTIN_SKILLS_DEFAULT_DISABLED = {"tokenrhythm-image", "tokenrhythm-account", "tokenrhythm-image-api"}
+_BUILTIN_SKILLS_DEFAULT_DISABLED = {
+    "tokenrhythm-image",
+    "tokenrhythm-account",
+    "tokenrhythm-image-api",
+    # 非日常向内置技能：随安装包携带，但默认不激活（用户可在技能页手动开启）
+    "baoyu-article-illustrator",
+    "baoyu-cover-image",
+    "baoyu-markdown-to-html",
+    "baoyu-post-to-wechat",
+    "baoyu-xhs-images",
+    "explainer-video",
+    "gzh-design",
+}
 
 def _sync_builtin_skills_impl():
     src = _builtin_skills_dir()

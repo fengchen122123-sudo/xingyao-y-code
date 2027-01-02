@@ -86,16 +86,6 @@ describe('SettingsPage', () => {
     await wrapper.get('[data-test="token-statistics-nav"]').trigger('click');
 
     expect(wrapper.find('.model-settings-card').exists()).toBe(false);
-    expect(wrapper.find('[data-test="token-statistics-page"]').exists()).toBe(true);
-  });
-
-  it('switches to the legacy token statistics view', async () => {
-    const store = useAppStore();
-    vi.spyOn(store, 'loadTokenStatistics').mockResolvedValue(null);
-    const wrapper = mount(SettingsPage);
-
-    await wrapper.get('[data-test="token-statistics-legacy-nav"]').trigger('click');
-
     expect(wrapper.find('[data-test="token-statistics-page-legacy"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="token-statistics-page"]').exists()).toBe(false);
   });

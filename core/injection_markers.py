@@ -8,12 +8,14 @@ ZERO_WIDTH = "\u200b"
 # 4 个保留标记（值必须与各使用处逐字一致；本文件是唯一来源）
 DYNAMIC_CONTEXT_PREFIX = "【当前运行上下文】"
 TIME_NOTE_PREFIX = "【当前时间】"
+COMPANION_NOW_PREFIX = "【此刻】"
 BG_SUMMARY_PREFIX = "📦 后台子代理任务结果汇总"
 REF_SESSIONS_PREFIX = "【引用的对话记录】"
 
 RESERVED_MARKERS: tuple[str, ...] = (
     DYNAMIC_CONTEXT_PREFIX,
     TIME_NOTE_PREFIX,
+    COMPANION_NOW_PREFIX,
     BG_SUMMARY_PREFIX,
     REF_SESSIONS_PREFIX,
 )

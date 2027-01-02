@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, expect, it, vi } from 'vitest';
 import KimiEmptyState from './KimiEmptyState.vue';
@@ -435,4 +435,37 @@ it.each(['local', 'remote'])('%s 引入新目录后首条消息归入选中的�
   } finally {
     delete (window as any).pywebview;
   }
+
+});
+
+it('空白新会话页问候标题下渲染她的小日子一行', async () => {
+  const companion_brief = vi.fn(async () => ({
+    ok: true,
+    line: '认识第 12 天 · 你离开了 2 天 · 她在惦记：搞懂 auth 模块的重试逻辑',
+  }));
+  (window as any).pywebview = { api: { companion_brief } };
+
+  const wrapper = mount(KimiEmptyState);
+  await flushPromises();
+
+  const line = wrapper.get('[data-test="empty-companion-line"]');
+  expect(line.text()).toContain('认识第 12 天');
+  expect(companion_brief).toHaveBeenCalled();
+
+  delete (window as any).pywebview;
+  wrapper.unmount();
+});
+
+it('companion_brief 返回空行时不渲染那一行', async () => {
+  (window as any).pywebview = {
+    api: { companion_brief: vi.fn(async () => ({ ok: true, line: '' })) },
+  };
+
+  const wrapper = mount(KimiEmptyState);
+  await flushPromises();
+
+  expect(wrapper.find('[data-test="empty-companion-line"]').exists()).toBe(false);
+
+  delete (window as any).pywebview;
+  wrapper.unmount();
 });

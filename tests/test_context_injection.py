@@ -5,6 +5,7 @@ import pytest
 
 from core.context_injection import (
     INJECTION_SOURCES,
+    SOURCE_COMPANION_NOW,
     SOURCE_COMPUTER_CONTROL_SECTION,
     SOURCE_CONTEXT_PREFIX,
     SOURCE_FILE_REFERENCE,
@@ -27,6 +28,7 @@ _EXPECTED_CLASSIFICATION = {
     SOURCE_FILE_REFERENCE: (Persistence.PER_REQUEST, Channel.USER_REMINDER),
     SOURCE_COMPUTER_CONTROL_SECTION: (Persistence.PERSISTED, Channel.SYSTEM),
     SOURCE_WORKSPACE_CORRECTIONS: (Persistence.PERSISTED, Channel.SYSTEM),
+    SOURCE_COMPANION_NOW: (Persistence.PER_REQUEST, Channel.USER_REMINDER),
 }
 
 _STABLE_PROMPT_GOLDEN_SHA256 = (
@@ -121,11 +123,11 @@ def test_persisted_sources_filters_by_persistence_only():
     assert registry.build_persisted_sections() == []
 
 
-def test_default_registry_registers_seven_points_in_spec_order():
+def test_default_registry_registers_eight_points_in_spec_order():
     registry = build_default_injection_registry()
 
     assert [spec.source for spec in registry.specs()] == list(INJECTION_SOURCES)
-    assert len(INJECTION_SOURCES) == 7
+    assert len(INJECTION_SOURCES) == 8
 
 
 def test_default_registry_classification_matches_spec_table():
@@ -155,7 +157,7 @@ def test_factory_returns_fresh_registry_per_call():
     assert first is not second
     with pytest.raises(ValueError):
         first.register(first.specs()[0])
-    assert len(second.specs()) == 7
+    assert len(second.specs()) == 8
 
 
 def test_default_registry_unbound_queries_do_not_fabricate_text():
@@ -297,7 +299,7 @@ def test_compression_uses_persisted_sources_and_locates_dynamic_block():
     assert _persisted_context_anchor_index([]) is None
 
 
-def test_seven_injection_points_byte_comparison(monkeypatch):
+def test_eight_injection_points_byte_comparison(monkeypatch):
     import core.agent_service as agent_service
     import core.context_builder as context_builder
 
@@ -321,6 +323,7 @@ def test_seven_injection_points_byte_comparison(monkeypatch):
     assert by_source[SOURCE_FILE_REFERENCE].section_builder() == ""
     assert by_source[SOURCE_COMPUTER_CONTROL_SECTION].section_builder() == ""
     assert by_source[SOURCE_WORKSPACE_CORRECTIONS].section_builder() == "【纠正】块"
+    assert by_source[SOURCE_COMPANION_NOW].section_builder() == ""
 
     assert context_builder.build_dynamic_prompt(runtime) == (
         context_builder._build_runtime_context_block(runtime)

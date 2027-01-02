@@ -59,7 +59,7 @@ dir dist
 venv\Scripts\python build_release.py
 ```
 
-该脚本会依次完成：前端构建 → 按需组件包构建 → `prompts.bin` 生成 → 核心双主程序编译（PyInstaller `onedir`）→ 洁净度校验 → Inno Setup 向导位图绘制 → Inno Setup 编译 CLI 独立安装包（`XingYaoCode-CLI-{版本}.exe`）→ Inno Setup 编译主安装包（`XingYaoCode-{版本}.exe`）→ 发布分卷与 SHA256 生成 → 产物校验，并打印每一步的中文进度（✅ 成功 / ❌ 失败）。
+该脚本会依次完成：前端构建 → 按需组件包与插件包构建 → `prompts.bin` 生成 → 核心双主程序编译（PyInstaller `onedir`）→ 洁净度校验 → Inno Setup 向导位图绘制 → Inno Setup 编译 CLI 独立安装包（`XingYaoCode-CLI-{版本}.exe`）→ Inno Setup 编译主安装包（`XingYaoCode-{版本}.exe`）→ 发布分卷与 SHA256 生成 → 产物校验，并打印每一步的中文进度（✅ 成功 / ❌ 失败）。
 
 > 与旧版 PyInstaller + tkinter 自解压安装器相比，Inno Setup 6 使用 `lzma2/max` 固实压缩，安装包体积更小（约 44MB，无需再对超过 95MB 做分卷），自带高 DPI 自适应界面与标准卸载引擎，并在安装/卸载前自动关闭运行中的 `XingYaoCode-Desktop` / `xingyaocode` / `Y-code` / `ycode` 进程。
 

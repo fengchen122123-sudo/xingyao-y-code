@@ -1023,6 +1023,8 @@ export const useAppStore = defineStore('app', {
     // 内置 MCP 预设（Exa / Tavily / 腾讯元宝）：随版本内置，需 Key 的服务启用时提示注册获取
     mcpBuiltins: [] as McpBuiltinInfo[],
     plugins: [] as PluginInfo[],
+    // 按需下载插件的实时进度（事件 plugin_download_progress 驱动，键为插件名）
+    pluginDownloads: {} as Record<string, any>,
     // 斜杠命令清单（后端注册表只读投影）：输入框 "/" 补全的候选源之一。
     // 默认空数组：接口不可用/加载失败时补全面板退化为「技能 + MCP」两路，不报错
     slashCommands: [] as SlashCommandInfo[],
@@ -6769,6 +6771,18 @@ navItems: [] as Array<{ id: number; preview: string }>,
         this.searchComponent = next;
         if (next.stage === 'done' || next.stage === 'error') {
           void this.refreshSearchComponentStatus();
+        }
+        return;
+      }
+      if (type === 'plugin_download_progress') {
+        const name = String(data.name || '');
+        if (!name) return;
+        this.pluginDownloads = {
+          ...this.pluginDownloads,
+          [name]: { ...(this.pluginDownloads[name] || {}), ...data },
+        };
+        if (data.stage === 'done' || data.stage === 'error' || data.stage === 'cancelled') {
+          void this.refreshPlugins();
         }
         return;
       }

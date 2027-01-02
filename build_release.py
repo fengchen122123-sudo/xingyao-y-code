@@ -401,6 +401,54 @@ def step0e_build_search_component(project_dir):
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def step0f_build_plugin_packages(project_dir):
+    """产出按需下载插件包 (dist/plugin-<name-with-dash>-<version>.zip)。
+
+    源目录 plugin_packages/<name>/ 不随安装包打包（ycode.spec 只收 plugins/），
+    下载地址由客户端 core/plugin_catalog.py 从同 Release 资产里按 asset_hint
+    「plugin-<name-with-dash>」查找；缺包时客户端点下载会报「未找到插件下载源」。
+    """
+    print("\n[步骤 0f/5] 正在产出按需下载插件包 (dist/plugin-*-*.zip)...")
+    src_root = os.path.join(project_dir, "plugin_packages")
+    if not os.path.isdir(src_root):
+        print("ℹ 未找到 plugin_packages/，跳过按需插件包产出。")
+        return []
+    dist_dir = os.path.join(project_dir, "dist")
+    os.makedirs(dist_dir, exist_ok=True)
+    produced = []
+    for name in sorted(os.listdir(src_root)):
+        plugin_dir = os.path.join(src_root, name)
+        meta_path = os.path.join(plugin_dir, "plugin.json")
+        if not os.path.isfile(meta_path):
+            continue
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                version = str(json.load(f).get("version") or "bundled")
+        except Exception:
+            version = "bundled"
+        prefix = "plugin-" + name.replace("_", "-")
+        zip_path = os.path.join(dist_dir, f"{prefix}-{version}.zip")
+        for old in glob.glob(os.path.join(dist_dir, f"{prefix}-*.zip")):
+            if os.path.abspath(old) != os.path.abspath(zip_path):
+                os.remove(old)
+        count = 0
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+            for root, dirs, files in os.walk(plugin_dir):
+                dirs[:] = [d for d in dirs if d != "__pycache__"]
+                for fname in files:
+                    if fname.endswith(".pyc"):
+                        continue
+                    src = os.path.join(root, fname)
+                    arcname = os.path.relpath(src, plugin_dir).replace(os.sep, "/")
+                    zf.write(src, arcname)
+                    count += 1
+        digest = sha256_file(zip_path)
+        print(f"✔ 插件包产出完成: {os.path.basename(zip_path)} ({count} 个文件, "
+              f"{format_size_mb(zip_path)})  SHA256: {digest[:16]}...")
+        produced.append(zip_path)
+    return produced
+
+
 def _load_prompt_pack_module(project_dir):
     """按文件路径加载 packaging/prompt_pack.py。
 
@@ -1075,10 +1123,16 @@ def component_digest_line(archive_name, digest):
     return COMPONENT_DIGEST_LINE.format(name=archive_name, digest=digest)
 
 
+# 随主安装包一起上传 Gitee Release 的「按需下载包」：前三项是 core/components.py 的
+# 按需组件（设置页点下载），最后一项是 core/plugin_catalog.py 的按需下载插件。
+# 客户端都按资产名里的前缀（prefix）在 Release 附件里找下载源，并在发布说明的
+# 「组件包校验」里按 `<资产名>  SHA256=<hex>` 行做完整性校验——漏传或改名会让
+# 客户端点下载报「未找到下载源」。
 RELEASE_COMPONENTS = (
     ("playwright-component", "浏览器操控组件包", 25),
     ("ffmpeg-component", "视频转换组件包", 97),
     ("search-component", "网页搜索组件包", 18),
+    ("plugin-novel-workspace", "小说工作台插件包（按需下载）", 1),
 )
 
 
@@ -1276,6 +1330,7 @@ def build():
         step0b_build_playwright_component(project_dir)
         step0d_build_ffmpeg_component(project_dir)
         step0e_build_search_component(project_dir)
+        step0f_build_plugin_packages(project_dir)
         print("ℹ 已指定 --component-only，跳过其它所有构建步骤。")
         return
 
@@ -1310,6 +1365,7 @@ def build():
         step0b_build_playwright_component(project_dir)
         step0d_build_ffmpeg_component(project_dir)
         step0e_build_search_component(project_dir)
+        step0f_build_plugin_packages(project_dir)
         # 系统提示词混淆容器：必须在 step1（pyinstaller）之前产出——spec 只带
         # packaging/prompts.bin，安装包里已没有明文 system_prompt*.md。
         step0c_build_prompt_pack(project_dir)

@@ -201,4 +201,58 @@ describe('GrowthSettings', () => {
     await flushPromises();
     expect(api.trigger_self_evolution).toHaveBeenCalledTimes(1);
   });
+
+  it('渲染她的小日子卡片：默认关闭、开启后可添加与完成小目标', async () => {
+    let companion: any = {
+      ok: true,
+      enabled: false,
+      snapshot: { days_known: 1, streak: 1, turns_seen: 0, gap_bucket: 'none' },
+      goals: { active: [], archive: [] },
+    };
+    const api: any = mockApi({
+      companion_status: vi.fn(async () => companion),
+      companion_set_enabled: vi.fn(async (enabled: boolean) => {
+        companion = { ...companion, enabled };
+        return companion;
+      }),
+      companion_add_goal: vi.fn(async (title: string) => {
+        companion = {
+          ...companion,
+          goals: {
+            ...companion.goals,
+            active: [{ id: 'g1', title, why: '', next_step: '', progress: [] }],
+          },
+        };
+        return companion;
+      }),
+      companion_goal_action: vi.fn(async () => {
+        companion = { ...companion, goals: { ...companion.goals, active: [] } };
+        return companion;
+      }),
+      companion_clear: vi.fn(async () => companion),
+    });
+    const wrapper = mount(GrowthSettings);
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="companion-state-pill"]').text()).toBe('已关闭');
+    expect(wrapper.get('[data-test="companion-off-hint"]').text()).toContain('未启用');
+    expect(wrapper.find('[data-test="companion-goals-list"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="companion-enabled-toggle"]').trigger('click');
+    await flushPromises();
+    expect(api.companion_set_enabled).toHaveBeenCalledWith(true);
+    expect(wrapper.get('[data-test="companion-state-pill"]').text()).toBe('已启用');
+    expect(wrapper.get('[data-test="companion-goals-empty"]').text()).toContain('还没有自己的小目标');
+
+    await wrapper.get('[data-test="companion-goal-input"]').setValue('整理常用调试命令速查');
+    await wrapper.get('[data-test="companion-goal-add"]').trigger('click');
+    await flushPromises();
+    expect(api.companion_add_goal).toHaveBeenCalledWith('整理常用调试命令速查');
+    expect(wrapper.get('[data-test="companion-goal-row-g1"]').text()).toContain('整理常用调试命令速查');
+
+    await wrapper.get('[data-test="companion-goal-done-g1"]').trigger('click');
+    await flushPromises();
+    expect(api.companion_goal_action).toHaveBeenCalledWith('g1', 'complete');
+    expect(wrapper.find('[data-test="companion-goals-empty"]').exists()).toBe(true);
+  });
 });

@@ -5,31 +5,27 @@
         <button class="back-workspace" data-test="back-workspace-btn" @click="attemptCloseSettings"><AppIcon name="arrow-left" :size="14" /> 返回工作区</button>
       </div>
       <div class="settings-nav-scroll" data-test="settings-nav-scroll">
-        <div class="nav-section nav-section--first">核心配置</div>
+        <div class="nav-section nav-section--first">基础</div>
         <button data-test="system-settings-nav" class="nav-item" :class="{ active: activeSection === 'system' }" @click="activeSection = 'system'"><span class="nav-ico"><AppIcon name="settings" :size="14" /></span>系统设置</button>
         <button class="nav-item" :class="{ active: activeSection === 'models' }" @click="activeSection = 'models'"><span class="nav-ico"><AppIcon name="file" :size="14" /></span>模型配置</button>
         <button data-test="permission-nav" class="nav-item" :class="{ active: activeSection === 'permissions' }" @click="activeSection = 'permissions'"><span class="nav-ico"><AppIcon name="shield" :size="14" /></span>权限管理</button>
-        <button data-test="hooks-nav" class="nav-item" :class="{ active: activeSection === 'hooks' }" @click="activeSection = 'hooks'"><span class="nav-ico"><AppIcon name="zap" :size="14" /></span>钩子 Hooks</button>
 
-        <div class="nav-section">外观与个性</div>
+        <div class="nav-section">星瑶</div>
         <button data-test="appearance-nav" class="nav-item" :class="{ active: activeSection === 'appearance' }" @click="activeSection = 'appearance'"><span class="nav-ico"><AppIcon name="settings" :size="14" /></span>外观与主题</button>
         <button data-test="persona-nav" class="nav-item" :class="{ active: activeSection === 'persona' }" @click="activeSection = 'persona'"><span class="nav-ico"><AppIcon name="message-square-plus" :size="14" /></span>人设设置</button>
-        <button data-test="pet-nav" class="nav-item" :class="{ active: activeSection === 'pet' }" @click="activeSection = 'pet'"><span class="nav-ico"><AppIcon name="orbit" :size="14" /></span>桌面宠物</button>
-        <button data-test="bg-convert-nav" class="nav-item" :class="{ active: activeSection === 'bg-convert' }" @click="activeSection = 'bg-convert'"><span class="nav-ico"><AppIcon name="play" :size="14" /></span>背景图转换</button>
-
-        <div class="nav-section">记忆与决策</div>
         <button data-test="growth-nav" class="nav-item" :class="{ active: activeSection === 'growth' }" @click="activeSection = 'growth'"><span class="nav-ico"><AppIcon name="brain" :size="14" /></span>记忆与成长</button>
-        <button data-test="decision-nav" class="nav-item" :class="{ active: activeSection === 'decision' }" @click="activeSection = 'decision'"><span class="nav-ico"><AppIcon name="brain" :size="14" /></span>决策模型（JEV）</button>
+        <button data-test="pet-nav" class="nav-item" :class="{ active: activeSection === 'pet' }" @click="activeSection = 'pet'"><span class="nav-ico"><AppIcon name="orbit" :size="14" /></span>桌面宠物</button>
 
-        <div class="nav-section">集成与数据</div>
+        <div class="nav-section">数据与集成</div>
         <button data-test="feishu-nav" class="nav-item" :class="{ active: activeSection === 'feishu' }" @click="activeSection = 'feishu'"><span class="nav-ico"><AppIcon name="message-square-plus" :size="14" /></span>飞书集成</button>
-        <button data-test="cloud-relay-nav" class="nav-item" :class="{ active: activeSection === 'cloud-relay' }" @click="activeSection = 'cloud-relay'"><span class="nav-ico"><AppIcon name="message-square-plus" :size="14" /></span>云中转</button>
-        <button data-test="lan-peers-nav" class="nav-item" :class="{ active: activeSection === 'lan-peers' }" @click="activeSection = 'lan-peers'"><span class="nav-ico"><AppIcon name="layers" :size="14" /></span>局域网协作</button>
+        <button data-test="remote-access-nav" class="nav-item" :class="{ active: activeSection === 'remote-access' }" @click="openRemoteAccess()"><span class="nav-ico"><AppIcon name="layers" :size="14" /></span>远程访问</button>
         <button data-test="session-archive-nav" class="nav-item" :class="{ active: activeSection === 'session-archive' }" @click="activeSection = 'session-archive'"><span class="nav-ico"><AppIcon name="box" :size="14" /></span>会话归档</button>
         <button data-test="token-statistics-nav" class="nav-item" :class="{ active: activeSection === 'tokens' }" @click="activeSection = 'tokens'"><span class="nav-ico"><AppIcon name="chart" :size="14" /></span>Token 统计</button>
-        <button data-test="token-statistics-legacy-nav" class="nav-item" :class="{ active: activeSection === 'tokens-legacy' }" @click="activeSection = 'tokens-legacy'"><span class="nav-ico"><AppIcon name="chart" :size="14" /></span>Token 统计旧版</button>
 
-        <div v-if="pluginNavItems.length" class="nav-section">插件设置</div>
+        <div class="nav-section">高级</div>
+        <button data-test="hooks-nav" class="nav-item" :class="{ active: activeSection === 'hooks' }" @click="activeSection = 'hooks'"><span class="nav-ico"><AppIcon name="zap" :size="14" /></span>钩子 Hooks</button>
+        <button data-test="decision-nav" class="nav-item" :class="{ active: activeSection === 'decision' }" @click="activeSection = 'decision'"><span class="nav-ico"><AppIcon name="brain" :size="14" /></span>决策模型（JEV）</button>
+        <button data-test="plugins-nav" class="nav-item" :class="{ active: activeSection === 'plugins' }" @click="activeSection = 'plugins'"><span class="nav-ico"><AppIcon name="layers" :size="14" /></span>插件设置</button>
         <button v-for="p in pluginNavItems" :key="p.name" :data-test="`plugin-nav-${p.name}`" class="nav-item" :class="{ active: activePluginName === p.name }" @click="openPluginSection(p.name)"><span class="nav-ico"><AppIcon name="layers" :size="14" /></span>{{ p.name }}</button>
         <div class="nav-section">关于</div>
         <button data-test="about-nav" class="nav-item" :class="{ active: activeSection === 'about' }" @click="activeSection = 'about'"><span class="nav-ico"><AppIcon name="info" :size="14" /></span>关于</button>
@@ -709,17 +705,44 @@
         </section>
       </template>
       <PluginsSettings v-else-if="activeSection === 'plugins'" />
-      <TokenUsageSettings v-else-if="activeSection === 'tokens'" />
-      <TokenUsageSettingsLegacy v-else-if="activeSection === 'tokens-legacy'" />
+      <TokenUsageSettingsLegacy v-else-if="activeSection === 'tokens'" />
       <SystemSettings v-else-if="activeSection === 'system'" />
       <PersonaSettings v-else-if="activeSection === 'persona'" />
       <GrowthSettings v-else-if="activeSection === 'growth'" />
       <DecisionSettings v-else-if="activeSection === 'decision'" />
       <FeishuSettings v-else-if="activeSection === 'feishu'" />
-      <CloudRelaySettings v-else-if="activeSection === 'cloud-relay'" />
-      <LanPeersSettings v-else-if="activeSection === 'lan-peers'" />
       <PetSettings v-else-if="activeSection === 'pet'" />
-      <BackgroundConvert v-else-if="activeSection === 'bg-convert'" />
+
+      <template v-else-if="activeSection === 'remote-access'">
+        <header class="settings-header">
+          <div>
+            <h1>远程访问</h1>
+            <p>通过云中转或局域网连接手机端与协作节点。</p>
+          </div>
+        </header>
+        <div class="remote-access-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            class="remote-access-tab"
+            :class="{ active: remoteAccessTab === 'cloud-relay' }"
+            :aria-selected="remoteAccessTab === 'cloud-relay' ? 'true' : 'false'"
+            data-test="remote-access-tab-cloud"
+            @click="remoteAccessTab = 'cloud-relay'"
+          >云中转</button>
+          <button
+            type="button"
+            role="tab"
+            class="remote-access-tab"
+            :class="{ active: remoteAccessTab === 'lan-peers' }"
+            :aria-selected="remoteAccessTab === 'lan-peers' ? 'true' : 'false'"
+            data-test="remote-access-tab-lan"
+            @click="remoteAccessTab = 'lan-peers'"
+          >局域网协作</button>
+        </div>
+        <CloudRelaySettings v-if="remoteAccessTab === 'cloud-relay'" />
+        <LanPeersSettings v-else />
+      </template>
 
       <div v-show="activeSection === 'appearance'" class="appearance-section">
         <header class="settings-header">
@@ -735,6 +758,10 @@
 
         <section class="appearance-settings-card">
           <GuiThemeSettings ref="themeEditorRef" />
+        </section>
+
+        <section class="appearance-settings-card" data-test="appearance-bg-convert">
+          <BackgroundConvert />
         </section>
       </div>
     </main>
@@ -828,7 +855,6 @@ import { useAppStore } from '../stores/appStore';
 import { formatPermMode } from '../utils/markdown';
 import { shortLabel } from '../utils/shortLabel';
 import type { ChangelogEntry, ComputerProtocolChoice, ModelInfo } from '../types/pywebview';
-import TokenUsageSettings from './TokenUsageSettings.vue';
 import TokenUsageSettingsLegacy from './TokenUsageSettingsLegacy.vue';
 import GuiThemeSettings from './GuiThemeSettings.vue';
 import SearchableSelect from './SearchableSelect.vue';
@@ -857,8 +883,28 @@ import {
 import { parseModelTestError, type ParsedModelError } from '../utils/errorParser';
 
 const store = useAppStore();
-const activeSection = ref<'models' | 'tokens' | 'tokens-legacy' | 'permissions' | 'hooks' | 'appearance' | 'pet' | 'bg-convert' | 'system' | 'persona' | 'growth' | 'decision' | 'feishu' | 'cloud-relay' | 'lan-peers' | 'session-archive' | 'plugins' | 'about' | 'contact' | 'disclaimer' | `plugin:${string}`>(store.settingsSection);
-watch(() => store.settingsSection, (section) => { activeSection.value = section; });
+type SettingsSection =
+  | 'models' | 'tokens' | 'tokens-legacy' | 'permissions' | 'hooks' | 'appearance'
+  | 'pet' | 'bg-convert' | 'system' | 'persona' | 'growth' | 'decision' | 'feishu'
+  | 'cloud-relay' | 'lan-peers' | 'remote-access' | 'session-archive' | 'plugins'
+  | 'about' | 'contact' | 'disclaimer' | `plugin:${string}`;
+
+const remoteAccessTab = ref<'cloud-relay' | 'lan-peers'>('cloud-relay');
+const SECTION_ALIASES: Record<string, SettingsSection> = {
+  'cloud-relay': 'remote-access',
+  'lan-peers': 'remote-access',
+  'tokens-legacy': 'tokens',
+  'bg-convert': 'appearance',
+};
+function normalizeSection(section: string): SettingsSection {
+  if (section === 'cloud-relay' || section === 'lan-peers') remoteAccessTab.value = section;
+  return SECTION_ALIASES[section] || (section as SettingsSection);
+}
+const activeSection = ref<SettingsSection>(normalizeSection(store.settingsSection));
+watch(() => store.settingsSection, (section) => { activeSection.value = normalizeSection(section); });
+function openRemoteAccess() {
+  activeSection.value = 'remote-access';
+}
 
 const PLUGIN_SECTION_PREFIX = 'plugin:';
 const pluginNavItems = computed(() => (store.plugins || []).filter((p: any) => p && p.has_settings));
@@ -1789,6 +1835,29 @@ onMounted(async () => {
   gap: 16px;
 }
 .settings-header--narrow { max-width: 860px; }
+.remote-access-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  margin: 0 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg1);
+}
+.remote-access-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  padding: 5px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.remote-access-tab:hover { color: var(--text); }
+.remote-access-tab.active {
+  background: var(--bg3);
+  color: var(--text-bright, var(--text));
+}
 .settings-header h1 {
   margin: 0 0 6px;
   font-size: 22px;

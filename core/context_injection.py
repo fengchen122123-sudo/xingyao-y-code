@@ -166,6 +166,31 @@ def _build_file_reference() -> str:
     return ""
 
 
+def _companion_now_builder(
+    runtime_provider: Callable[[], "RuntimeContext"] | None,
+    session_name: str | None,
+) -> Callable[[], str]:
+    """注入点 8：她的小日子【此刻】块（PER_REQUEST/USER_REMINDER）。
+
+    只有带会话名的回合组装才接线；默认关闭或空态时返回空串（零读写）。
+    """
+    if not session_name:
+        return _unbound_section_builder
+
+    def builder() -> str:
+        workdir = ""
+        try:
+            if runtime_provider is not None:
+                workdir = str(getattr(runtime_provider(), "working_dir", "") or "")
+        except Exception:
+            workdir = ""
+        from core.companion_prompt import begin_turn_block
+
+        return begin_turn_block(session_name, workdir)
+
+    return builder
+
+
 SOURCE_CONTEXT_PREFIX = "context_prefix"
 SOURCE_STABLE_SYSTEM_SECTIONS = "stable_system_sections"
 SOURCE_RUNTIME_CONTEXT_BLOCK = "runtime_context_block"
@@ -173,6 +198,7 @@ SOURCE_TIME_NOTE = "time_note"
 SOURCE_FILE_REFERENCE = "file_reference"
 SOURCE_COMPUTER_CONTROL_SECTION = "computer_control_section"
 SOURCE_WORKSPACE_CORRECTIONS = "workspace_corrections"
+SOURCE_COMPANION_NOW = "companion_now"
 
 INJECTION_SOURCES: tuple[str, ...] = (
     SOURCE_CONTEXT_PREFIX,
@@ -182,6 +208,7 @@ INJECTION_SOURCES: tuple[str, ...] = (
     SOURCE_FILE_REFERENCE,
     SOURCE_COMPUTER_CONTROL_SECTION,
     SOURCE_WORKSPACE_CORRECTIONS,
+    SOURCE_COMPANION_NOW,
 )
 
 
@@ -240,6 +267,13 @@ def build_default_injection_registry(
         persistence=Persistence.PERSISTED,
         channel=Channel.SYSTEM,
         section_builder=_workspace_corrections_builder(runtime_provider),
+    ))
+
+    registry.register(InjectionSpec(
+        source=SOURCE_COMPANION_NOW,
+        persistence=Persistence.PER_REQUEST,
+        channel=Channel.USER_REMINDER,
+        section_builder=_companion_now_builder(runtime_provider, session_name),
     ))
 
     return registry

@@ -57,6 +57,13 @@ def _run_self_learning(session, manager, model_cfg):
             maybe_run_daily_dream_evolution(model_cfg)
     except Exception:
         _LOGGER.debug("会话 %s 回合学习失败（已忽略）", session, exc_info=True)
+    # 她的小日子：搭现有学习线程的空闲窗口轻量推进小目标（默认关闭时零开销）
+    try:
+        from core.companion_goals import maybe_tick
+
+        maybe_tick(model_cfg)
+    except Exception:
+        _LOGGER.debug("会话 %s 小目标闲时推进失败（已忽略）", session, exc_info=True)
 
 
 def get_idle_maintenance_seconds():
